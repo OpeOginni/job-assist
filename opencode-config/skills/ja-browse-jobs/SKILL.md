@@ -53,7 +53,9 @@ Copy:
 
 - `title`, `company`, `location` as the page shows them;
 - `description`: the full posting text, word for word, without the site's menus, similar jobs or
-  adverts;
+  adverts. A snapshot can leave long text out and say so ("text blocks are not shown"): take it
+  again without `compact` and with a higher `maxItems` until the whole description is there. A
+  posting is kept only with its description; one whose text will not load is left out;
 - `url`: the posting's own address in the short form above, without tracking parameters.
 
 ## browse-found.json
