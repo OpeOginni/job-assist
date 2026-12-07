@@ -188,9 +188,33 @@ fn other_scripts_use_installed_fonts_and_lang_is_set() {
     assert_eq!(lang_code("fr-CA"), "fr");
     assert_eq!(lang_code("English"), "en");
     assert_eq!(lang_code(""), "en");
-    // Machines without fonts for these scripts get a warning instead of a failed render.
-    if !FONTS.system.is_empty() {
-        assert!(out.warnings.is_empty(), "{:?}", out.warnings);
+
+    let covered = |range: std::ops::Range<usize>, ch: char| {
+        range
+            .filter_map(|i| FONTS.book.info(i))
+            .any(|info| info.coverage.contains(ch as u32))
+    };
+    let bundled = 0..FONTS.bundled.len();
+    let system = FONTS.bundled.len()..(FONTS.bundled.len() + FONTS.system.len());
+    let sample = format!("{} {}", cv.name.text, cv.summary[0].text);
+    // Machines without fonts for a script get a warning instead of a failed render; every
+    // character an installed system font does cover must render without a warning.
+    for ch in sample.chars().filter(|c| !c.is_whitespace() && *c != '.') {
+        assert!(!covered(bundled.clone(), ch), "bundled font has {ch:?}");
+        let warned = out.warnings.iter().any(|w| w.contains(ch));
+        if covered(system.clone(), ch) {
+            assert!(
+                !warned,
+                "installed font covers {ch:?}, yet got {:?}",
+                out.warnings
+            );
+        } else {
+            assert!(
+                warned,
+                "no font covers {ch:?}, yet no warning in {:?}",
+                out.warnings
+            );
+        }
     }
 }
 
