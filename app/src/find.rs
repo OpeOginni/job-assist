@@ -366,6 +366,255 @@ pub fn suggest(client: &Client, model: &str, paths: &Paths) -> Result<Vec<(Strin
         .collect())
 }
 
+// ---- Assistant searches (chat.rs) ------------------------------------------------------------
+
+/// What the person asked the Assistant to look for, in the words of `ja-chat`'s search action.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SearchQuery {
+    /// How many jobs to return, 1 to 20.
+    pub limit: usize,
+    pub roles: Vec<String>,
+    pub keywords: Vec<String>,
+    pub locations: Vec<String>,
+    pub companies: Vec<String>,
+    pub seniority: String,
+    pub avoid: Vec<String>,
+    pub use_sites: bool,
+}
+
+/// What a search came back with: the best scored jobs, best first, and lines for the person.
+#[derive(Debug, Default)]
+pub struct QueryOutcome {
+    pub job_ids: Vec<String>,
+    pub notes: Vec<String>,
+    /// New postings found and checked in this search.
+    pub found: usize,
+}
+
+/// How many postings without text are read in full to look for a keyword, per search.
+const KEYWORD_READS: usize = 60;
+
+fn lower_tokens(text: &str) -> Vec<String> {
+    text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_lowercase).collect()
+}
+
+/// Every word of `needle` is a whole word of `hay`, ignoring case. A plural counts.
+fn has_all_words(hay: &[String], needle: &str) -> bool {
+    let wanted = lower_tokens(needle);
+    !wanted.is_empty() && wanted.iter().all(|w| hay.iter().any(|h| h == w || (w.len() > 2 && h.strip_suffix('s') == Some(w.as_str()))))
+}
+
+fn any_keyword(text: &str, keywords: &[String]) -> bool {
+    let hay = lower_tokens(text);
+    keywords.iter().any(|k| has_all_words(&hay, k))
+}
+
+/// Whether a title fits a level: "junior" leaves out senior titles, "senior" leaves out junior ones.
+fn seniority_fits(title: &str, seniority: &str) -> bool {
+    let hay = lower_tokens(title);
+    let has = |words: &[&str]| words.iter().any(|w| hay.iter().any(|h| h == w));
+    let level = seniority.to_lowercase();
+    const SENIOR: &[&str] = &["senior", "sr", "lead", "principal", "staff", "head", "director", "vp", "chief"];
+    const JUNIOR: &[&str] = &["junior", "jr", "intern", "internship", "graduate", "entry", "apprentice", "trainee"];
+    if ["junior", "entry", "graduate", "intern", "trainee"].iter().any(|w| level.contains(w)) {
+        !has(SENIOR)
+    } else if ["senior", "lead", "principal", "staff"].iter().any(|w| level.contains(w)) {
+        !has(JUNIOR)
+    } else if level.contains("mid") {
+        !has(JUNIOR) && !has(&["principal", "head", "director", "vp", "chief"])
+    } else {
+        true
+    }
+}
+
+/// Place, things to avoid and level: everything about a posting but what it is about.
+fn query_frame_fits(posting: &jsa_feeds::Posting, q: &SearchQuery) -> bool {
+    jsa_feeds::matches(posting, &[], &q.locations, &q.avoid) && seniority_fits(&posting.title, &q.seniority)
+}
+
+/// Whether the posting is about what the person asked for: a wanted role in its title with a
+/// keyword anywhere in it, or a keyword in the title itself.
+fn query_subject_fits(posting: &jsa_feeds::Posting, q: &SearchQuery) -> bool {
+    let role = q.roles.is_empty() || jsa_feeds::matches(posting, &q.roles, &[], &[]);
+    if q.keywords.is_empty() {
+        return role;
+    }
+    any_keyword(&posting.title, &q.keywords) || (role && any_keyword(&format!("{}\n{}", posting.title, posting.description), &q.keywords))
+}
+
+/// Whether a posting fits the query, title, text, place, level and all.
+pub fn query_fits(posting: &jsa_feeds::Posting, q: &SearchQuery) -> bool {
+    query_frame_fits(posting, q) && query_subject_fits(posting, q)
+}
+
+fn job_as_posting(job: &Job) -> jsa_feeds::Posting {
+    jsa_feeds::Posting {
+        ats: String::new(),
+        board: String::new(),
+        id: String::new(),
+        url: job.url.clone(),
+        apply_url: job.apply_url.clone(),
+        company: job.company.clone(),
+        title: job.title.clone(),
+        location: job.location.clone(),
+        remote: None,
+        description: job.description.clone(),
+        posted: None,
+    }
+}
+
+/// A saved job that fits the query, at one of the named companies when it names some.
+fn saved_fits(job: &Job, q: &SearchQuery) -> bool {
+    if job.title.trim().is_empty() {
+        return false;
+    }
+    let company = job.company.to_lowercase();
+    let at_company = q.companies.is_empty() || q.companies.iter().any(|c| {
+        let c = c.trim().to_lowercase();
+        !c.is_empty() && !company.is_empty() && (company.contains(&c) || c.contains(&company))
+    });
+    at_company && query_fits(&job_as_posting(job), q)
+}
+
+/// New postings that fit the query from the named companies' boards, saved as `found` jobs, the
+/// best `limit` only: the most keywords first, then the newest. `boards_for` and `fetch` are
+/// `jsa_feeds::find_boards` and `jsa_feeds::fetch_board` outside tests.
+pub fn query_boards(
+    paths: &Paths,
+    q: &SearchQuery,
+    boards_for: &dyn Fn(&str) -> Vec<jsa_feeds::Board>,
+    fetch: &dyn Fn(&jsa_feeds::Board) -> Result<Vec<jsa_feeds::Posting>, String>,
+    read_full: &dyn Fn(&jsa_feeds::Posting) -> Option<jsa_feeds::Posting>,
+    progress: &dyn Fn(String),
+) -> (Vec<Job>, Vec<String>) {
+    let mut keys = known(paths);
+    let mut notes = Vec::new();
+    let mut fits: Vec<(usize, Option<String>, jsa_feeds::Posting, String)> = Vec::new();
+    let mut reads = 0;
+    for company in &q.companies {
+        let boards = boards_for(company);
+        let Some(first) = boards.first() else {
+            notes.push(format!("We can't search {company}'s jobs yet. You can still paste links to them."));
+            continue;
+        };
+        progress(format!("Looking at {company}'s jobs"));
+        for board in boards.iter().filter(|b| b.name == first.name) {
+            let postings = match fetch(board) {
+                Ok(p) => p,
+                Err(e) => {
+                    eprintln!("{company}: {e}");
+                    notes.push(format!("We couldn't reach {company}'s jobs just now."));
+                    continue;
+                }
+            };
+            for mut posting in postings {
+                let key = jsa_feeds::dedupe_key(&posting.url);
+                if keys.contains(&key) || paths.seen(&posting.url) || !query_frame_fits(&posting, q) {
+                    continue;
+                }
+                // A keyword may be only in the text, which some boards leave out of the list.
+                let role = q.roles.is_empty() || jsa_feeds::matches(&posting, &q.roles, &[], &[]);
+                if posting.description.trim().is_empty() && !q.keywords.is_empty() && role && !any_keyword(&posting.title, &q.keywords) && reads < KEYWORD_READS {
+                    reads += 1;
+                    if let Some(full) = read_full(&posting) {
+                        posting.description = full.description;
+                        if posting.apply_url.is_empty() {
+                            posting.apply_url = full.apply_url;
+                        }
+                    }
+                }
+                if !query_subject_fits(&posting, q) {
+                    continue;
+                }
+                keys.insert(key);
+                let hits = q.keywords.iter().filter(|k| any_keyword(&format!("{}\n{}", posting.title, posting.description), std::slice::from_ref(k))).count();
+                let name = if posting.company.is_empty() { board.name.clone() } else { posting.company.clone() };
+                fits.push((hits, posting.posted.clone(), posting, name));
+            }
+        }
+    }
+    fits.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)));
+    let mut found = Vec::new();
+    for (_, _, mut posting, company) in fits.into_iter().take(q.limit) {
+        if posting.description.trim().is_empty()
+            && let Some(full) = read_full(&posting)
+        {
+            posting.description = full.description;
+            if posting.apply_url.is_empty() {
+                posting.apply_url = full.apply_url;
+            }
+        }
+        let job = Job {
+            company,
+            title: posting.title,
+            location: posting.location,
+            description: posting.description,
+            url: posting.url,
+            apply_url: posting.apply_url,
+            source: ats_name(&posting.ats).to_owned(),
+            ..Job::default()
+        };
+        match save_found(paths, job) {
+            Ok(job) => found.push(job),
+            Err(e) => eprintln!("Could not save a found job: {e}"),
+        }
+    }
+    (found, notes)
+}
+
+/// The Assistant's search: the named companies' boards, the ticked job sites when asked, and the
+/// saved jobs that already fit. New ones are checked against the CV, up to `limit`, then the best
+/// scored jobs come back, highest first. Blocks; shows progress in `chat_progress`.
+pub fn run_query(handle: &AppHandle<State>, client: &Client, model: &str, paths: &Paths, q: &SearchQuery) -> QueryOutcome {
+    let progress = |words: String| handle.update(move |s, _| s.chat_progress = words);
+    let (mut new, mut notes) = query_boards(paths, q, &|c| jsa_feeds::find_boards(c), &jsa_feeds::fetch_board, &full_posting, &progress);
+
+    let profile = paths.load_profile();
+    if q.use_sites && !profile.sites.is_empty() {
+        let mut ask = Vec::new();
+        if !q.roles.is_empty() {
+            ask.push(format!("roles: {}", q.roles.join(", ")));
+        }
+        if !q.keywords.is_empty() {
+            ask.push(format!("keywords: {}", q.keywords.join(", ")));
+        }
+        if !q.locations.is_empty() {
+            ask.push(format!("locations: {}", q.locations.join(", ")));
+        }
+        if !q.seniority.trim().is_empty() {
+            ask.push(format!("level: {}", q.seniority.trim()));
+        }
+        let extra = format!("This time search for {}. Keep at most {} postings.", if ask.is_empty() { "what the profile asks for".to_owned() } else { ask.join("; ") }, q.limit);
+        let (more, site_notes) = from_sites(client, model, paths, &profile, &extra, &progress);
+        new.extend(more.into_iter().filter(|job| !q.avoid.iter().any(|a| any_keyword(&job.title, std::slice::from_ref(a)))));
+        notes.extend(site_notes);
+    }
+    handle.update(|s, _| s.reload_found());
+
+    // Saved jobs that fit and are not scored yet are checked too, after the new ones.
+    let saved: Vec<(Job, Option<store::Score>)> = paths.load_jobs().into_iter().filter(|(job, _)| saved_fits(job, q)).collect();
+    let mut to_check: Vec<String> = new.iter().map(|j| j.id.clone()).collect();
+    to_check.extend(saved.iter().filter(|(job, score)| score.is_none() && matches!(job.status.as_str(), "found" | "new")).map(|(job, _)| job.id.clone()));
+    to_check.truncate(q.limit);
+    let total = to_check.len();
+    for (i, id) in to_check.iter().enumerate() {
+        progress(format!("Checking {} of {total} jobs against your CV", i + 1));
+        state::score_now(handle, client, paths, model, id);
+    }
+
+    // Jobs are found again by link: a scored job's folder can be renamed.
+    let wanted: HashSet<String> = new.iter().map(|j| jsa_feeds::dedupe_key(&j.url)).chain(saved.iter().map(|(j, _)| jsa_feeds::dedupe_key(&j.url))).collect();
+    let mut ranked: Vec<(Job, store::Score)> = paths
+        .load_jobs()
+        .into_iter()
+        .filter(|(job, _)| wanted.contains(&jsa_feeds::dedupe_key(&job.url)) && job.status != "not_for_me")
+        .filter_map(|(job, score)| score.filter(|s| s.error.is_none() && s.score > 0.0).map(|s| (job, s)))
+        .collect();
+    ranked.sort_by(|a, b| b.1.score.partial_cmp(&a.1.score).unwrap_or(std::cmp::Ordering::Equal));
+    ranked.truncate(q.limit);
+    QueryOutcome { job_ids: ranked.into_iter().map(|(job, _)| job.id).collect(), notes, found: new.len() }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -384,6 +633,108 @@ mod tests {
         let posting = jsa_feeds::fetch_board(&board).unwrap().into_iter().find(|p| p.description.trim().is_empty()).unwrap();
         println!("{} {}", posting.title, posting.url);
         assert!(full_posting(&posting).is_some_and(|p| p.description.len() > 200));
+    }
+
+    fn posting(board: &str, id: &str, title: &str, location: &str, text: &str) -> jsa_feeds::Posting {
+        jsa_feeds::Posting {
+            ats: "greenhouse".into(),
+            board: board.into(),
+            id: id.into(),
+            url: format!("https://job-boards.greenhouse.io/{board}/jobs/{id}"),
+            apply_url: String::new(),
+            company: String::new(),
+            title: title.into(),
+            location: location.into(),
+            remote: None,
+            description: text.into(),
+            posted: None,
+        }
+    }
+
+    fn board(name: &str) -> jsa_feeds::Board {
+        jsa_feeds::Board { ats: "greenhouse".into(), board: name.to_lowercase(), name: name.into(), region: None }
+    }
+
+    fn temp_paths() -> Paths {
+        let root = std::env::temp_dir().join(format!("jsa-find-{}", uuid::Uuid::new_v4().simple()));
+        let paths = Paths { data: root.join("data"), oc_config: root.join("oc/config"), oc_home: root.join("oc/home"), logs: root.join("logs") };
+        paths.ensure().unwrap();
+        paths
+    }
+
+    /// Two employers with a board each, and one the directory does not know.
+    fn search(q: &SearchQuery) -> (Vec<Job>, Vec<String>) {
+        let paths = temp_paths();
+        let boards_for = |c: &str| match c {
+            "Monzo" | "Stripe" => vec![board(c)],
+            _ => Vec::new(),
+        };
+        let fetch = |b: &jsa_feeds::Board| -> Result<Vec<jsa_feeds::Posting>, String> {
+            Ok(match b.name.as_str() {
+                "Monzo" => vec![
+                    posting("monzo", "1", "Data Analyst", "London", "You will write SQL every day."),
+                    posting("monzo", "2", "Senior Data Analyst", "London", "SQL and dbt."),
+                    posting("monzo", "3", "Backend Engineer", "London", "Go and SQL."),
+                    posting("monzo", "4", "Data Analyst", "Cardiff", "SQL."),
+                    posting("monzo", "5", "Sales Data Analyst", "London", "SQL."),
+                ],
+                _ => vec![
+                    posting("stripe", "6", "Data Analyst", "Remote", "Spreadsheets and Looker."),
+                    posting("stripe", "7", "SQL Developer", "London", ""),
+                    posting("stripe", "8", "Data Analyst, Payments", "London", ""),
+                ],
+            })
+        };
+        // Stripe lists no text; reading one in full finds the keyword.
+        let read_full = |p: &jsa_feeds::Posting| (p.id == "8").then(|| posting("stripe", "8", &p.title, &p.location, "Fintech payments analytics in SQL."));
+        query_boards(&paths, q, &boards_for, &fetch, &read_full, &|_| {})
+    }
+
+    fn titles(jobs: &[Job]) -> Vec<String> {
+        let mut t: Vec<String> = jobs.iter().map(|j| format!("{} {}", j.company, j.title)).collect();
+        t.sort();
+        t
+    }
+
+    #[test]
+    fn query_filters_by_keyword_role_place_and_company() {
+        let q = SearchQuery {
+            limit: 10,
+            roles: vec!["Data Analyst".into()],
+            keywords: vec!["SQL".into()],
+            locations: vec!["London".into()],
+            companies: vec!["Monzo".into(), "Stripe".into(), "Nowhere Ltd".into()],
+            seniority: "junior".into(),
+            avoid: vec!["sales".into()],
+            use_sites: false,
+        };
+        let (jobs, notes) = search(&q);
+        // Not the senior one, the engineer, the one in Cardiff, the sales one, or the one without SQL;
+        // the SQL Developer has the keyword in its title; Stripe's Payments role has it in its text.
+        assert_eq!(titles(&jobs), vec!["Monzo Data Analyst", "Stripe Data Analyst, Payments", "Stripe SQL Developer"]);
+        assert!(jobs.iter().all(|j| j.status == "found"));
+        assert_eq!(notes.len(), 1);
+        assert!(notes[0].contains("Nowhere Ltd"));
+    }
+
+    #[test]
+    fn query_by_keyword_alone_and_limit() {
+        let q = SearchQuery { limit: 10, keywords: vec!["fintech".into()], companies: vec!["Stripe".into()], ..SearchQuery::default() };
+        assert_eq!(titles(&search(&q).0), vec!["Stripe Data Analyst, Payments"]);
+        let q = SearchQuery { limit: 2, roles: vec!["Data Analyst".into()], companies: vec!["Monzo".into()], ..SearchQuery::default() };
+        assert_eq!(search(&q).0.len(), 2);
+        let q = SearchQuery { limit: 10, roles: vec!["Data Analyst".into()], locations: vec!["Remote".into()], companies: vec!["Monzo".into(), "Stripe".into()], ..SearchQuery::default() };
+        assert_eq!(titles(&search(&q).0), vec!["Stripe Data Analyst"]);
+    }
+
+    #[test]
+    fn saved_jobs_fit_by_company_and_keyword() {
+        let job = Job { company: "Monzo Bank".into(), title: "Data Analyst".into(), location: "London".into(), description: "SQL".into(), ..Job::default() };
+        let q = SearchQuery { limit: 5, keywords: vec!["sql".into()], roles: vec!["Data Analyst".into()], companies: vec!["Monzo".into()], ..SearchQuery::default() };
+        assert!(saved_fits(&job, &q));
+        assert!(!saved_fits(&job, &SearchQuery { companies: vec!["Wise".into()], ..q.clone() }));
+        assert!(!saved_fits(&job, &SearchQuery { keywords: vec!["Python".into()], ..q.clone() }));
+        assert!(seniority_fits("Data Analyst", "junior") && !seniority_fits("Lead Data Analyst", "junior") && !seniority_fits("Junior Analyst", "senior"));
     }
 
     #[test]
