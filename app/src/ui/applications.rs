@@ -13,7 +13,10 @@ use crate::store::{Job, Score, SearchHit};
 /// The groups, in the order an application moves through them. Only jobs with one of these
 /// statuses are applications; the rest stay in Jobs.
 const GROUPS: &[(&str, &[&str])] = &[
-    ("CV and letter ready", &["documents", "documents_ready", "ready"]),
+    (
+        "CV and letter ready",
+        &["documents", "documents_ready", "ready"],
+    ),
     ("Waiting for you to review", &["filled"]),
     ("Sent", &["sent", "submitted", "applied"]),
     ("Heard back", &["replied"]),
@@ -34,7 +37,12 @@ pub fn page(s: &State, t: &Look) -> El {
         .pt(space::L + space::S)
         .pb(space::XL)
         .gap(space::XL)
-        .child(look::page_header("Applications", "The jobs you are applying to, grouped by where each stands.", None, t))
+        .child(look::page_header(
+            "Applications",
+            "The jobs you are applying to, grouped by where each stands.",
+            None,
+            t,
+        ))
         .child(search_box(s, t))
         .children(notices(s, t));
 
@@ -55,15 +63,26 @@ pub fn page(s: &State, t: &Look) -> El {
             content = content.child(group(&title, &jobs, s, t));
         }
     }
-    col().key("applications-page").w_full().h_full().min_h(0.0).child(look::scroll_area("applications-scroll", content, t))
+    col()
+        .key("applications-page")
+        .w_full()
+        .h_full()
+        .min_h(0.0)
+        .child(look::scroll_area("applications-scroll", content, t))
 }
 
 type Entry<'a> = (&'a Job, Option<&'a Score>);
 
 fn groups(s: &State) -> Vec<(String, Vec<Entry<'_>>)> {
-    let mut out: Vec<(String, Vec<Entry>)> = GROUPS.iter().map(|(title, _)| (title.to_string(), Vec::new())).collect();
+    let mut out: Vec<(String, Vec<Entry>)> = GROUPS
+        .iter()
+        .map(|(title, _)| (title.to_string(), Vec::new()))
+        .collect();
     for (job, score) in &s.jobs {
-        if let Some(i) = GROUPS.iter().position(|(_, statuses)| statuses.contains(&job.status.as_str())) {
+        if let Some(i) = GROUPS
+            .iter()
+            .position(|(_, statuses)| statuses.contains(&job.status.as_str()))
+        {
             out[i].1.push((job, score.as_ref()));
         }
     }
@@ -89,8 +108,16 @@ fn group(title: &str, jobs: &[Entry], s: &State, t: &Look) -> El {
                 .px(space::M)
                 .gap(space::S)
                 .center_y()
-                .child(look::line(title, ty::SECTION, t.c.ink).role("heading").level(2))
-                .child(text(jobs.len().to_string()).font(ty::FIGURE).color(t.c.hint)),
+                .child(
+                    look::line(title, ty::SECTION, t.c.ink)
+                        .role("heading")
+                        .level(2),
+                )
+                .child(
+                    text(jobs.len().to_string())
+                        .font(ty::FIGURE)
+                        .color(t.c.hint),
+                ),
         )
         .child(rows)
 }
@@ -98,17 +125,38 @@ fn group(title: &str, jobs: &[Entry], s: &State, t: &Look) -> El {
 fn entry(job: &Job, score: Option<&Score>, s: &State, t: &Look) -> El {
     let id = job.id.clone();
     let (tone, i, words) = standing(s, job, score);
-    let last = job.history.last().map(|h| look::short_date(&h.date)).or_else(|| (!job.added.is_empty()).then(|| look::short_date(&job.added)));
-    let scored = score.filter(|sc| sc.error.is_none() && job.status == "scored" && s.run_for(&job.id).is_none());
-    let company = if job.company.is_empty() { None } else { Some(job.company.clone()) };
+    let last = job
+        .history
+        .last()
+        .map(|h| look::short_date(&h.date))
+        .or_else(|| (!job.added.is_empty()).then(|| look::short_date(&job.added)));
+    let scored = score
+        .filter(|sc| sc.error.is_none() && job.status == "scored" && s.run_for(&job.id).is_none());
+    let company = if job.company.is_empty() {
+        None
+    } else {
+        Some(job.company.clone())
+    };
     let meta = row()
         .w_full()
         .gap(space::M)
         .center_y()
         .children(company.map(|c| look::line(c, ty::META, t.c.ink_2)))
-        .children(last.map(|d| look::with_icon(&icons::CALENDAR, format!("Updated {d}"), ty::META, t.c.ink_2, t.c.hint)))
+        .children(last.map(|d| {
+            look::with_icon(
+                &icons::CALENDAR,
+                format!("Updated {d}"),
+                ty::META,
+                t.c.ink_2,
+                t.c.hint,
+            )
+        }))
         .child(source(job, t));
-    let employer = if job.company.is_empty() { job_name(job) } else { job.company.clone() };
+    let employer = if job.company.is_empty() {
+        job_name(job)
+    } else {
+        job.company.clone()
+    };
     look::list_row(false, t)
         .key(format!("app-{}", job.id))
         .role("button")
@@ -117,7 +165,12 @@ fn entry(job: &Job, score: Option<&Score>, s: &State, t: &Look) -> El {
         .py(space::M)
         .gap(space::M)
         .center_y()
-        .child(look::employer_logo(&employer, s.logos.get(&job.id), 32.0, t))
+        .child(look::employer_logo(
+            &employer,
+            s.logos.get(&job.id),
+            32.0,
+            t,
+        ))
         .child(
             col()
                 .grow(1.0)
@@ -135,22 +188,36 @@ fn entry(job: &Job, score: Option<&Score>, s: &State, t: &Look) -> El {
 /// Search through every job's files: what was sent, the letter, the CV, the posting.
 fn search_box(s: &State, t: &Look) -> El {
     col().key("search").w_full().child(
-        look::input(&s.search_query, "Search your applications", "Search what you sent, your letters and the postings", On::Canvas)
-            .leading(&icons::SEARCH)
-            .build_live(
-                |s: &mut State| &mut s.search_query,
-                // Searches as the person types, once the text has changed: the files are small and few.
-                Box::new(|s: &mut State, _: &mut Tx| state::search(s)),
-                Some(Box::new(|s: &mut State, _: &mut Tx| state::search(s))),
-                t,
-            ),
+        look::input(
+            &s.search_query,
+            "Search your applications",
+            "Search what you sent, your letters and the postings",
+            On::Canvas,
+        )
+        .leading(&icons::SEARCH)
+        .build_live(
+            |s: &mut State| &mut s.search_query,
+            // Searches as the person types, once the text has changed: the files are small and few.
+            Box::new(|s: &mut State, _: &mut Tx| state::search(s)),
+            Some(Box::new(|s: &mut State, _: &mut Tx| state::search(s))),
+            t,
+        ),
     )
 }
 
 /// The jobs whose files hold every word: the job, which file matched, and the words around it.
 fn results(s: &State, t: &Look) -> El {
     // Only hits whose job is still listed, so the count and the rows agree.
-    let hits: Vec<(&Job, &SearchHit)> = s.search_hits.iter().filter_map(|hit| s.jobs.iter().find(|(job, _)| job.id == hit.job_id).map(|(job, _)| (job, hit))).collect();
+    let hits: Vec<(&Job, &SearchHit)> = s
+        .search_hits
+        .iter()
+        .filter_map(|hit| {
+            s.jobs
+                .iter()
+                .find(|(job, _)| job.id == hit.job_id)
+                .map(|(job, _)| (job, hit))
+        })
+        .collect();
     let title = match hits.len() {
         0 => "Nothing matches".to_owned(),
         1 => "1 job matches".to_owned(),
@@ -167,13 +234,23 @@ fn results(s: &State, t: &Look) -> El {
         .key("search-results")
         .w_full()
         .gap(space::S)
-        .child(row().px(space::M).child(look::line(title, ty::SECTION, t.c.ink).role("heading").level(2)))
+        .child(
+            row().px(space::M).child(
+                look::line(title, ty::SECTION, t.c.ink)
+                    .role("heading")
+                    .level(2),
+            ),
+        )
         .child(rows)
 }
 
 fn hit_row(s: &State, job: &Job, hit: &SearchHit, t: &Look) -> El {
     let id = job.id.clone();
-    let employer = if job.company.is_empty() { job_name(job) } else { job.company.clone() };
+    let employer = if job.company.is_empty() {
+        job_name(job)
+    } else {
+        job.company.clone()
+    };
     // The snippet in plain ink with the matched words in cobalt and bold.
     let mut spans = row().w_full().flex_wrap();
     let mut at = 0;
@@ -182,19 +259,32 @@ fn hit_row(s: &State, job: &Job, hit: &SearchHit, t: &Look) -> El {
             continue;
         }
         spans = spans.children(plain_words(&hit.snippet[at..range.start], t));
-        spans = spans.child(text(hit.snippet[range.clone()].to_owned()).font(ty::META_STRONG).color(t.c.accent));
+        spans = spans.child(
+            text(hit.snippet[range.clone()].to_owned())
+                .font(ty::META_STRONG)
+                .color(t.c.accent),
+        );
         at = range.end;
     }
     spans = spans.children(plain_words(&hit.snippet[at..], t));
     look::list_row(false, t)
         .key(format!("hit-{}", job.id))
         .role("button")
-        .label(format!("{}, found in {}. Open it in Jobs.", job_name(job), hit.file))
+        .label(format!(
+            "{}, found in {}. Open it in Jobs.",
+            job_name(job),
+            hit.file
+        ))
         .px(space::M)
         .py(space::M)
         .gap(space::M)
         .items_start()
-        .child(look::employer_logo(&employer, s.logos.get(&job.id), 32.0, t))
+        .child(look::employer_logo(
+            &employer,
+            s.logos.get(&job.id),
+            32.0,
+            t,
+        ))
         .child(
             col()
                 .grow(1.0)
@@ -202,7 +292,11 @@ fn hit_row(s: &State, job: &Job, hit: &SearchHit, t: &Look) -> El {
                 .min_w(0.0)
                 .gap(4.0)
                 .child(look::line(job_name(job), ty::BODY_STRONG, t.c.ink).w_full())
-                .child(look::line(format!("{} · found in {}", employer, hit.file), ty::META, t.c.ink_2))
+                .child(look::line(
+                    format!("{} · found in {}", employer, hit.file),
+                    ty::META,
+                    t.c.ink_2,
+                ))
                 .child(spans),
         )
         .on_press(move |s: &mut State| s.open_job(&id))

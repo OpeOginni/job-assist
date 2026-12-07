@@ -2,15 +2,37 @@
 //! Same aim as career-ops `providers/_html-to-text.mjs` (MIT), written smaller.
 
 const BLOCKS: &[&str] = &[
-    "p", "div", "br", "ul", "ol", "h1", "h2", "h3", "h4", "h5", "h6", "tr", "table", "section",
-    "article", "header", "footer", "blockquote", "pre", "hr", "dl", "dt", "dd",
+    "p",
+    "div",
+    "br",
+    "ul",
+    "ol",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "tr",
+    "table",
+    "section",
+    "article",
+    "header",
+    "footer",
+    "blockquote",
+    "pre",
+    "hr",
+    "dl",
+    "dt",
+    "dd",
 ];
 const SKIPPED: &[&str] = &["script", "style", "head", "title"];
 
 pub fn html_to_text(html: &str) -> String {
     // Greenhouse escapes its HTML (`&lt;p&gt;`): unescape once more when that is the case.
     let unescaped;
-    let html = if html.contains("&lt;") && html.matches("&lt;").count() > html.matches('<').count() {
+    let html = if html.contains("&lt;") && html.matches("&lt;").count() > html.matches('<').count()
+    {
         unescaped = html_escape::decode_html_entities(html).into_owned();
         &unescaped
     } else {
@@ -29,7 +51,9 @@ pub fn html_to_text(html: &str) -> String {
         };
         let tag_and_rest = &rest[open + 1..];
         // A tag starts with a letter, `/`, `!` or `?`; any other `<` is text ("Salary < $100k").
-        if !tag_and_rest.starts_with(|c: char| c.is_ascii_alphabetic() || matches!(c, '/' | '!' | '?')) {
+        if !tag_and_rest
+            .starts_with(|c: char| c.is_ascii_alphabetic() || matches!(c, '/' | '!' | '?'))
+        {
             if skipping.is_none() {
                 out.text(&rest[..open + 1]);
             }
@@ -67,7 +91,8 @@ pub fn html_to_text(html: &str) -> String {
             continue;
         }
         // Browsers ignore the `/` in `<script/>`: skip to its closing tag when there is one.
-        let self_closed = tag.ends_with('/') && !rest.to_ascii_lowercase().contains(&format!("</{name}"));
+        let self_closed =
+            tag.ends_with('/') && !rest.to_ascii_lowercase().contains(&format!("</{name}"));
         if !closing && SKIPPED.contains(&name.as_str()) && !self_closed {
             skipping = Some(name);
         } else if name == "li" {
@@ -131,7 +156,10 @@ mod tests {
     #[test]
     fn paragraphs_lists_and_entities() {
         let html = "<h2>About</h2><p>We&rsquo;re  small &amp;\n kind.</p><ul><li><p>Write SQL</p></li><li>Ship&nbsp;it</li></ul><script>x()</script>";
-        assert_eq!(html_to_text(html), "About\nWe’re small & kind.\n- Write SQL\n- Ship it");
+        assert_eq!(
+            html_to_text(html),
+            "About\nWe’re small & kind.\n- Write SQL\n- Ship it"
+        );
     }
 
     #[test]
@@ -149,18 +177,30 @@ mod tests {
     fn bare_angle_brackets_are_text() {
         assert_eq!(html_to_text("<p>Salary < $100k</p>"), "Salary < $100k");
         assert_eq!(html_to_text("&lt;p&gt;5 &lt; 6&lt;/p&gt;"), "5 < 6");
-        assert_eq!(html_to_text("< 3 years, > 99% uptime"), "< 3 years, > 99% uptime");
+        assert_eq!(
+            html_to_text("< 3 years, > 99% uptime"),
+            "< 3 years, > 99% uptime"
+        );
     }
 
     #[test]
     fn nested_and_empty_list_items() {
-        assert_eq!(html_to_text("<ul><li><ul><li>Child</li></ul></li></ul>"), "- Child");
+        assert_eq!(
+            html_to_text("<ul><li><ul><li>Child</li></ul></li></ul>"),
+            "- Child"
+        );
         assert_eq!(html_to_text("<ul><li></li></ul><p>After</p>"), "After");
     }
 
     #[test]
     fn comments_and_self_closed_scripts() {
-        assert_eq!(html_to_text("<!--[if gte mso 9]><xml>meta</xml><![endif]--><p>Role</p>"), "Role");
-        assert_eq!(html_to_text("<script type=\"text/javascript\"/>alert(1)</script><p>Role</p>"), "Role");
+        assert_eq!(
+            html_to_text("<!--[if gte mso 9]><xml>meta</xml><![endif]--><p>Role</p>"),
+            "Role"
+        );
+        assert_eq!(
+            html_to_text("<script type=\"text/javascript\"/>alert(1)</script><p>Role</p>"),
+            "Role"
+        );
     }
 }

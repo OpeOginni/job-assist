@@ -18,7 +18,9 @@ use serde_json::{Value, json};
 use crate::opencode::{Client, ModelRef};
 use crate::paths::Paths;
 use crate::state::{Run, State};
-use crate::store::{self, HistoryEntry, Job, Profile, read_json, replace_file, write_json_in_place};
+use crate::store::{
+    self, HistoryEntry, Job, Profile, read_json, replace_file, write_json_in_place,
+};
 
 /// The question a typed direction is saved under, so a fact stated in it can be cited.
 pub const DIRECTION_QUESTION: &str = "Your direction for this application";
@@ -27,7 +29,14 @@ const WRITER: &[&str] = &["ja-tailor-cv", "ja-voice"];
 const LETTER: &[&str] = &["ja-cover-letter", "ja-voice"];
 
 /// What a good run leaves in the job's folder. A failed run puts these back as they were.
-const OUTPUT: &[&str] = &["cv.json", "letter.json", "left_out.json", "documents.json", "cv.pdf", "letter.pdf"];
+const OUTPUT: &[&str] = &[
+    "cv.json",
+    "letter.json",
+    "left_out.json",
+    "documents.json",
+    "cv.pdf",
+    "letter.pdf",
+];
 
 /// The documents of the job on screen, as page images, and what was left out of them.
 pub struct Preview {
@@ -63,12 +72,23 @@ struct Made {
 
 impl Made {
     fn now(profile: &Profile) -> Made {
-        let paper = if matches!(paper(profile), Paper::Letter) { "letter" } else { "a4" };
-        Made { paper: paper.into(), date: letter_date() }
+        let paper = if matches!(paper(profile), Paper::Letter) {
+            "letter"
+        } else {
+            "a4"
+        };
+        Made {
+            paper: paper.into(),
+            date: letter_date(),
+        }
     }
 
     fn paper(&self) -> Paper {
-        if self.paper == "letter" { Paper::Letter } else { Paper::A4 }
+        if self.paper == "letter" {
+            Paper::Letter
+        } else {
+            Paper::A4
+        }
     }
 }
 
@@ -107,26 +127,45 @@ struct Found {
 pub fn start(s: &mut State, job_id: &str, direction: Option<String>) {
     // What was sent stays as it was sent, from the Jobs screen and the chat alike.
     if crate::apply::already_sent(&s.paths, job_id) {
-        s.error = Some("This application was already sent, so its CV and cover letter stay as they were sent.".into());
+        s.error = Some(
+            "This application was already sent, so its CV and cover letter stay as they were sent."
+                .into(),
+        );
         return;
     }
-    let (Some(client), Some(handle), Some(model)) = (s.client(), s.handle.clone(), s.model.clone()) else {
+    let (Some(client), Some(handle), Some(model)) = (s.client(), s.handle.clone(), s.model.clone())
+    else {
         s.error = Some("The assistant is not ready yet. Sign in with ChatGPT first.".into());
         return;
     };
     if s.run_for(job_id).is_some() {
         return;
     }
-    let direction = direction.map(|d| d.trim().to_owned()).filter(|d| !d.is_empty());
+    let direction = direction
+        .map(|d| d.trim().to_owned())
+        .filter(|d| !d.is_empty());
     if let Some(d) = &direction
-        && let Err(e) = s.paths.add_answer(DIRECTION_QUESTION, d, Some(job_id.to_owned()))
+        && let Err(e) = s
+            .paths
+            .add_answer(DIRECTION_QUESTION, d, Some(job_id.to_owned()))
     {
         s.error = Some(format!("Your change could not be saved: {e}"));
         return;
     }
     s.prepare_failed.retain(|f| f.job_id != job_id);
-    s.runs.push(Run { job_id: job_id.to_owned(), session: String::new(), status: "Starting".into() });
-    let work = Work { client, paths: s.paths.clone(), model, id: job_id.to_owned(), handle, sessions: Default::default() };
+    s.runs.push(Run {
+        job_id: job_id.to_owned(),
+        session: String::new(),
+        status: "Starting".into(),
+    });
+    let work = Work {
+        client,
+        paths: s.paths.clone(),
+        model,
+        id: job_id.to_owned(),
+        handle,
+        sessions: Default::default(),
+    };
     std::thread::spawn(move || {
         let result = run(&work, direction.as_deref());
         // The job was deleted while the assistant worked: its conversations go too.
@@ -136,7 +175,8 @@ pub fn start(s: &mut State, job_id: &str, direction: Option<String>) {
             }
         }
         let id = work.id.clone();
-        work.handle.update(move |s, _| finish(s, &id, direction, result));
+        work.handle
+            .update(move |s, _| finish(s, &id, direction, result));
     });
 }
 
@@ -153,7 +193,11 @@ fn finish(s: &mut State, job_id: &str, direction: Option<String>, result: Result
                 // A form filled with the old documents is filled again before it is sent.
                 job.apply_session.clear();
                 job.status = "ready".into();
-                job.history.push(HistoryEntry { date: store::today(), status: job.status.clone(), note: "CV and cover letter ready".into() });
+                job.history.push(HistoryEntry {
+                    date: store::today(),
+                    status: job.status.clone(),
+                    note: "CV and cover letter ready".into(),
+                });
             });
             if let Err(e) = saved {
                 s.error = Some(e);
@@ -168,7 +212,11 @@ fn finish(s: &mut State, job_id: &str, direction: Option<String>, result: Result
                 crate::apply::show(s, job_id);
             }
         }
-        Err(problem) => s.prepare_failed.push(Failed { job_id: job_id.to_owned(), problem, direction }),
+        Err(problem) => s.prepare_failed.push(Failed {
+            job_id: job_id.to_owned(),
+            problem,
+            direction,
+        }),
     }
     s.reload_jobs();
     if s.selected.as_deref() == Some(job_id) {
@@ -213,7 +261,11 @@ impl Work {
         if self.gone() {
             return Err("The job is gone.".into());
         }
-        let session = self.client.create_session(&format!("{title} {}", self.id), &self.model, json!({ "jobID": self.id, "kind": "prepare" }))?;
+        let session = self.client.create_session(
+            &format!("{title} {}", self.id),
+            &self.model,
+            json!({ "jobID": self.id, "kind": "prepare" }),
+        )?;
         if let Err(e) = self.paths.add_session(&self.id, &session) {
             let _ = self.client.delete_session(&session);
             return Err(format!("The job is gone: {e}"));
@@ -246,38 +298,70 @@ impl Work {
     }
 
     /// Reads a document the writer wrote. One that does not parse is sent back once.
-    fn read<T: DeserializeOwned>(&self, writer: &str, doc: Doc, skills: &[&str]) -> Result<T, String> {
+    fn read<T: DeserializeOwned>(
+        &self,
+        writer: &str,
+        doc: Doc,
+        skills: &[&str],
+    ) -> Result<T, String> {
         let path = self.dir().join(doc.file());
         match read_json(&path) {
             Ok(value) => Ok(value),
             Err(e) => {
                 self.ask(writer, &format!("jobs/{}/{} is not usable: {e}. Write the file again, following the skill exactly.", self.id, doc.file()), skills)?;
-                read_json(&path).map_err(|e| format!("Your {} could not be read ({e}). Please try again.", doc.name().to_lowercase()))
+                read_json(&path).map_err(|e| {
+                    format!(
+                        "Your {} could not be read ({e}). Please try again.",
+                        doc.name().to_lowercase()
+                    )
+                })
             }
         }
     }
 
     fn documents(&self, writer: &str) -> Result<(CvDoc, LetterDoc), String> {
-        let (cv, letter) = (self.read(writer, Doc::Cv, WRITER)?, self.read(writer, Doc::Letter, LETTER)?);
+        let (cv, letter) = (
+            self.read(writer, Doc::Cv, WRITER)?,
+            self.read(writer, Doc::Letter, LETTER)?,
+        );
         complete(&cv, &letter)?;
         Ok((cv, letter))
     }
 
     /// The app's own checks, then a second reading by the model in a fresh conversation.
     fn check(&self, job: &Job, cv: &CvDoc, letter: &LetterDoc) -> Result<Vec<Found>, String> {
-        let sources = Sources::load(&self.paths.data, &job.company, &job.title).map_err(|e| format!("Your CV or answers could not be read: {e}"))?;
+        let sources = Sources::load(&self.paths.data, &job.company, &job.title)
+            .map_err(|e| format!("Your CV or answers could not be read: {e}"))?;
         let own = voice_reference(&self.paths, job);
         let mut out = Vec::new();
         for (doc, claims) in [(Doc::Cv, cv.claims()), (Doc::Letter, letter.claims())] {
-            out.extend(check_claims(&claims, &sources).into_iter().map(|finding| Found { doc, claim: true, finding }));
-            out.extend(check_voice(&claims, &own).into_iter().map(|finding| Found { doc, claim: false, finding }));
+            out.extend(
+                check_claims(&claims, &sources)
+                    .into_iter()
+                    .map(|finding| Found {
+                        doc,
+                        claim: true,
+                        finding,
+                    }),
+            );
+            out.extend(check_voice(&claims, &own).into_iter().map(|finding| Found {
+                doc,
+                claim: false,
+                finding,
+            }));
         }
 
         let file = self.dir().join("verify.json");
         let _ = std::fs::remove_file(&file);
         let session = self.session("Check")?;
-        self.ask(&session, &format!("Check the documents for the job in jobs/{}/.", self.id), &["ja-verify"])?;
-        let verify: Verify = read_json(&file).map_err(|_| "The second reading of your documents did not finish. Please try again.".to_owned())?;
+        self.ask(
+            &session,
+            &format!("Check the documents for the job in jobs/{}/.", self.id),
+            &["ja-verify"],
+        )?;
+        let verify: Verify = read_json(&file).map_err(|_| {
+            "The second reading of your documents did not finish. Please try again.".to_owned()
+        })?;
         out.extend(second_reading(cv, letter, verify)?);
         Ok(out)
     }
@@ -304,7 +388,10 @@ struct VerifyItem {
 /// no statement fails the whole check: a problem must never be dropped unseen.
 fn second_reading(cv: &CvDoc, letter: &LetterDoc, verify: Verify) -> Result<Vec<Found>, String> {
     let mut out = Vec::new();
-    for (doc, claims, items) in [(Doc::Cv, cv.claims(), verify.cv), (Doc::Letter, letter.claims(), verify.letter)] {
+    for (doc, claims, items) in [
+        (Doc::Cv, cv.claims(), verify.cv),
+        (Doc::Letter, letter.claims(), verify.letter),
+    ] {
         for item in items {
             let Some(claim) = claim_for(&claims, &item.path, &item.text) else {
                 return Err(format!(
@@ -313,7 +400,15 @@ fn second_reading(cv: &CvDoc, letter: &LetterDoc, verify: Verify) -> Result<Vec<
                     item.path
                 ));
             };
-            out.push(Found { doc, claim: true, finding: Finding { path: claim.path.clone(), text: claim.text.clone(), problem: item.problem } });
+            out.push(Found {
+                doc,
+                claim: true,
+                finding: Finding {
+                    path: claim.path.clone(),
+                    text: claim.text.clone(),
+                    problem: item.problem,
+                },
+            });
         }
     }
     Ok(out)
@@ -326,7 +421,10 @@ fn complete(cv: &CvDoc, letter: &LetterDoc) -> Result<(), String> {
         return Err("Your CV came out without your name. Please try again.".into());
     }
     let content = cv.sections.iter().any(|section| {
-        section.lines.iter().any(said) || section.entries.iter().any(|e| !e.title.trim().is_empty() || !e.org.trim().is_empty() || e.bullets.iter().any(said))
+        section.lines.iter().any(said)
+            || section.entries.iter().any(|e| {
+                !e.title.trim().is_empty() || !e.org.trim().is_empty() || e.bullets.iter().any(said)
+            })
     });
     if !content {
         return Err("Your CV came out with nothing under your name. Please try again.".into());
@@ -340,7 +438,13 @@ fn complete(cv: &CvDoc, letter: &LetterDoc) -> Result<(), String> {
 /// A wording problem that must never reach a PDF: a hidden character, a leftover placeholder,
 /// or a chat assistant's words. Matched on `check_voice`'s wording; a test holds the two together.
 fn hard(f: &Finding) -> bool {
-    ["hidden or zero-width character", "leftover placeholder", "chat-assistant wording"].iter().any(|p| f.problem.contains(p))
+    [
+        "hidden or zero-width character",
+        "leftover placeholder",
+        "chat-assistant wording",
+    ]
+    .iter()
+    .any(|p| f.problem.contains(p))
 }
 
 /// The output files as they were before a run, put back when the run fails.
@@ -348,7 +452,12 @@ struct Snapshot(Vec<(&'static str, Option<Vec<u8>>)>);
 
 impl Snapshot {
     fn take(dir: &Path) -> Snapshot {
-        Snapshot(OUTPUT.iter().map(|f| (*f, std::fs::read(dir.join(f)).ok())).collect())
+        Snapshot(
+            OUTPUT
+                .iter()
+                .map(|f| (*f, std::fs::read(dir.join(f)).ok()))
+                .collect(),
+        )
     }
 
     /// Puts every file back, or removes it when there was none. Nothing when the job is gone.
@@ -387,18 +496,34 @@ fn prepare(w: &Work, direction: Option<&str>) -> Result<(), String> {
     let writer = w.session("Prepare")?;
     if direction.is_none() || !dir.join("cv.json").exists() {
         w.step("Checking what to ask you");
-        w.ask(&writer, &format!("Ask about the gaps for the job in jobs/{id}/."), &["ja-gaps"])?;
+        w.ask(
+            &writer,
+            &format!("Ask about the gaps for the job in jobs/{id}/."),
+            &["ja-gaps"],
+        )?;
     }
     w.step("Writing your CV");
-    w.ask(&writer, &with_direction(format!("Tailor the CV for the job in jobs/{id}/.")), WRITER)?;
+    w.ask(
+        &writer,
+        &with_direction(format!("Tailor the CV for the job in jobs/{id}/.")),
+        WRITER,
+    )?;
     w.read::<CvDoc>(&writer, Doc::Cv, WRITER)?;
     w.step("Writing your cover letter");
-    w.ask(&writer, &with_direction(format!("Write the cover letter for the job in jobs/{id}/.")), LETTER)?;
+    w.ask(
+        &writer,
+        &with_direction(format!("Write the cover letter for the job in jobs/{id}/.")),
+        LETTER,
+    )?;
     w.documents(&writer)?;
 
     w.step("Making it sound like you");
     let voice = w.session("Voice")?;
-    w.ask(&voice, &format!("Do the voice pass on the documents for the job in jobs/{id}/."), &["ja-voice"])?;
+    w.ask(
+        &voice,
+        &format!("Do the voice pass on the documents for the job in jobs/{id}/."),
+        &["ja-voice"],
+    )?;
 
     w.step("Checking every line against your CV");
     let job = job_names(&w.paths, id)?;
@@ -420,13 +545,16 @@ fn prepare(w: &Work, direction: Option<&str>) -> Result<(), String> {
     let cv: CvDoc = read_json(&dir.join("cv.json"))?;
     let letter: LetterDoc = read_json(&dir.join("letter.json"))?;
     complete(&cv, &letter)?;
-    let sources = Sources::load(&w.paths.data, &job.company, &job.title).map_err(|e| e.to_string())?;
+    let sources =
+        Sources::load(&w.paths.data, &job.company, &job.title).map_err(|e| e.to_string())?;
     final_check(&cv, &letter, &sources, &voice_reference(&w.paths, &job))?;
 
     w.step("Making the PDFs");
     let made = Made::now(&w.paths.load_profile());
-    let cv_pdf = render_cv(&cv, made.paper()).map_err(|e| format!("Your CV could not be made into a PDF: {e}"))?;
-    let letter_pdf = render_letter(&letter, &cv, &made.date, made.paper()).map_err(|e| format!("Your cover letter could not be made into a PDF: {e}"))?;
+    let cv_pdf = render_cv(&cv, made.paper())
+        .map_err(|e| format!("Your CV could not be made into a PDF: {e}"))?;
+    let letter_pdf = render_letter(&letter, &cv, &made.date, made.paper())
+        .map_err(|e| format!("Your cover letter could not be made into a PDF: {e}"))?;
     if w.gone() {
         return Err("The job is gone.".into());
     }
@@ -442,8 +570,12 @@ fn take_out(dir: &Path, found: &[Found]) -> Result<Vec<LeftOut>, String> {
     let mut left_out = Vec::new();
     for doc in [Doc::Cv, Doc::Letter] {
         let mut seen = HashSet::new();
-        let bad: Vec<&Finding> =
-            found.iter().filter(|f| f.doc == doc && (f.claim || hard(&f.finding))).map(|f| &f.finding).filter(|f| seen.insert(f.path.clone())).collect();
+        let bad: Vec<&Finding> = found
+            .iter()
+            .filter(|f| f.doc == doc && (f.claim || hard(&f.finding)))
+            .map(|f| &f.finding)
+            .filter(|f| seen.insert(f.path.clone()))
+            .collect();
         if bad.is_empty() {
             continue;
         }
@@ -457,7 +589,11 @@ fn take_out(dir: &Path, found: &[Found]) -> Result<Vec<LeftOut>, String> {
             )
         })?;
         write_json_in_place(&file, &value)?;
-        left_out.extend(bad.iter().map(|f| LeftOut { document: doc.name().into(), text: f.text.clone(), problem: f.problem.clone() }));
+        left_out.extend(bad.iter().map(|f| LeftOut {
+            document: doc.name().into(),
+            text: f.text.clone(),
+            problem: f.problem.clone(),
+        }));
     }
     Ok(left_out)
 }
@@ -467,10 +603,16 @@ fn take_out(dir: &Path, found: &[Found]) -> Result<Vec<LeftOut>, String> {
 fn final_check(cv: &CvDoc, letter: &LetterDoc, sources: &Sources, own: &str) -> Result<(), String> {
     for claims in [cv.claims(), letter.claims()] {
         if !check_claims(&claims, sources).is_empty() {
-            return Err("Some lines still could not be matched to your CV or answers. Please try again.".into());
+            return Err(
+                "Some lines still could not be matched to your CV or answers. Please try again."
+                    .into(),
+            );
         }
         if let Some(f) = check_voice(&claims, own).into_iter().find(hard) {
-            return Err(format!("\u{201C}{}\u{201D} still has text that cannot go into a PDF: {} Please try again.", f.text, f.problem));
+            return Err(format!(
+                "\u{201C}{}\u{201D} still has text that cannot go into a PDF: {} Please try again.",
+                f.text, f.problem
+            ));
         }
     }
     Ok(())
@@ -504,10 +646,18 @@ fn voice_reference(paths: &Paths, job: &Job) -> String {
 fn paper(profile: &Profile) -> Paper {
     let north_america = profile.locations.iter().any(|l| {
         let l = l.to_lowercase().replace('.', "");
-        let words: Vec<&str> = l.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
-        words.iter().any(|w| matches!(*w, "us" | "usa" | "canada")) || words.windows(2).any(|w| w == ["united", "states"])
+        let words: Vec<&str> = l
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .collect();
+        words.iter().any(|w| matches!(*w, "us" | "usa" | "canada"))
+            || words.windows(2).any(|w| w == ["united", "states"])
     });
-    if north_america { Paper::Letter } else { Paper::A4 }
+    if north_america {
+        Paper::Letter
+    } else {
+        Paper::A4
+    }
 }
 
 /// Today, written like "7 December 2026".
@@ -525,7 +675,18 @@ fn normalize_path(path: &str) -> String {
             p = rest.to_owned();
         }
     }
-    const FIELDS: &[&str] = &["text", "sources", "source", "title", "org", "organization", "organisation", "company", "dates", "date"];
+    const FIELDS: &[&str] = &[
+        "text",
+        "sources",
+        "source",
+        "title",
+        "org",
+        "organization",
+        "organisation",
+        "company",
+        "dates",
+        "date",
+    ];
     while let Some((head, last)) = p.rsplit_once('.') {
         let name = last.split('[').next().unwrap_or_default();
         if !FIELDS.contains(&name) {
@@ -548,7 +709,11 @@ fn normalize_path(path: &str) -> String {
 /// same text. `None` when it is in neither form.
 fn claim_for<'a>(claims: &'a [Claim], path: &str, text: &str) -> Option<&'a Claim> {
     let path = normalize_path(path);
-    claims.iter().find(|c| c.path == path).or_else(|| (!text.trim().is_empty()).then(|| claims.iter().find(|c| c.text.trim() == text.trim())).flatten())
+    claims.iter().find(|c| c.path == path).or_else(|| {
+        (!text.trim().is_empty())
+            .then(|| claims.iter().find(|c| c.text.trim() == text.trim()))
+            .flatten()
+    })
 }
 
 /// One message to the writer listing every problem, by document and statement.
@@ -557,11 +722,19 @@ fn fix_message(job_id: &str, found: &[Found]) -> String {
         "These statements are not backed up by the person's CV or answers, or do not read like them. Fix each one: reword it to what its sources say, cite the right source, or remove the statement. Change nothing else.\n",
     );
     for doc in [Doc::Cv, Doc::Letter] {
-        let items: Vec<&Finding> = found.iter().filter(|f| f.doc == doc).map(|f| &f.finding).collect();
+        let items: Vec<&Finding> = found
+            .iter()
+            .filter(|f| f.doc == doc)
+            .map(|f| &f.finding)
+            .collect();
         if items.is_empty() {
             continue;
         }
-        text.push_str(&format!("\n{} (jobs/{job_id}/{}):\n", doc.name(), doc.file()));
+        text.push_str(&format!(
+            "\n{} (jobs/{job_id}/{}):\n",
+            doc.name(),
+            doc.file()
+        ));
         let mut paths: Vec<&str> = Vec::new();
         for f in &items {
             if !paths.contains(&f.path.as_str()) {
@@ -580,7 +753,13 @@ fn fix_message(job_id: &str, found: &[Found]) -> String {
 
 /// The shapes of statements that can be taken out. A name, an entry's title, organisation and
 /// dates, and the letter's greeting and sign-off cannot.
-const REMOVABLE: &[&str] = &["contact[#]", "summary[#]", "sections[#].entries[#].bullets[#]", "sections[#].lines[#]", "paragraphs[#][#]"];
+const REMOVABLE: &[&str] = &[
+    "contact[#]",
+    "summary[#]",
+    "sections[#].entries[#].bullets[#]",
+    "sections[#].lines[#]",
+    "paragraphs[#][#]",
+];
 
 /// Takes the statements at `paths` out of a document, then any paragraph or section left empty.
 /// On a path that cannot be removed, returns what it points at, in words, and changes nothing.
@@ -643,7 +822,9 @@ fn locate<'a>(doc: &'a mut Value, path: &str) -> Option<(&'a mut Vec<Value>, usi
             steps.push(Err(index.trim_end_matches(']').parse().ok()?));
         }
     }
-    let Some(Err(last)) = steps.pop() else { return None };
+    let Some(Err(last)) = steps.pop() else {
+        return None;
+    };
     let mut at = doc;
     for step in steps {
         at = match step {
@@ -658,7 +839,9 @@ fn locate<'a>(doc: &'a mut Value, path: &str) -> Option<(&'a mut Vec<Value>, usi
 /// Whether the job has documents that passed every check: both files and both PDFs. Whatever
 /// status the person gives the job afterwards, these stay.
 pub fn has_documents(dir: &Path) -> bool {
-    ["cv.json", "letter.json", "cv.pdf", "letter.pdf"].iter().all(|f| dir.join(f).is_file())
+    ["cv.json", "letter.json", "cv.pdf", "letter.pdf"]
+        .iter()
+        .all(|f| dir.join(f).is_file())
 }
 
 /// Shows the selected job's documents: renders its CV and letter into page images on a thread,
@@ -679,16 +862,24 @@ pub fn show(s: &mut State, job_id: &str) {
         s.preview = None;
         return;
     }
-    let Some(handle) = s.handle.clone() else { return };
+    let Some(handle) = s.handle.clone() else {
+        return;
+    };
     let profile = s.paths.load_profile();
     let id = job_id.to_owned();
     std::thread::spawn(move || {
-        let pages = |r: jsa_render::Rendered| r.pages.into_iter().map(|p| Pixels::from_rgba(p.width, p.height, p.rgba)).collect::<Vec<_>>();
+        let pages = |r: jsa_render::Rendered| {
+            r.pages
+                .into_iter()
+                .map(|p| Pixels::from_rgba(p.width, p.height, p.rgba))
+                .collect::<Vec<_>>()
+        };
         let preview = (|| -> Result<Preview, String> {
             let cv: CvDoc = read_json(&dir.join("cv.json"))?;
             let letter: LetterDoc = read_json(&dir.join("letter.json"))?;
             // Documents made before `documents.json` was kept: as they would be made today.
-            let made: Made = read_json(&dir.join("documents.json")).unwrap_or_else(|_| Made::now(&profile));
+            let made: Made =
+                read_json(&dir.join("documents.json")).unwrap_or_else(|_| Made::now(&profile));
             Ok(Preview {
                 job_id: id.clone(),
                 cv: pages(render_cv(&cv, made.paper())?),
@@ -727,31 +918,89 @@ mod tests {
                 { "title": "Skills", "entries": [], "lines": [{ "text": "SQL" }] }
             ]
         });
-        remove_statements(&mut cv, &["sections[0].entries[0].bullets[0]", "sections[0].entries[0].bullets[2]", "summary[1]", "sections[1].lines[0]"]).unwrap();
-        assert_eq!(cv["sections"][0]["entries"][0]["bullets"], json!([{ "text": "b" }]));
+        remove_statements(
+            &mut cv,
+            &[
+                "sections[0].entries[0].bullets[0]",
+                "sections[0].entries[0].bullets[2]",
+                "summary[1]",
+                "sections[1].lines[0]",
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            cv["sections"][0]["entries"][0]["bullets"],
+            json!([{ "text": "b" }])
+        );
         assert_eq!(cv["summary"], json!([{ "text": "One", "sources": [] }]));
-        assert_eq!(cv["sections"].as_array().unwrap().len(), 1, "the emptied Skills section goes");
+        assert_eq!(
+            cv["sections"].as_array().unwrap().len(),
+            1,
+            "the emptied Skills section goes"
+        );
 
         let before = cv.clone();
-        assert_eq!(remove_statements(&mut cv, &["summary[0]", "name"]), Err("your name".into()));
-        assert_eq!(remove_statements(&mut cv, &["sections[0].entries[0]"]), Err("a job or course heading".into()));
-        assert_eq!(cv, before, "nothing changes when one path cannot be removed");
+        assert_eq!(
+            remove_statements(&mut cv, &["summary[0]", "name"]),
+            Err("your name".into())
+        );
+        assert_eq!(
+            remove_statements(&mut cv, &["sections[0].entries[0]"]),
+            Err("a job or course heading".into())
+        );
+        assert_eq!(
+            cv, before,
+            "nothing changes when one path cannot be removed"
+        );
 
         let mut letter = json!({ "greeting": "Dear Acme hiring team,", "paragraphs": [[{ "text": "x" }], [{ "text": "y" }, { "text": "z" }]] });
         remove_statements(&mut letter, &["paragraphs[0][0]", "paragraphs[1][1]"]).unwrap();
-        assert_eq!(letter["paragraphs"], json!([[{ "text": "y" }]]), "the empty paragraph goes too");
-        assert_eq!(remove_statements(&mut letter, &["greeting"]), Err("a line".into()));
-        assert_eq!(remove_statements(&mut letter, &["paragraphs[5][0]"]), Err("a line".into()));
+        assert_eq!(
+            letter["paragraphs"],
+            json!([[{ "text": "y" }]]),
+            "the empty paragraph goes too"
+        );
+        assert_eq!(
+            remove_statements(&mut letter, &["greeting"]),
+            Err("a line".into())
+        );
+        assert_eq!(
+            remove_statements(&mut letter, &["paragraphs[5][0]"]),
+            Err("a line".into())
+        );
     }
 
     #[test]
     fn fix_message_groups_by_document_and_path() {
-        let f = |doc, path: &str, text: &str, problem: &str| Found { doc, claim: true, finding: Finding { path: path.into(), text: text.into(), problem: problem.into() } };
+        let f = |doc, path: &str, text: &str, problem: &str| Found {
+            doc,
+            claim: true,
+            finding: Finding {
+                path: path.into(),
+                text: text.into(),
+                problem: problem.into(),
+            },
+        };
         let found = [
-            f(Doc::Letter, "paragraphs[0][1]", "I led a team.", "cv:10 does not say led."),
-            f(Doc::Cv, "sections[0].entries[0].bullets[1]", "Led 14 teachers", "cv:10 says used by 14 teachers."),
+            f(
+                Doc::Letter,
+                "paragraphs[0][1]",
+                "I led a team.",
+                "cv:10 does not say led.",
+            ),
+            f(
+                Doc::Cv,
+                "sections[0].entries[0].bullets[1]",
+                "Led 14 teachers",
+                "cv:10 says used by 14 teachers.",
+            ),
             f(Doc::Cv, "summary[0]", "Ten years", "No source says ten."),
-            f(Doc::Cv, "sections[0].entries[0].bullets[1]", "Led 14 teachers", "Uses \"led\", the person writes \"built\"."),
+            f(
+                Doc::Cv,
+                "sections[0].entries[0].bullets[1]",
+                "Led 14 teachers",
+                "Uses \"led\", the person writes \"built\".",
+            ),
         ];
         let text = fix_message("j1", &found);
         let body = text.split_once('\n').unwrap().1;
@@ -765,9 +1014,11 @@ mod tests {
         );
     }
 
-
     fn sourced(text: &str, sources: &[&str]) -> Sourced {
-        Sourced { text: text.into(), sources: sources.iter().map(|s| s.to_string()).collect() }
+        Sourced {
+            text: text.into(),
+            sources: sources.iter().map(|s| s.to_string()).collect(),
+        }
     }
 
     fn cv() -> CvDoc {
@@ -792,7 +1043,10 @@ mod tests {
     fn letter() -> LetterDoc {
         LetterDoc {
             greeting: "Dear Acme hiring team,".into(),
-            paragraphs: vec![vec![sourced("I taught maths for six years.", &["cv:2"]), sourced("I built a tracker.", &["cv:3"])]],
+            paragraphs: vec![vec![
+                sourced("I taught maths for six years.", &["cv:2"]),
+                sourced("I built a tracker.", &["cv:3"]),
+            ]],
             closing: "Kind regards,".into(),
             signature: "Amara Okafor".into(),
         }
@@ -802,9 +1056,15 @@ mod tests {
     fn second_reading_must_have_its_shape() {
         let parse = |text: &str| serde_json::from_str::<Verify>(text);
         assert!(parse(r#"{ "cv": [], "letter": [] }"#).is_ok());
-        assert!(parse(r#"{ "cv": [] }"#).is_err(), "a missing list is not an empty one");
+        assert!(
+            parse(r#"{ "cv": [] }"#).is_err(),
+            "a missing list is not an empty one"
+        );
         assert!(parse(r#"{ "cv": [], "cover_letter": [{ "path": "paragraphs[0][0]", "text": "x", "problem": "y" }] }"#).is_err());
-        assert!(parse(r#"{ "cv": [], "letter": [], "findings": [] }"#).is_err(), "an unknown key is not ignored");
+        assert!(
+            parse(r#"{ "cv": [], "letter": [], "findings": [] }"#).is_err(),
+            "an unknown key is not ignored"
+        );
         assert!(parse(r#"{ "findings": [] }"#).is_err());
     }
 
@@ -812,44 +1072,111 @@ mod tests {
     fn second_reading_paths() {
         let claims = cv().claims();
         let at = |path: &str, text: &str| claim_for(&claims, path, text).map(|c| c.path.clone());
-        assert_eq!(at("summary[0].text", "whatever").as_deref(), Some("summary[0]"));
+        assert_eq!(
+            at("summary[0].text", "whatever").as_deref(),
+            Some("summary[0]")
+        );
         assert_eq!(at("cv.summary[0]", "").as_deref(), Some("summary[0]"));
-        assert_eq!(at("sections[0].entries[0].organization", "").as_deref(), Some("sections[0].entries[0]"));
-        assert_eq!(at("sections[0].entries[0].org", "").as_deref(), Some("sections[0].entries[0]"));
-        assert_eq!(at("sections[0].entries[0].dates", "").as_deref(), Some("sections[0].entries[0]"));
-        assert_eq!(at("sections[0].entries[0].sources[0]", "").as_deref(), Some("sections[0].entries[0]"));
-        assert_eq!(at("sections[0].entries[0].bullets[0].sources[1]", "").as_deref(), Some("sections[0].entries[0].bullets[0]"));
-        assert_eq!(at("summary[9]", " Maths teacher. ").as_deref(), Some("summary[0]"));
+        assert_eq!(
+            at("sections[0].entries[0].organization", "").as_deref(),
+            Some("sections[0].entries[0]")
+        );
+        assert_eq!(
+            at("sections[0].entries[0].org", "").as_deref(),
+            Some("sections[0].entries[0]")
+        );
+        assert_eq!(
+            at("sections[0].entries[0].dates", "").as_deref(),
+            Some("sections[0].entries[0]")
+        );
+        assert_eq!(
+            at("sections[0].entries[0].sources[0]", "").as_deref(),
+            Some("sections[0].entries[0]")
+        );
+        assert_eq!(
+            at("sections[0].entries[0].bullets[0].sources[1]", "").as_deref(),
+            Some("sections[0].entries[0].bullets[0]")
+        );
+        assert_eq!(
+            at("summary[9]", " Maths teacher. ").as_deref(),
+            Some("summary[0]")
+        );
         assert_eq!(at("summary[9]", "Nothing like it"), None);
-        assert_eq!(at("summary[9]", "  "), None, "an empty text matches nothing");
+        assert_eq!(
+            at("summary[9]", "  "),
+            None,
+            "an empty text matches nothing"
+        );
 
         let letter_claims = letter().claims();
         let at = |path: &str| claim_for(&letter_claims, path, "").map(|c| c.path.clone());
-        assert_eq!(at("letter.paragraphs[0].sentences[1]").as_deref(), Some("paragraphs[0][1]"));
-        assert_eq!(at("paragraphs[0][1].text").as_deref(), Some("paragraphs[0][1]"));
+        assert_eq!(
+            at("letter.paragraphs[0].sentences[1]").as_deref(),
+            Some("paragraphs[0][1]")
+        );
+        assert_eq!(
+            at("paragraphs[0][1].text").as_deref(),
+            Some("paragraphs[0][1]")
+        );
         assert_eq!(at("paragraph[0][0]").as_deref(), Some("paragraphs[0][0]"));
     }
 
     #[test]
     fn second_reading_fails_closed() {
-        let item = |path: &str, text: &str| VerifyItem { path: path.into(), text: text.into(), problem: "Not in the CV.".into() };
-        let found = second_reading(&cv(), &letter(), Verify { cv: vec![item("cv.sections[0].entries[0].bullets[0].text", "Led 14 teachers")], letter: vec![] }).unwrap();
+        let item = |path: &str, text: &str| VerifyItem {
+            path: path.into(),
+            text: text.into(),
+            problem: "Not in the CV.".into(),
+        };
+        let found = second_reading(
+            &cv(),
+            &letter(),
+            Verify {
+                cv: vec![item(
+                    "cv.sections[0].entries[0].bullets[0].text",
+                    "Led 14 teachers",
+                )],
+                letter: vec![],
+            },
+        )
+        .unwrap();
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].finding.path, "sections[0].entries[0].bullets[0]");
-        assert_eq!(found[0].finding.text, "Built a tracker used by 14 teachers", "the statement as the document has it");
+        assert_eq!(
+            found[0].finding.text, "Built a tracker used by 14 teachers",
+            "the statement as the document has it"
+        );
 
-        let unmapped = Verify { cv: vec![item("sections[0].entries[0].bullets[0]", "")], letter: vec![item("paragraphs[4][0]", "Something else")] };
-        assert!(second_reading(&cv(), &letter(), unmapped).is_err(), "a finding that points nowhere is never dropped");
+        let unmapped = Verify {
+            cv: vec![item("sections[0].entries[0].bullets[0]", "")],
+            letter: vec![item("paragraphs[4][0]", "Something else")],
+        };
+        assert!(
+            second_reading(&cv(), &letter(), unmapped).is_err(),
+            "a finding that points nowhere is never dropped"
+        );
     }
 
     #[test]
     fn empty_documents_are_refused() {
         assert!(complete(&cv(), &letter()).is_ok());
-        let no_name = CvDoc { name: sourced(" ", &[]), ..cv() };
+        let no_name = CvDoc {
+            name: sourced(" ", &[]),
+            ..cv()
+        };
         assert!(complete(&no_name, &letter()).is_err());
-        let empty = CvDoc { sections: vec![jsa_doc::Section { title: "Experience".into(), ..Default::default() }], ..cv() };
+        let empty = CvDoc {
+            sections: vec![jsa_doc::Section {
+                title: "Experience".into(),
+                ..Default::default()
+            }],
+            ..cv()
+        };
         assert!(complete(&empty, &letter()).is_err());
-        let blank = LetterDoc { paragraphs: vec![vec![sourced("  ", &[])], vec![]], ..letter() };
+        let blank = LetterDoc {
+            paragraphs: vec![vec![sourced("  ", &[])], vec![]],
+            ..letter()
+        };
         assert!(complete(&cv(), &blank).is_err());
 
         // Taking statements out can empty a document: that is caught too.
@@ -862,54 +1189,124 @@ mod tests {
     #[test]
     fn hard_wording_is_taken_out_or_blocks() {
         // `hard` reads check_voice's wording: these hold the two together.
-        let claim = |text: &str| Claim { path: "summary[0]".into(), text: text.into(), sources: vec![], kind: jsa_doc::ClaimKind::Bullet };
-        for text in ["Raised scores by [your metric]", "Raised scores by {{metric}}", "Here is the revised CV", "I hope this helps", "Raised\u{200B} scores"] {
+        let claim = |text: &str| Claim {
+            path: "summary[0]".into(),
+            text: text.into(),
+            sources: vec![],
+            kind: jsa_doc::ClaimKind::Bullet,
+        };
+        for text in [
+            "Raised scores by [your metric]",
+            "Raised scores by {{metric}}",
+            "Here is the revised CV",
+            "I hope this helps",
+            "Raised\u{200B} scores",
+        ] {
             let found = check_voice(&[claim(text)], "");
             assert!(found.iter().any(hard), "{text}: {found:?}");
         }
-        assert!(!check_voice(&[claim("Spearheaded a project")], "").iter().any(hard), "stock wording is soft");
+        assert!(
+            !check_voice(&[claim("Spearheaded a project")], "")
+                .iter()
+                .any(hard),
+            "stock wording is soft"
+        );
 
-        let dir = std::env::temp_dir().join(format!("jsa-prepare-{}", uuid::Uuid::new_v4().simple()));
+        let dir =
+            std::env::temp_dir().join(format!("jsa-prepare-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&dir).unwrap();
         let mut doc = cv();
         doc.summary.push(sourced("I hope this helps", &[]));
         std::fs::write(dir.join("cv.json"), serde_json::to_string(&doc).unwrap()).unwrap();
-        let voice = |path: &str, text: &str, problem: &str| Found { doc: Doc::Cv, claim: false, finding: Finding { path: path.into(), text: text.into(), problem: problem.into() } };
+        let voice = |path: &str, text: &str, problem: &str| Found {
+            doc: Doc::Cv,
+            claim: false,
+            finding: Finding {
+                path: path.into(),
+                text: text.into(),
+                problem: problem.into(),
+            },
+        };
         let found = [
-            voice("summary[1]", "I hope this helps", "\"i hope this helps\" is chat-assistant wording, not part of a CV or letter. Delete it."),
-            voice("summary[0]", "Maths teacher.", "\"x\" is stock wording the person does not use."),
+            voice(
+                "summary[1]",
+                "I hope this helps",
+                "\"i hope this helps\" is chat-assistant wording, not part of a CV or letter. Delete it.",
+            ),
+            voice(
+                "summary[0]",
+                "Maths teacher.",
+                "\"x\" is stock wording the person does not use.",
+            ),
         ];
         let left = take_out(&dir, &found).unwrap();
-        assert_eq!(left.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["I hope this helps"]);
+        assert_eq!(
+            left.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(),
+            ["I hope this helps"]
+        );
         let after: CvDoc = read_json(&dir.join("cv.json")).unwrap();
-        assert_eq!(after.summary, vec![sourced("Maths teacher.", &[])], "only the hard one goes");
+        assert_eq!(
+            after.summary,
+            vec![sourced("Maths teacher.", &[])],
+            "only the hard one goes"
+        );
 
-        let in_name = [voice("name", "Amara [surname]", "\"[surname]\" is a leftover placeholder. Replace it.")];
-        assert!(take_out(&dir, &in_name).is_err(), "a placeholder that cannot be taken out stops the PDFs");
+        let in_name = [voice(
+            "name",
+            "Amara [surname]",
+            "\"[surname]\" is a leftover placeholder. Replace it.",
+        )];
+        assert!(
+            take_out(&dir, &in_name).is_err(),
+            "a placeholder that cannot be taken out stops the PDFs"
+        );
 
         // The last gate looks again, whatever the rounds before found.
-        let lines = ["Amara Okafor", "Teacher, Lagos High, 2018 to 2024. Taught maths for six years.", "Built a tracker used by 14 teachers"];
-        let sources = Sources { cv_lines: lines.iter().map(|l| l.to_string()).collect(), answers: vec![], job_company: "Acme".into(), job_title: "Analyst".into() };
+        let lines = [
+            "Amara Okafor",
+            "Teacher, Lagos High, 2018 to 2024. Taught maths for six years.",
+            "Built a tracker used by 14 teachers",
+        ];
+        let sources = Sources {
+            cv_lines: lines.iter().map(|l| l.to_string()).collect(),
+            answers: vec![],
+            job_company: "Acme".into(),
+            job_title: "Analyst".into(),
+        };
         let own = lines.join("\n");
-        let clean = CvDoc { summary: vec![], ..cv() };
+        let clean = CvDoc {
+            summary: vec![],
+            ..cv()
+        };
         assert_eq!(final_check(&clean, &letter(), &sources, &own), Ok(()));
         let mut placeholder = clean.clone();
-        placeholder.sections[0].entries[0].bullets[0].text = "Built a tracker used by 14 teachers \u{200B}".into();
+        placeholder.sections[0].entries[0].bullets[0].text =
+            "Built a tracker used by 14 teachers \u{200B}".into();
         let gate = final_check(&placeholder, &letter(), &sources, &own).unwrap_err();
         assert!(gate.contains("cannot go into a PDF"), "{gate}");
         let mut chat = letter();
         chat.paragraphs[0].push(sourced("I hope this helps.", &[]));
         let gate = final_check(&clean, &chat, &sources, &own).unwrap_err();
-        assert!(gate.contains("cannot go into a PDF") || gate.contains("could not be matched"), "{gate}");
+        assert!(
+            gate.contains("cannot go into a PDF") || gate.contains("could not be matched"),
+            "{gate}"
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn failed_run_puts_the_last_documents_back() {
-        let dir = std::env::temp_dir().join(format!("jsa-prepare-{}", uuid::Uuid::new_v4().simple()));
+        let dir =
+            std::env::temp_dir().join(format!("jsa-prepare-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("job.json"), "{}").unwrap();
-        for f in ["cv.json", "letter.json", "left_out.json", "cv.pdf", "letter.pdf"] {
+        for f in [
+            "cv.json",
+            "letter.json",
+            "left_out.json",
+            "cv.pdf",
+            "letter.pdf",
+        ] {
             std::fs::write(dir.join(f), format!("checked {f}")).unwrap();
         }
         let before = Snapshot::take(&dir);
@@ -918,10 +1315,22 @@ mod tests {
         std::fs::write(dir.join("letter.json"), "unchecked").unwrap();
         std::fs::write(dir.join("documents.json"), "unchecked").unwrap();
         before.restore(&dir);
-        for f in ["cv.json", "letter.json", "left_out.json", "cv.pdf", "letter.pdf"] {
-            assert_eq!(std::fs::read_to_string(dir.join(f)).unwrap(), format!("checked {f}"));
+        for f in [
+            "cv.json",
+            "letter.json",
+            "left_out.json",
+            "cv.pdf",
+            "letter.pdf",
+        ] {
+            assert_eq!(
+                std::fs::read_to_string(dir.join(f)).unwrap(),
+                format!("checked {f}")
+            );
         }
-        assert!(!dir.join("documents.json").exists(), "a file the last good run did not leave goes");
+        assert!(
+            !dir.join("documents.json").exists(),
+            "a file the last good run did not leave goes"
+        );
         assert!(has_documents(&dir));
 
         // A first run that fails leaves nothing to show.
@@ -945,7 +1354,10 @@ mod tests {
 
     #[test]
     fn paper_follows_where_the_person_looks() {
-        let profile = |l: &[&str]| Profile { locations: l.iter().map(|s| s.to_string()).collect(), ..Profile::default() };
+        let profile = |l: &[&str]| Profile {
+            locations: l.iter().map(|s| s.to_string()).collect(),
+            ..Profile::default()
+        };
         let letter = |l: &[&str]| matches!(paper(&profile(l)), Paper::Letter);
         assert!(!letter(&["Lagos", "London"]));
         assert!(letter(&["Remote, USA"]));
@@ -955,7 +1367,10 @@ mod tests {
         assert!(letter(&["New York, United States"]));
         assert!(letter(&["Toronto, Canada"]));
         assert!(!letter(&["Jerusalem"]));
-        assert!(!letter(&["Brussels"]), "a word that only holds \"us\" is not the US");
+        assert!(
+            !letter(&["Brussels"]),
+            "a word that only holds \"us\" is not the US"
+        );
         assert!(!letter(&["Remote, Australia"]));
     }
 }

@@ -22,7 +22,10 @@ pub const SCENES: &[Scene] = &[
     ("first-run-cv", |s| {
         base(s);
         s.connected.clear();
-        s.sign_in = SignIn::Waiting { provider: "openai", code: None };
+        s.sign_in = SignIn::Waiting {
+            provider: "openai",
+            code: None,
+        };
         set_cv(s, CV, false);
         s.setup_open = true;
     }),
@@ -62,8 +65,25 @@ pub const SCENES: &[Scene] = &[
     ("checking", |s| {
         base(s);
         with_jobs(s);
-        s.jobs.insert(0, (job("n1", "", "", "", "new", "https://www.careers.example.org/jobs/4411-junior-data-analyst"), None));
-        s.runs.push(Run { job_id: "n1".into(), session: "ses1".into(), status: "Reading the job posting".into() });
+        s.jobs.insert(
+            0,
+            (
+                job(
+                    "n1",
+                    "",
+                    "",
+                    "",
+                    "new",
+                    "https://www.careers.example.org/jobs/4411-junior-data-analyst",
+                ),
+                None,
+            ),
+        );
+        s.runs.push(Run {
+            job_id: "n1".into(),
+            session: "ses1".into(),
+            status: "Reading the job posting".into(),
+        });
         s.selected = Some("n1".into());
     }),
     ("scored-good", |s| {
@@ -100,7 +120,11 @@ pub const SCENES: &[Scene] = &[
     ("question", |s| {
         base(s);
         with_jobs(s);
-        s.runs.push(Run { job_id: "m1".into(), session: "ses2".into(), status: "Waiting for your answer".into() });
+        s.runs.push(Run {
+            job_id: "m1".into(),
+            session: "ses2".into(),
+            status: "Waiting for your answer".into(),
+        });
         s.selected = Some("m1".into());
         s.questions.push(Question {
             session: "ses2".into(),
@@ -132,10 +156,37 @@ pub const SCENES: &[Scene] = &[
     ("applications", |s| {
         base(s);
         with_jobs(s);
-        s.jobs.push((job("s1", "Junior BI Analyst", "Paystack", "Lagos", "sent", "https://paystack.com/careers/1"), None));
-        s.jobs.push((job("x1", "Operations Analyst", "Kuda", "Remote", "interview_booked", "https://kuda.com/careers/2"), None));
-        s.runs.push(Run { job_id: "n1".into(), session: "ses1".into(), status: "Reading your CV and profile".into() });
-        s.jobs.push((job("n1", "", "", "", "new", "https://jobs.example.com/88"), None));
+        s.jobs.push((
+            job(
+                "s1",
+                "Junior BI Analyst",
+                "Paystack",
+                "Lagos",
+                "sent",
+                "https://paystack.com/careers/1",
+            ),
+            None,
+        ));
+        s.jobs.push((
+            job(
+                "x1",
+                "Operations Analyst",
+                "Kuda",
+                "Remote",
+                "interview_booked",
+                "https://kuda.com/careers/2",
+            ),
+            None,
+        ));
+        s.runs.push(Run {
+            job_id: "n1".into(),
+            session: "ses1".into(),
+            status: "Reading your CV and profile".into(),
+        });
+        s.jobs.push((
+            job("n1", "", "", "", "new", "https://jobs.example.com/88"),
+            None,
+        ));
         s.screen = Screen::Applications;
     }),
     ("applications-empty", |s| {
@@ -176,8 +227,14 @@ pub const SCENES: &[Scene] = &[
         s.saved[4] = s.companies.text.clone();
         s.sites = vec!["indeed".into()];
         s.suggestions = vec![
-            ("Moniepoint".into(), "Hires reporting and data analysts in Lagos.".into()),
-            ("Paystack".into(), "Has junior analyst roles in Lagos and remote across Africa.".into()),
+            (
+                "Moniepoint".into(),
+                "Hires reporting and data analysts in Lagos.".into(),
+            ),
+            (
+                "Paystack".into(),
+                "Has junior analyst roles in Lagos and remote across Africa.".into(),
+            ),
         ];
     }),
     ("profile-importing", |s| {
@@ -195,13 +252,38 @@ pub const SCENES: &[Scene] = &[
     ("applications-search", |s| {
         base(s);
         with_jobs(s);
-        s.jobs.push((job("s1", "Junior BI Analyst", "Paystack", "Lagos", "applied", "https://paystack.com/careers/1"), None));
-        s.jobs.push((job("x1", "Operations Analyst", "Kuda", "Remote", "interview", "https://kuda.com/careers/2"), None));
+        s.jobs.push((
+            job(
+                "s1",
+                "Junior BI Analyst",
+                "Paystack",
+                "Lagos",
+                "applied",
+                "https://paystack.com/careers/1",
+            ),
+            None,
+        ));
+        s.jobs.push((
+            job(
+                "x1",
+                "Operations Analyst",
+                "Kuda",
+                "Remote",
+                "interview",
+                "https://kuda.com/careers/2",
+            ),
+            None,
+        ));
         s.screen = Screen::Applications;
         s.search_query = TextEdit::new("salary");
         let snippet = "…Notice period: one month · Salary expectation: 4,500,000 NGN a year · Right to work in Nigeria: Yes…".to_owned();
         let at = snippet.find("Salary").unwrap_or(0);
-        s.search_hits = vec![crate::store::SearchHit { job_id: "s1".into(), file: "what was sent", snippet, matches: std::iter::once(at..at + 6).collect() }];
+        s.search_hits = vec![crate::store::SearchHit {
+            job_id: "s1".into(),
+            file: "what was sent",
+            snippet,
+            matches: std::iter::once(at..at + 6).collect(),
+        }];
     }),
     // ---- Assistant chat ----
     ("assistant-empty", |s| {
@@ -215,7 +297,9 @@ pub const SCENES: &[Scene] = &[
     ("assistant-chat-draft", |s| {
         with_chat(s);
         s.chat_busy = false;
-        s.chat_input = TextEdit::new("Find me remote data analyst or reporting analyst jobs in London or Lagos that use SQL and Looker Studio.\nSkip anything in sales, and anything that asks for more than three years of experience.");
+        s.chat_input = TextEdit::new(
+            "Find me remote data analyst or reporting analyst jobs in London or Lagos that use SQL and Looker Studio.\nSkip anything in sales, and anything that asks for more than three years of experience.",
+        );
     }),
     ("assistant-models", |s| {
         with_chat(s);
@@ -224,17 +308,27 @@ pub const SCENES: &[Scene] = &[
     }),
     // ---- Applying ----
     ("apply-review", |s| with_application(s, "filled", false)),
-    ("apply-needs-person", |s| with_application(s, "needs_person", true)),
+    ("apply-needs-person", |s| {
+        with_application(s, "needs_person", true)
+    }),
     ("apply-sent", |s| with_application(s, "submitted", true)),
     ("assistant-models-grouped", |s| {
         with_chat(s);
         s.chat_busy = false;
-        s.connected = vec!["openai".into(), "openrouter".into(), "opencode".into(), "opencode-go".into()];
+        s.connected = vec![
+            "openai".into(),
+            "openrouter".into(),
+            "opencode".into(),
+            "opencode-go".into(),
+        ];
         s.models.extend(
             [
                 ("openrouter/deepseek/deepseek-v4-pro", "DeepSeek V4 Pro"),
                 ("openrouter/deepseek/deepseek-v4-flash", "DeepSeek V4 Flash"),
-                ("opencode/deepseek-v4.1-flash-free", "DeepSeek V4.1 Flash Free"),
+                (
+                    "opencode/deepseek-v4.1-flash-free",
+                    "DeepSeek V4.1 Flash Free",
+                ),
                 ("opencode-go/kimi-k3.1-pro", "Kimi K3.1 Pro"),
                 ("opencode-go/glm-5.4", "GLM-5.4"),
             ]
@@ -251,8 +345,14 @@ pub const SCENES: &[Scene] = &[
         base(s);
         with_jobs(s);
         s.selected = Some("g1".into());
-        s.logos.insert("g1".into(), sample_logo([24, 90, 219, 255], [56, 152, 255, 255]));
-        s.logos.insert("1c818c07a6".into(), sample_logo([99, 91, 255, 255], [148, 138, 255, 255]));
+        s.logos.insert(
+            "g1".into(),
+            sample_logo([24, 90, 219, 255], [56, 152, 255, 255]),
+        );
+        s.logos.insert(
+            "1c818c07a6".into(),
+            sample_logo([99, 91, 255, 255], [148, 138, 255, 255]),
+        );
     }),
 ];
 
@@ -328,7 +428,11 @@ fn with_models(s: &mut State) {
 fn with_application(s: &mut State, state: &str, left: bool) {
     base(s);
     with_jobs(s);
-    let status = if state == "submitted" { "sent" } else { "filled" };
+    let status = if state == "submitted" {
+        "sent"
+    } else {
+        "filled"
+    };
     s.jobs[0].0.status = status.into();
     s.selected = Some("g1".into());
     let mut app: Application = serde_json::from_value(json!({
@@ -349,7 +453,10 @@ fn with_application(s: &mut State, state: &str, left: bool) {
     }))
     .expect("fixture parses");
     if left {
-        app.left_for_you.push(LeftField { label: "I agree to the privacy policy".into(), reason: "Legal tick-box: yours to tick.".into() });
+        app.left_for_you.push(LeftField {
+            label: "I agree to the privacy policy".into(),
+            reason: "Legal tick-box: yours to tick.".into(),
+        });
     }
     if state == "submitted" {
         app.submitted_by = Some("person".into());
@@ -357,17 +464,42 @@ fn with_application(s: &mut State, state: &str, left: bool) {
         app.confirmation = Some("Thank you, Amara. We have received your application.".into());
     }
     let shot = crate::apply::decode_png(include_bytes!("assets/form-shot.png").to_vec());
-    s.application = Some(Shown { job_id: "g1".into(), app, shot });
+    s.application = Some(Shown {
+        job_id: "g1".into(),
+        app,
+        shot,
+    });
 }
 
 /// Jobs "Find jobs" brought in: one pinned, one on LinkedIn, one waiting to be checked.
 fn with_found(s: &mut State) {
-    let mut wise = job("w1", "Data Analyst, Payments", "Wise", "London", "found", "https://job-boards.eu.greenhouse.io/wise/jobs/4401");
+    let mut wise = job(
+        "w1",
+        "Data Analyst, Payments",
+        "Wise",
+        "London",
+        "found",
+        "https://job-boards.eu.greenhouse.io/wise/jobs/4401",
+    );
     wise.source = "Greenhouse".into();
-    let mut monzo = job("z1", "Data Analyst", "Monzo", "Remote (UK)", "found", "https://job-boards.greenhouse.io/monzo/jobs/88");
+    let mut monzo = job(
+        "z1",
+        "Data Analyst",
+        "Monzo",
+        "Remote (UK)",
+        "found",
+        "https://job-boards.greenhouse.io/monzo/jobs/88",
+    );
     monzo.source = "Greenhouse".into();
     monzo.pinned = true;
-    let mut linked = job("l1", "Junior Data Analyst", "Flutterwave", "Lagos, Nigeria (Hybrid)", "found", "https://www.linkedin.com/jobs/view/4012345678/");
+    let mut linked = job(
+        "l1",
+        "Junior Data Analyst",
+        "Flutterwave",
+        "Lagos, Nigeria (Hybrid)",
+        "found",
+        "https://www.linkedin.com/jobs/view/4012345678/",
+    );
     linked.source = "LinkedIn".into();
     s.jobs.insert(0, (linked, None));
     s.jobs.insert(0, (monzo, None));
@@ -400,7 +532,18 @@ fn base(s: &mut State) {
 fn set_cv(s: &mut State, cv: &str, saved: bool) {
     s.cv = TextEdit::new(cv);
     let texts = s.profile_texts();
-    s.saved = if saved { texts } else { [String::new(), texts[1].clone(), texts[2].clone(), texts[3].clone(), texts[4].clone(), texts[5].clone()] };
+    s.saved = if saved {
+        texts
+    } else {
+        [
+            String::new(),
+            texts[1].clone(),
+            texts[2].clone(),
+            texts[3].clone(),
+            texts[4].clone(),
+            texts[5].clone(),
+        ]
+    };
     s.profile_note = None;
 }
 
@@ -419,7 +562,15 @@ fn job(id: &str, title: &str, company: &str, location: &str, status: &str, url: 
         source: "pasted".into(),
         status: status.into(),
         added: "2026-12-07".into(),
-        history: if status == "new" { Vec::new() } else { vec![HistoryEntry { date: "2026-12-07".into(), status: status.into(), note: note.into() }] },
+        history: if status == "new" {
+            Vec::new()
+        } else {
+            vec![HistoryEntry {
+                date: "2026-12-07".into(),
+                status: status.into(),
+                note: note.into(),
+            }]
+        },
         ..Job::default()
     }
 }
@@ -454,14 +605,67 @@ fn with_jobs(s: &mut State) {
     }))
     .expect("fixture parses");
     let skip: Score = serde_json::from_str(STRIPE).expect("fixture parses");
-    let unreadable = Score { error: Some("The page asks you to sign in before it shows the job.".into()), ..Score::default() };
+    let unreadable = Score {
+        error: Some("The page asks you to sign in before it shows the job.".into()),
+        ..Score::default()
+    };
 
     s.jobs = vec![
-        (job("g1", "Reporting Analyst, Customer Operations", "Moniepoint", "Lagos, hybrid", "scored", "https://moniepoint.com/careers/1"), Some(good)),
-        (job("m1", "Data Analyst (Programme Impact)", "Oxfam GB", "London or remote in the UK", "scored", "https://jobs.oxfam.org.uk/2"), Some(maybe)),
-        (job("1c818c07a6", "AMER Data Analyst - Sales Strategy and Operations", "Stripe", "Remote in United States", "scored", "https://stripe.com/jobs/search?gh_jid=8354566"), Some(skip)),
-        (job("u1", "", "", "", "unreadable", "https://www.linkedin-like.example/jobs/view/3921"), Some(unreadable)),
-        (job("f1", "", "", "", "failed", "https://careers.example.net/roles/77"), None),
+        (
+            job(
+                "g1",
+                "Reporting Analyst, Customer Operations",
+                "Moniepoint",
+                "Lagos, hybrid",
+                "scored",
+                "https://moniepoint.com/careers/1",
+            ),
+            Some(good),
+        ),
+        (
+            job(
+                "m1",
+                "Data Analyst (Programme Impact)",
+                "Oxfam GB",
+                "London or remote in the UK",
+                "scored",
+                "https://jobs.oxfam.org.uk/2",
+            ),
+            Some(maybe),
+        ),
+        (
+            job(
+                "1c818c07a6",
+                "AMER Data Analyst - Sales Strategy and Operations",
+                "Stripe",
+                "Remote in United States",
+                "scored",
+                "https://stripe.com/jobs/search?gh_jid=8354566",
+            ),
+            Some(skip),
+        ),
+        (
+            job(
+                "u1",
+                "",
+                "",
+                "",
+                "unreadable",
+                "https://www.linkedin-like.example/jobs/view/3921",
+            ),
+            Some(unreadable),
+        ),
+        (
+            job(
+                "f1",
+                "",
+                "",
+                "",
+                "failed",
+                "https://careers.example.net/roles/77",
+            ),
+            None,
+        ),
     ];
 }
 

@@ -25,11 +25,46 @@ pub fn page(s: &State, t: &Look) -> El {
     let fields = col()
         .w_full()
         .gap(space::L)
-        .child(field("Roles you want", "Jobs with titles like these score higher.", "Data analyst, Reporting analyst", &s.roles, |s| &mut s.roles, t))
-        .child(field("Where you can work", "Cities, countries, or Remote.", "Remote, Lagos, London", &s.locations, |s| &mut s.locations, t))
-        .child(field("Level", "How senior a role you are after.", "Junior, mid or senior", &s.seniority, |s| &mut s.seniority, t))
-        .child(field("Companies you would like to work for", "Find jobs looks at their job boards every day.", "Monzo, Wise", &s.companies, |s| &mut s.companies, t))
-        .child(field("Things to avoid", "The assistant warns you when a job involves these.", "Sales roles, night shifts", &s.avoid, |s| &mut s.avoid, t));
+        .child(field(
+            "Roles you want",
+            "Jobs with titles like these score higher.",
+            "Data analyst, Reporting analyst",
+            &s.roles,
+            |s| &mut s.roles,
+            t,
+        ))
+        .child(field(
+            "Where you can work",
+            "Cities, countries, or Remote.",
+            "Remote, Lagos, London",
+            &s.locations,
+            |s| &mut s.locations,
+            t,
+        ))
+        .child(field(
+            "Level",
+            "How senior a role you are after.",
+            "Junior, mid or senior",
+            &s.seniority,
+            |s| &mut s.seniority,
+            t,
+        ))
+        .child(field(
+            "Companies you would like to work for",
+            "Find jobs looks at their job boards every day.",
+            "Monzo, Wise",
+            &s.companies,
+            |s| &mut s.companies,
+            t,
+        ))
+        .child(field(
+            "Things to avoid",
+            "The assistant warns you when a job involves these.",
+            "Sales roles, night shifts",
+            &s.avoid,
+            |s| &mut s.avoid,
+            t,
+        ));
     let targets = look::sheet(t).key("targets").child(look::section(
         "targets-section",
         "What you are looking for",
@@ -57,7 +92,12 @@ pub fn page(s: &State, t: &Look) -> El {
         .child(sites(s, t))
         .child(accounts(s, t))
         .child(row().w_full().child(look::secondary("Open my folder", On::Canvas).icon(&icons::FOLDER_OPEN).small().build(t).on_press(|s: &mut State| state::reveal_data(s))));
-    col().key("profile-page").w_full().h_full().min_h(0.0).child(look::scroll_area("profile-scroll", content, t))
+    col()
+        .key("profile-page")
+        .w_full()
+        .h_full()
+        .min_h(0.0)
+        .child(look::scroll_area("profile-scroll", content, t))
 }
 
 /// "Choose a file": a PDF, Word or text file, read into the CV box. Also used by the first-run step.
@@ -65,14 +105,21 @@ pub fn choose_file(s: &State, on: On, t: &Look) -> El {
     let button = if s.importing {
         look::secondary("Reading your CV", on).busy(true).build(t)
     } else {
-        look::secondary("Choose a file", on).icon(&icons::UPLOAD).build(t).on_press_tx(|_: &mut State, tx: &mut Tx| {
-            let options = FileDialogOptions { title: "Choose your CV".into(), ..Default::default() }.filter("CV (PDF, Word or text)", &["pdf", "docx", "txt", "md"]);
-            tx.open_file(options, |s: &mut State, picked, _| match picked {
-                Ok(Some(path)) => state::import_file(s, &path),
-                Ok(None) => {}
-                Err(e) => s.import_note = Some(format!("The file could not be opened: {e}")),
-            });
-        })
+        look::secondary("Choose a file", on)
+            .icon(&icons::UPLOAD)
+            .build(t)
+            .on_press_tx(|_: &mut State, tx: &mut Tx| {
+                let options = FileDialogOptions {
+                    title: "Choose your CV".into(),
+                    ..Default::default()
+                }
+                .filter("CV (PDF, Word or text)", &["pdf", "docx", "txt", "md"]);
+                tx.open_file(options, |s: &mut State, picked, _| match picked {
+                    Ok(Some(path)) => state::import_file(s, &path),
+                    Ok(None) => {}
+                    Err(e) => s.import_note = Some(format!("The file could not be opened: {e}")),
+                });
+            })
     };
     row()
         .w_full()
@@ -82,7 +129,12 @@ pub fn choose_file(s: &State, on: On, t: &Look) -> El {
         .child(button)
         .child(match &s.import_note {
             Some(e) => look::status(Tone::Bad, false, &icons::CIRCLE_ALERT, e, t),
-            None if s.importing => look::hint("The assistant tidies its lines without changing a word. This takes a minute.", t).w_fit().shrink(),
+            None if s.importing => look::hint(
+                "The assistant tidies its lines without changing a word. This takes a minute.",
+                t,
+            )
+            .w_fit()
+            .shrink(),
             None => look::hint("PDF, Word (.docx) or text.", t).w_fit().shrink(),
         })
 }
@@ -90,9 +142,16 @@ pub fn choose_file(s: &State, on: On, t: &Look) -> El {
 /// Employers worth following, suggested by the assistant, each with an Add button.
 fn employers(s: &State, t: &Look) -> El {
     let suggest = if s.suggesting {
-        look::secondary("Thinking of employers", On::Sheet).busy(true).small().build(t)
+        look::secondary("Thinking of employers", On::Sheet)
+            .busy(true)
+            .small()
+            .build(t)
     } else {
-        look::secondary("Suggest employers", On::Sheet).icon(&icons::SEARCH).small().build(t).on_press(|s: &mut State| state::suggest_employers(s))
+        look::secondary("Suggest employers", On::Sheet)
+            .icon(&icons::SEARCH)
+            .small()
+            .build(t)
+            .on_press(|s: &mut State| state::suggest_employers(s))
     };
     let mut rows = col().w_full();
     for (i, (name, reason)) in s.suggestions.iter().enumerate() {
@@ -108,8 +167,22 @@ fn employers(s: &State, t: &Look) -> El {
                 .gap(space::M)
                 .center_y()
                 .child(look::employer_tile(name, 32.0, t))
-                .child(col().grow(1.0).shrink().min_w(0.0).gap(2.0).child(look::line(name.clone(), ty::BODY_STRONG, t.c.ink)).child(look::meta(reason.clone(), t)))
-                .child(look::secondary("Add", On::Sheet).icon(&icons::PLUS).small().build(t).on_press(move |s: &mut State| state::add_employer(s, &add))),
+                .child(
+                    col()
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0)
+                        .gap(2.0)
+                        .child(look::line(name.clone(), ty::BODY_STRONG, t.c.ink))
+                        .child(look::meta(reason.clone(), t)),
+                )
+                .child(
+                    look::secondary("Add", On::Sheet)
+                        .icon(&icons::PLUS)
+                        .small()
+                        .build(t)
+                        .on_press(move |s: &mut State| state::add_employer(s, &add)),
+                ),
         );
     }
     look::sheet(t).key("employers").child(look::section(
@@ -166,15 +239,31 @@ fn accounts(s: &State, t: &Look) -> El {
                 .py(space::S)
                 .gap(space::M)
                 .center_y()
-                .child(look::tile(look::provider_mark(id, look::ICON, t), 32.0, t.c.well))
+                .child(look::tile(
+                    look::provider_mark(id, look::ICON, t),
+                    32.0,
+                    t.c.well,
+                ))
                 .child(look::line((*name).to_owned(), ty::BODY_STRONG, t.c.ink).grow(1.0))
                 .child(look::chip("Connected", Tone::Good, Some(&icons::CHECK), t)),
         );
     }
     let connect = match &s.phase {
         state::Phase::Ready => super::setup::connect(s, t),
-        state::Phase::Starting => look::status(Tone::Quiet, true, &icons::CLOCK, "Getting ready, this takes a few seconds", t),
-        state::Phase::Failed(_) => look::status(Tone::Bad, false, &icons::CIRCLE_ALERT, "The assistant could not start", t),
+        state::Phase::Starting => look::status(
+            Tone::Quiet,
+            true,
+            &icons::CLOCK,
+            "Getting ready, this takes a few seconds",
+            t,
+        ),
+        state::Phase::Failed(_) => look::status(
+            Tone::Bad,
+            false,
+            &icons::CIRCLE_ALERT,
+            "The assistant could not start",
+            t,
+        ),
     };
     look::sheet(t).key("accounts").child(look::section(
         "accounts-section",
@@ -191,18 +280,42 @@ fn save_bar(s: &State, t: &Look) -> El {
     let status = match (&s.profile_note, changed) {
         (Some(_), _) => look::status(Tone::Bad, false, &icons::CIRCLE_ALERT, "Not saved", t),
         (None, true) => look::status(Tone::Caution, false, &icons::CLOCK, "Unsaved changes", t),
-        (None, false) => look::status(Tone::Good, false, &icons::CIRCLE_CHECK, "All changes saved", t),
+        (None, false) => look::status(
+            Tone::Good,
+            false,
+            &icons::CIRCLE_CHECK,
+            "All changes saved",
+            t,
+        ),
     };
-    let save = look::primary("Save changes").icon(&icons::SAVE).build(t).on_press(|s: &mut State| state::save_profile(s));
-    row().gap(space::M).center_y().child(status).children((changed || s.profile_note.is_some()).then_some(save))
+    let save = look::primary("Save changes")
+        .icon(&icons::SAVE)
+        .build(t)
+        .on_press(|s: &mut State| state::save_profile(s));
+    row()
+        .gap(space::M)
+        .center_y()
+        .child(status)
+        .children((changed || s.profile_note.is_some()).then_some(save))
 }
 
-fn field(label: &str, about: &str, example: &str, edit: &TextEdit, get: fn(&mut State) -> &mut TextEdit, t: &Look) -> El {
+fn field(
+    label: &str,
+    about: &str,
+    example: &str,
+    edit: &TextEdit,
+    get: fn(&mut State) -> &mut TextEdit,
+    t: &Look,
+) -> El {
     col()
         .key(format!("field-{label}"))
         .w_full()
         .gap(4.0)
         .child(look::words(label, ty::BODY_STRONG, t.c.ink))
         .child(look::meta(about, t))
-        .child(look::input(edit, label, example, On::Sheet).build(get, None, t).mt(space::S - 4.0))
+        .child(
+            look::input(edit, label, example, On::Sheet)
+                .build(get, None, t)
+                .mt(space::S - 4.0),
+        )
 }

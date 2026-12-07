@@ -10,8 +10,8 @@ use serde_json::{Value, json};
 
 use crate::opencode::{self, Client, ModelRef, Server};
 use crate::paths::Paths;
-use crate::{apply, chat, find, import, logo, prepare};
 use crate::store::{self, HistoryEntry, Job, Profile, Score, SearchHit};
+use crate::{apply, chat, find, import, logo, prepare};
 
 pub enum Phase {
     Starting,
@@ -23,7 +23,10 @@ pub enum Phase {
 pub enum SignIn {
     Idle,
     /// Connecting a provider: in the browser (with the code its page may ask for), or saving a key.
-    Waiting { provider: &'static str, code: Option<String> },
+    Waiting {
+        provider: &'static str,
+        code: Option<String>,
+    },
     Failed(String),
 }
 
@@ -243,7 +246,15 @@ impl State {
 
     /// The profile form's texts: CV, roles, locations, level, companies, things to avoid.
     pub fn profile_texts(&self) -> [String; 6] {
-        [&self.cv, &self.roles, &self.locations, &self.seniority, &self.companies, &self.avoid].map(|e| e.text.clone())
+        [
+            &self.cv,
+            &self.roles,
+            &self.locations,
+            &self.seniority,
+            &self.companies,
+            &self.avoid,
+        ]
+        .map(|e| e.text.clone())
     }
 
     pub fn profile_changed(&self) -> bool {
@@ -304,7 +315,11 @@ impl State {
 
     /// What a task is doing, in words: waiting for an answer while one of its questions is open.
     pub fn status_of(&self, run: &Run) -> String {
-        if self.waiting(run) { WAITING.to_owned() } else { run.status.clone() }
+        if self.waiting(run) {
+            WAITING.to_owned()
+        } else {
+            run.status.clone()
+        }
     }
 
     pub fn selected_job(&self) -> Option<&(Job, Option<Score>)> {
@@ -315,7 +330,10 @@ impl State {
     /// The job a question is about, when it comes from a task the app started.
     pub fn job_for_session(&self, session: &str) -> Option<&Job> {
         let run = self.runs.iter().find(|r| r.session == session)?;
-        self.jobs.iter().map(|(job, _)| job).find(|job| job.id == run.job_id)
+        self.jobs
+            .iter()
+            .map(|(job, _)| job)
+            .find(|job| job.id == run.job_id)
     }
 
     pub(crate) fn client(&self) -> Option<Client> {
@@ -370,7 +388,11 @@ pub fn boot(handle: AppHandle<State>) {
 pub fn sweep_sessions(client: &Client, paths: &Paths) -> Result<Vec<String>, String> {
     let mut keep = paths.job_sessions();
     keep.extend(chat::session(paths));
-    let stray: Vec<String> = client.list_sessions()?.into_iter().filter(|id| !keep.contains(id)).collect();
+    let stray: Vec<String> = client
+        .list_sessions()?
+        .into_iter()
+        .filter(|id| !keep.contains(id))
+        .collect();
     for id in &stray {
         client.delete_session(id)?;
     }
@@ -379,7 +401,11 @@ pub fn sweep_sessions(client: &Client, paths: &Paths) -> Result<Vec<String>, Str
 
 fn refresh_sign_in(client: &Client, handle: &AppHandle<State>, paths: &Paths) {
     let connected = client.connected_providers();
-    let model = if matches!(&connected, Ok(c) if !c.is_empty()) { client.model().ok() } else { None };
+    let model = if matches!(&connected, Ok(c) if !c.is_empty()) {
+        client.model().ok()
+    } else {
+        None
+    };
     let (model, models) = chat::chosen_model(client, paths, model);
     handle.update(move |s, _| match connected {
         Ok(connected) => {
@@ -398,7 +424,11 @@ fn refresh_sign_in(client: &Client, handle: &AppHandle<State>, paths: &Paths) {
 fn follow_events(client: Client, handle: AppHandle<State>) {
     loop {
         if let Ok(forms) = client.pending_forms() {
-            handle.update(move |s, _| forms.iter().for_each(|form| { s.add_question(form); }));
+            handle.update(move |s, _| {
+                forms.iter().for_each(|form| {
+                    s.add_question(form);
+                })
+            });
         }
         let events = handle.clone();
         let _ = client.events(move |event| {
@@ -414,14 +444,24 @@ impl State {
         let data = &event["data"];
         match event["type"].as_str().unwrap_or_default() {
             "session.tool.called" => {
-                let Some(run) = self.runs.iter_mut().find(|r| data["sessionID"] == r.session.as_str()) else { return false };
+                let Some(run) = self
+                    .runs
+                    .iter_mut()
+                    .find(|r| data["sessionID"] == r.session.as_str())
+                else {
+                    return false;
+                };
                 let name = data["name"].as_str().unwrap_or_default();
                 // Waiting for an answer follows the open questions (`status_of`), not the tool.
                 if name == "question" {
                     return false;
                 }
                 // While preparing documents, the step says more than the tool does.
-                let step = self.steps.iter().find(|(id, _)| *id == run.job_id).map(|(_, step)| *step);
+                let step = self
+                    .steps
+                    .iter()
+                    .find(|(id, _)| *id == run.job_id)
+                    .map(|(_, step)| *step);
                 run.status = step.unwrap_or(describe_tool(name)).to_owned();
                 true
             }
@@ -436,7 +476,9 @@ impl State {
     }
 
     fn add_question(&mut self, form: &Value) -> bool {
-        let (Some(id), Some(session)) = (form["id"].as_str(), form["sessionID"].as_str()) else { return false };
+        let (Some(id), Some(session)) = (form["id"].as_str(), form["sessionID"].as_str()) else {
+            return false;
+        };
         if self.questions.iter().any(|q| q.form == id) {
             return false;
         }
@@ -448,17 +490,36 @@ impl State {
                     .map(|f| QuestionField {
                         key: f["key"].as_str().unwrap_or_default().to_owned(),
                         // The full question is the description; the title is a short heading.
-                        title: [&f["description"], &f["title"]].into_iter().filter_map(|v| v.as_str()).find(|t| !t.trim().is_empty()).unwrap_or_default().to_owned(),
+                        title: [&f["description"], &f["title"]]
+                            .into_iter()
+                            .filter_map(|v| v.as_str())
+                            .find(|t| !t.trim().is_empty())
+                            .unwrap_or_default()
+                            .to_owned(),
                         options: f["options"]
                             .as_array()
-                            .map(|o| o.iter().filter_map(|x| x["label"].as_str().or(x["value"].as_str()).map(str::to_owned)).filter(|o| !free_text_prompt(o)).collect())
+                            .map(|o| {
+                                o.iter()
+                                    .filter_map(|x| {
+                                        x["label"]
+                                            .as_str()
+                                            .or(x["value"].as_str())
+                                            .map(str::to_owned)
+                                    })
+                                    .filter(|o| !free_text_prompt(o))
+                                    .collect()
+                            })
                             .unwrap_or_default(),
                         answer: TextEdit::default(),
                     })
                     .collect()
             })
             .unwrap_or_default();
-        self.questions.push(Question { session: session.to_owned(), form: id.to_owned(), fields });
+        self.questions.push(Question {
+            session: session.to_owned(),
+            form: id.to_owned(),
+            fields,
+        });
         true
     }
 }
@@ -485,9 +546,18 @@ fn describe_tool(name: &str) -> &'static str {
 
 /// Connect a provider that signs in in the browser (`opencode::Connect::OAuth`).
 pub fn connect_oauth(s: &mut State, provider: &'static str) {
-    let Some(opencode::Connect::OAuth { method, server }) = opencode::provider(provider).map(|p| p.connect) else { return };
-    let (Some(client), Some(handle)) = (s.client(), s.handle.clone()) else { return };
-    s.sign_in = SignIn::Waiting { provider, code: None };
+    let Some(opencode::Connect::OAuth { method, server }) =
+        opencode::provider(provider).map(|p| p.connect)
+    else {
+        return;
+    };
+    let (Some(client), Some(handle)) = (s.client(), s.handle.clone()) else {
+        return;
+    };
+    s.sign_in = SignIn::Waiting {
+        provider,
+        code: None,
+    };
     let paths = s.paths.clone();
     std::thread::spawn(move || {
         let outcome = (|| -> Result<(), String> {
@@ -502,7 +572,9 @@ pub fn connect_oauth(s: &mut State, provider: &'static str) {
                 std::thread::sleep(Duration::from_secs(2));
                 match client.connect_status(provider, &start.attempt)?.as_str() {
                     "complete" => return Ok(()),
-                    "failed" => return Err("The sign-in did not go through. Please try again.".into()),
+                    "failed" => {
+                        return Err("The sign-in did not go through. Please try again.".into());
+                    }
                     "expired" => break,
                     _ => {}
                 }
@@ -517,20 +589,32 @@ pub fn connect_oauth(s: &mut State, provider: &'static str) {
 pub fn connect_key(s: &mut State) {
     let key = s.api_key.text.trim().to_owned();
     let provider = s.key_provider;
-    let (Some(client), Some(handle)) = (s.client(), s.handle.clone()) else { return };
+    let (Some(client), Some(handle)) = (s.client(), s.handle.clone()) else {
+        return;
+    };
     if key.is_empty() {
         return;
     }
     s.api_key = TextEdit::default();
-    s.sign_in = SignIn::Waiting { provider, code: None };
+    s.sign_in = SignIn::Waiting {
+        provider,
+        code: None,
+    };
     let paths = s.paths.clone();
     std::thread::spawn(move || {
-        let outcome = client.connect_key(provider, &key).map_err(|e| format!("The key was not saved: {e}"));
+        let outcome = client
+            .connect_key(provider, &key)
+            .map_err(|e| format!("The key was not saved: {e}"));
         finish_connect(&client, &handle, &paths, outcome);
     });
 }
 
-fn finish_connect(client: &Client, handle: &AppHandle<State>, paths: &Paths, outcome: Result<(), String>) {
+fn finish_connect(
+    client: &Client,
+    handle: &AppHandle<State>,
+    paths: &Paths,
+    outcome: Result<(), String>,
+) {
     refresh_sign_in(client, handle, paths);
     handle.update(move |s, _| {
         s.sign_in = match outcome {
@@ -549,7 +633,11 @@ pub fn save_profile(s: &mut State) {
         avoid: store::split_list(&s.avoid.text),
         sites: s.sites.clone(),
     };
-    match s.paths.save_cv(&s.cv.text).and_then(|_| s.paths.save_profile(&profile)) {
+    match s
+        .paths
+        .save_cv(&s.cv.text)
+        .and_then(|_| s.paths.save_profile(&profile))
+    {
         Ok(()) => {
             s.saved = s.profile_texts();
             s.profile_note = None;
@@ -565,7 +653,8 @@ pub fn job_url(text: &str) -> Option<String> {
         return None;
     }
     let url = url::Url::parse(t).ok()?;
-    (matches!(url.scheme(), "http" | "https") && url.host_str().is_some_and(|h| !h.is_empty())).then(|| t.to_owned())
+    (matches!(url.scheme(), "http" | "https") && url.host_str().is_some_and(|h| !h.is_empty()))
+        .then(|| t.to_owned())
 }
 
 /// The person pasted a job link in the Jobs bar: keep it, show it, then score it.
@@ -585,21 +674,39 @@ pub fn add_job(s: &mut State) {
 /// Keeps a job link and starts reading and scoring it. Returns the job's id; a link whose job is
 /// still here returns that job. A pasted link is taken even when it was seen before.
 pub fn add_job_url(s: &mut State, url: &str) -> Result<String, String> {
-    let Some(url) = job_url(url) else { return Err("Paste the full link to the job, starting with https://".into()) };
+    let Some(url) = job_url(url) else {
+        return Err("Paste the full link to the job, starting with https://".into());
+    };
     let key = jsa_feeds::dedupe_key(&url);
-    if let Some(id) = s.jobs.iter().find(|(job, _)| jsa_feeds::dedupe_key(&job.url) == key).map(|(job, _)| job.id.clone()) {
+    if let Some(id) = s
+        .jobs
+        .iter()
+        .find(|(job, _)| jsa_feeds::dedupe_key(&job.url) == key)
+        .map(|(job, _)| job.id.clone())
+    {
         return Ok(id);
     }
     let id = s.paths.new_job_id("", "");
-    let job = Job { id: id.clone(), url, source: "pasted".into(), status: "new".into(), added: store::today(), ..Job::default() };
-    s.paths.save_job(&job).and_then(|_| s.paths.mark_seen(&job.url)).and_then(|_| s.paths.write_posting(&job))?;
+    let job = Job {
+        id: id.clone(),
+        url,
+        source: "pasted".into(),
+        status: "new".into(),
+        added: store::today(),
+        ..Job::default()
+    };
+    s.paths
+        .save_job(&job)
+        .and_then(|_| s.paths.mark_seen(&job.url))
+        .and_then(|_| s.paths.write_posting(&job))?;
     s.reload_jobs();
     read_and_score(s, &id);
     Ok(id)
 }
 
 pub fn score_job(s: &mut State, job_id: &str) {
-    let (Some(client), Some(handle), Some(model)) = (s.client(), s.handle.clone(), s.model.clone()) else {
+    let (Some(client), Some(handle), Some(model)) = (s.client(), s.handle.clone(), s.model.clone())
+    else {
         s.error = Some("The assistant is not ready yet. Sign in with ChatGPT first.".into());
         return;
     };
@@ -607,7 +714,11 @@ pub fn score_job(s: &mut State, job_id: &str) {
         return;
     }
     s.prepare_failed.retain(|f| f.job_id != job_id);
-    s.runs.push(Run { job_id: job_id.to_owned(), session: String::new(), status: "Starting".into() });
+    s.runs.push(Run {
+        job_id: job_id.to_owned(),
+        session: String::new(),
+        status: "Starting".into(),
+    });
     let paths = s.paths.clone();
     let job_id = job_id.to_owned();
     std::thread::spawn(move || score_now(&handle, &client, &paths, &model, &job_id));
@@ -621,17 +732,31 @@ pub(crate) fn claim_score(handle: &AppHandle<State>, job_id: &str) -> bool {
         if s.run_for(&id).is_some() {
             return false;
         }
-        s.runs.push(Run { job_id: id, session: String::new(), status: "Starting".into() });
+        s.runs.push(Run {
+            job_id: id,
+            session: String::new(),
+            status: "Starting".into(),
+        });
         true
     }) == Some(true)
 }
 
 /// Scores one job on the calling thread, showing it as being checked meanwhile.
-pub(crate) fn score_now(handle: &AppHandle<State>, client: &Client, paths: &Paths, model: &ModelRef, job_id: &str) {
+pub(crate) fn score_now(
+    handle: &AppHandle<State>,
+    client: &Client,
+    paths: &Paths,
+    model: &ModelRef,
+    job_id: &str,
+) {
     let id = job_id.to_owned();
     handle.update(move |s, _| {
         if s.run_for(&id).is_none() {
-            s.runs.push(Run { job_id: id, session: String::new(), status: "Starting".into() });
+            s.runs.push(Run {
+                job_id: id,
+                session: String::new(),
+                status: "Starting".into(),
+            });
         }
     });
     let created = std::cell::RefCell::new(None);
@@ -645,7 +770,10 @@ pub(crate) fn score_now(handle: &AppHandle<State>, client: &Client, paths: &Path
         });
     });
     // The job was deleted while the assistant worked: its conversation goes too.
-    if let Some(session) = created.into_inner().filter(|_| paths.load_job(job_id).is_err()) {
+    if let Some(session) = created
+        .into_inner()
+        .filter(|_| paths.load_job(job_id).is_err())
+    {
         let _ = client.delete_session(&session);
     }
     let job_id = job_id.to_owned();
@@ -655,9 +783,19 @@ pub(crate) fn score_now(handle: &AppHandle<State>, client: &Client, paths: &Path
 /// Runs the scoring skill and checks what it wrote. The file is the result, so a file that does
 /// not parse is sent back to the assistant once before giving up.
 /// `on_session` hears the conversation's id once it is recorded in the job's folder.
-fn run_score(client: &Client, paths: &Paths, model: &ModelRef, job_id: &str, on_session: impl Fn(&str)) -> Result<Score, String> {
+fn run_score(
+    client: &Client,
+    paths: &Paths,
+    model: &ModelRef,
+    job_id: &str,
+    on_session: impl Fn(&str),
+) -> Result<Score, String> {
     let _ = std::fs::remove_file(paths.job_dir(job_id).join("score.json"));
-    let session = client.create_session(&format!("Score {job_id}"), model, json!({ "jobID": job_id, "kind": "score" }))?;
+    let session = client.create_session(
+        &format!("Score {job_id}"),
+        model,
+        json!({ "jobID": job_id, "kind": "score" }),
+    )?;
     if let Err(e) = paths.add_session(job_id, &session) {
         let _ = client.delete_session(&session);
         return Err(format!("The job is gone: {e}"));
@@ -671,22 +809,31 @@ fn run_score(client: &Client, paths: &Paths, model: &ModelRef, job_id: &str, on_
         if client.outcome(&session)? != "succeeded" {
             return Err("The assistant stopped before it finished. Please try again.".into());
         }
-        match paths.load_score(job_id).and_then(|score| score.check().map(|_| score)) {
+        match paths
+            .load_score(job_id)
+            .and_then(|score| score.check().map(|_| score))
+        {
             Ok(score) => return Ok(score),
             Err(e) => {
-                request = format!("jobs/{job_id}/score.json is not usable: {e}. Write the file again, following the skill exactly.");
+                request = format!(
+                    "jobs/{job_id}/score.json is not usable: {e}. Write the file again, following the skill exactly."
+                );
                 last = e;
             }
         }
     }
-    Err(format!("The assistant's result could not be read ({last})."))
+    Err(format!(
+        "The assistant's result could not be read ({last})."
+    ))
 }
 
 impl State {
     fn finish_score(&mut self, job_id: &str, result: Result<Score, String>) {
         self.runs.retain(|r| r.job_id != job_id);
         // From the folder, which holds the conversations recorded since the list was read.
-        let updated = self.paths.update_job(job_id, |job| Self::scored(job, &result));
+        let updated = self
+            .paths
+            .update_job(job_id, |job| Self::scored(job, &result));
         let mut job = match updated {
             Ok(job) => job,
             Err(e) => {
@@ -765,21 +912,36 @@ impl State {
             Ok(_) => "unreadable",
             Err(_) => "failed",
         };
-        job.history.push(HistoryEntry { date: store::today(), status: event.into(), note });
+        job.history.push(HistoryEntry {
+            date: store::today(),
+            status: event.into(),
+            note,
+        });
     }
 }
 
 /// Whether a status says where an application stands, set by the person or by applying, rather
 /// than where checking the job got to.
 fn hand_set(status: &str) -> bool {
-    !matches!(status, "" | "new" | "found" | "scored" | "unreadable" | "failed")
+    !matches!(
+        status,
+        "" | "new" | "found" | "scored" | "unreadable" | "failed"
+    )
 }
 
 /// Removes a job completely: stops the assistant's work on it, deletes its conversations, then
 /// its folder. A conversation that cannot be deleted now is cleared on the next start.
 pub fn delete_job(s: &mut State, job_id: &str) {
-    let mut sessions = s.paths.load_job(job_id).map(|job| job.all_sessions()).unwrap_or_default();
-    for run in s.runs.iter().filter(|r| r.job_id == job_id && !r.session.is_empty()) {
+    let mut sessions = s
+        .paths
+        .load_job(job_id)
+        .map(|job| job.all_sessions())
+        .unwrap_or_default();
+    for run in s
+        .runs
+        .iter()
+        .filter(|r| r.job_id == job_id && !r.session.is_empty())
+    {
         if !sessions.contains(&run.session) {
             sessions.push(run.session.clone());
         }
@@ -806,7 +968,12 @@ pub fn delete_job(s: &mut State, job_id: &str) {
         let next = s.jobs.first().map(|(job, _)| job.id.clone());
         s.select(next);
     }
-    let (client, handle, paths, id) = (s.client(), s.handle.clone(), s.paths.clone(), job_id.to_owned());
+    let (client, handle, paths, id) = (
+        s.client(),
+        s.handle.clone(),
+        s.paths.clone(),
+        job_id.to_owned(),
+    );
     std::thread::spawn(move || {
         if let Some(client) = client {
             for session in &sessions {
@@ -855,13 +1022,23 @@ fn reveal(s: &mut State, path: &Path) {
 
 /// Send the person's answers back to the assistant and keep them for next time.
 pub fn answer_question(s: &mut State, form: &str) {
-    let Some(index) = s.questions.iter().position(|q| q.form == form) else { return };
-    if s.questions[index].fields.iter().any(|f| f.answer.text.trim().is_empty()) {
+    let Some(index) = s.questions.iter().position(|q| q.form == form) else {
+        return;
+    };
+    if s.questions[index]
+        .fields
+        .iter()
+        .any(|f| f.answer.text.trim().is_empty())
+    {
         return;
     }
     let question = s.questions.remove(index);
     let Some(client) = s.client() else { return };
-    let job_id = s.runs.iter().find(|r| r.session == question.session).map(|r| r.job_id.clone());
+    let job_id = s
+        .runs
+        .iter()
+        .find(|r| r.session == question.session)
+        .map(|r| r.job_id.clone());
     let mut answer = serde_json::Map::new();
     for field in &question.fields {
         let text = field.answer.text.trim();
@@ -872,7 +1049,10 @@ pub fn answer_question(s: &mut State, form: &str) {
     }
     let handle = s.handle.clone();
     std::thread::spawn(move || {
-        if let (Err(e), Some(handle)) = (client.reply_form(&question.session, &question.form, Value::Object(answer)), handle) {
+        if let (Err(e), Some(handle)) = (
+            client.reply_form(&question.session, &question.form, Value::Object(answer)),
+            handle,
+        ) {
             handle.update(move |s, _| s.error = Some(e));
         }
     });
@@ -883,21 +1063,48 @@ mod tests {
     use super::*;
 
     fn temp_state() -> State {
-        let root = std::env::temp_dir().join(format!("jsa-state-{}", uuid::Uuid::new_v4().simple()));
-        let paths = Paths { data: root.join("data"), oc_config: root.join("c"), oc_home: root.join("h"), logs: root.join("l") };
+        let root =
+            std::env::temp_dir().join(format!("jsa-state-{}", uuid::Uuid::new_v4().simple()));
+        let paths = Paths {
+            data: root.join("data"),
+            oc_config: root.join("c"),
+            oc_home: root.join("h"),
+            logs: root.join("l"),
+        };
         State::open(paths, None)
     }
 
     fn score() -> Score {
-        Score { company: "Acme".into(), title: "Data Analyst".into(), score: 4.2, summary: "Good fit.".into(), ..Score::default() }
+        Score {
+            company: "Acme".into(),
+            title: "Data Analyst".into(),
+            score: 4.2,
+            summary: "Good fit.".into(),
+            ..Score::default()
+        }
     }
 
     #[test]
     fn scoring_keeps_hand_statuses() {
         let mut s = temp_state();
-        for (status, after) in [("applied", "applied"), ("interview", "interview"), ("not_for_me", "not_for_me"), ("sent", "sent"), ("replied", "replied"), ("found", "scored"), ("new", "scored"), ("failed", "scored")] {
+        for (status, after) in [
+            ("applied", "applied"),
+            ("interview", "interview"),
+            ("not_for_me", "not_for_me"),
+            ("sent", "sent"),
+            ("replied", "replied"),
+            ("found", "scored"),
+            ("new", "scored"),
+            ("failed", "scored"),
+        ] {
             let id = format!("Acme-Data-Analyst-{status}");
-            let job = Job { id: id.clone(), company: "Acme".into(), title: "Data Analyst".into(), status: status.into(), ..Job::default() };
+            let job = Job {
+                id: id.clone(),
+                company: "Acme".into(),
+                title: "Data Analyst".into(),
+                status: status.into(),
+                ..Job::default()
+            };
             s.paths.save_job(&job).unwrap();
             s.finish_score(&id, Ok(score()));
             let job = s.paths.load_job(&id).unwrap();
@@ -905,7 +1112,11 @@ mod tests {
             assert_eq!(job.history.last().unwrap().status, "scored");
             s.finish_score(&id, Err("stopped".into()));
             let job = s.paths.load_job(&id).unwrap();
-            assert_eq!(job.status, if after == "scored" { "failed" } else { after }, "{status}");
+            assert_eq!(
+                job.status,
+                if after == "scored" { "failed" } else { after },
+                "{status}"
+            );
         }
     }
 
@@ -913,17 +1124,35 @@ mod tests {
     fn search_follows_rename_and_delete() {
         let mut s = temp_state();
         let id = s.paths.new_job_id("", "");
-        let job = Job { id: id.clone(), url: "https://example.com/1".into(), description: "We need SQL.".into(), status: "new".into(), ..Job::default() };
+        let job = Job {
+            id: id.clone(),
+            url: "https://example.com/1".into(),
+            description: "We need SQL.".into(),
+            status: "new".into(),
+            ..Job::default()
+        };
         s.paths.save_job(&job).unwrap();
         s.paths.write_posting(&job).unwrap();
         s.reload_jobs();
         s.search_query = TextEdit::new("sql");
         search(&mut s);
-        assert_eq!(s.search_hits.iter().map(|h| h.job_id.as_str()).collect::<Vec<_>>(), [id.as_str()]);
+        assert_eq!(
+            s.search_hits
+                .iter()
+                .map(|h| h.job_id.as_str())
+                .collect::<Vec<_>>(),
+            [id.as_str()]
+        );
         s.finish_score(&id, Ok(score()));
         let new = s.jobs[0].0.id.clone();
         assert!(new.starts_with("Acme-Data-Analyst-"), "{new}");
-        assert_eq!(s.search_hits.iter().map(|h| h.job_id.as_str()).collect::<Vec<_>>(), [new.as_str()]);
+        assert_eq!(
+            s.search_hits
+                .iter()
+                .map(|h| h.job_id.as_str())
+                .collect::<Vec<_>>(),
+            [new.as_str()]
+        );
         delete_job(&mut s, &new);
         assert!(s.search_hits.is_empty() && s.jobs.is_empty());
     }
@@ -933,20 +1162,38 @@ mod tests {
         let mut s = temp_state();
         s.companies = TextEdit::new("Stripe");
         s.locations = TextEdit::new("Lagos");
-        let profile = Profile { target_roles: vec!["Data Analyst".into()], ..Profile::default() };
-        s.finish_import(Ok(import::Imported { cv: "Amara Okafor".into(), profile, filled: [true, false, false] }));
+        let profile = Profile {
+            target_roles: vec!["Data Analyst".into()],
+            ..Profile::default()
+        };
+        s.finish_import(Ok(import::Imported {
+            cv: "Amara Okafor".into(),
+            profile,
+            filled: [true, false, false],
+        }));
         assert_eq!(s.saved[0], "Amara Okafor");
         assert_eq!(s.roles.text, "Data Analyst");
         assert_eq!(s.saved[1], "Data Analyst");
-        assert_eq!((s.locations.text.as_str(), s.saved[2].as_str()), ("Lagos", ""), "an edit the import did not touch stays unsaved");
-        assert_eq!((s.companies.text.as_str(), s.saved[4].as_str()), ("Stripe", ""));
+        assert_eq!(
+            (s.locations.text.as_str(), s.saved[2].as_str()),
+            ("Lagos", ""),
+            "an edit the import did not touch stays unsaved"
+        );
+        assert_eq!(
+            (s.companies.text.as_str(), s.saved[4].as_str()),
+            ("Stripe", "")
+        );
         assert!(s.profile_changed());
     }
 
     #[test]
     fn documents_stay_after_a_status_change() {
         let mut s = temp_state();
-        let job = Job { id: "Acme-Analyst-1a2b".into(), status: "ready".into(), ..Job::default() };
+        let job = Job {
+            id: "Acme-Analyst-1a2b".into(),
+            status: "ready".into(),
+            ..Job::default()
+        };
         s.paths.save_job(&job).unwrap();
         let dir = s.paths.job_dir(&job.id);
         for f in ["cv.json", "letter.json", "cv.pdf", "letter.pdf"] {
@@ -959,25 +1206,42 @@ mod tests {
             assert!(crate::ui::documents::shows_documents(&s, &job), "{status}");
         }
         std::fs::remove_file(dir.join("letter.pdf")).unwrap();
-        assert!(!crate::ui::documents::shows_documents(&s, &s.paths.load_job(&job.id).unwrap()));
+        assert!(!crate::ui::documents::shows_documents(
+            &s,
+            &s.paths.load_job(&job.id).unwrap()
+        ));
     }
 
     #[test]
     fn switching_and_deleting_jobs_leaves_nothing_behind() {
         let mut s = temp_state();
         for id in ["Acme-Analyst-1a2b", "Beta-Analyst-3c4d"] {
-            s.paths.save_job(&Job { id: id.into(), status: "scored".into(), added: id.into(), ..Job::default() }).unwrap();
+            s.paths
+                .save_job(&Job {
+                    id: id.into(),
+                    status: "scored".into(),
+                    added: id.into(),
+                    ..Job::default()
+                })
+                .unwrap();
         }
         s.reload_jobs();
         s.select(Some("Acme-Analyst-1a2b".into()));
         s.showing_letter = true;
         s.direction = TextEdit::new("Lead with teaching");
         s.select(Some("Beta-Analyst-3c4d".into()));
-        assert!(!s.showing_letter && s.direction.text.is_empty(), "nothing of one job's draft follows to another");
+        assert!(
+            !s.showing_letter && s.direction.text.is_empty(),
+            "nothing of one job's draft follows to another"
+        );
 
         let id = "Beta-Analyst-3c4d";
         s.steps.push((id.into(), "Writing your CV"));
-        s.prepare_failed.push(prepare::Failed { job_id: id.into(), problem: "stopped".into(), direction: Some("x".into()) });
+        s.prepare_failed.push(prepare::Failed {
+            job_id: id.into(),
+            problem: "stopped".into(),
+            direction: Some("x".into()),
+        });
         s.preview_error = Some((id.into(), "bad".into()));
         delete_job(&mut s, id);
         assert!(s.steps.is_empty() && s.prepare_failed.is_empty() && s.preview_error.is_none());
@@ -987,13 +1251,21 @@ mod tests {
     #[test]
     fn waiting_follows_the_open_questions() {
         let mut s = temp_state();
-        s.runs.push(Run { job_id: "j1".into(), session: "ses1".into(), status: "Writing your CV".into() });
+        s.runs.push(Run {
+            job_id: "j1".into(),
+            session: "ses1".into(),
+            status: "Writing your CV".into(),
+        });
         s.steps.push(("j1".into(), "Writing your CV"));
         let question = |name: &str| json!({ "type": "session.tool.called", "data": { "sessionID": "ses1", "name": name } });
         s.on_event(&json!({ "type": "form.created", "data": { "form": { "id": "f1", "sessionID": "ses1", "fields": [] } } }));
         s.on_event(&question("question"));
         s.on_event(&question("read"));
-        assert_eq!(s.status_of(&s.runs[0]), WAITING, "another tool call does not hide the open question");
+        assert_eq!(
+            s.status_of(&s.runs[0]),
+            WAITING,
+            "another tool call does not hide the open question"
+        );
         s.on_event(&json!({ "type": "form.cancelled", "data": { "id": "f1" } }));
         assert_eq!(s.status_of(&s.runs[0]), "Writing your CV");
     }
@@ -1027,16 +1299,29 @@ mod real_run {
     #[test]
     #[ignore = "starts the engine and spends model tokens"]
     fn rename_delete_and_sweep() {
-        assert!(std::env::var_os("JSA_DATA_DIR").is_some(), "set JSA_DATA_DIR to a scratch folder");
+        assert!(
+            std::env::var_os("JSA_DATA_DIR").is_some(),
+            "set JSA_DATA_DIR to a scratch folder"
+        );
         let paths = Paths::new();
         paths.ensure().unwrap();
-        let cv: Vec<&str> = include_str!("../../tests/fixtures/cv.md").lines().map(|l| l.split_once("] ").map_or("", |(_, t)| t)).collect();
+        let cv: Vec<&str> = include_str!("../../tests/fixtures/cv.md")
+            .lines()
+            .map(|l| l.split_once("] ").map_or("", |(_, t)| t))
+            .collect();
         paths.save_cv(&cv.join("\n")).unwrap();
-        std::fs::copy("../tests/fixtures/profile.json", paths.data.join("profile.json")).unwrap();
+        std::fs::copy(
+            "../tests/fixtures/profile.json",
+            paths.data.join("profile.json"),
+        )
+        .unwrap();
 
         let server = opencode::start(&paths).unwrap();
         let client = server.client.clone();
-        println!("swept at start: {:?}", sweep_sessions(&client, &paths).unwrap());
+        println!(
+            "swept at start: {:?}",
+            sweep_sessions(&client, &paths).unwrap()
+        );
         let other = others(&client, &paths);
         println!("sessions of other folders before: {}", other.len());
         let model = client.model().unwrap();
@@ -1051,7 +1336,9 @@ mod real_run {
         assert!(id.starts_with("Job-"));
         assert!(paths.seen(POSTING));
 
-        let result = run_score(&client, &paths, &model, &id, |sid| println!("session {sid}"));
+        let result = run_score(&client, &paths, &model, &id, |sid| {
+            println!("session {sid}")
+        });
         println!("score: {:?}", result.as_ref().map(|r| r.score));
         s.finish_score(&id, result);
         let new = s.selected.clone().unwrap();
@@ -1061,7 +1348,14 @@ mod real_run {
         assert_eq!(job.sessions.len(), 1);
         let session = job.sessions[0].clone();
         assert!(exists(&client, &session));
-        println!("search 'discord': {:?}", s.paths.search("discord").iter().map(|h| (&h.job_id, h.file)).collect::<Vec<_>>());
+        println!(
+            "search 'discord': {:?}",
+            s.paths
+                .search("discord")
+                .iter()
+                .map(|h| (&h.job_id, h.file))
+                .collect::<Vec<_>>()
+        );
 
         delete_job(&mut s, &new);
         for _ in 0..100 {
@@ -1070,7 +1364,11 @@ mod real_run {
             }
             std::thread::sleep(Duration::from_millis(100));
         }
-        println!("after delete: folder exists {}, session {session} exists {}", paths.job_dir(&new).exists(), exists(&client, &session));
+        println!(
+            "after delete: folder exists {}, session {session} exists {}",
+            paths.job_dir(&new).exists(),
+            exists(&client, &session)
+        );
         assert!(!paths.job_dir(&new).exists() && !exists(&client, &session));
         assert!(s.jobs.is_empty());
 
@@ -1081,11 +1379,17 @@ mod real_run {
         let server = opencode::start(&paths).unwrap();
         let client = server.client.clone();
         let swept = sweep_sessions(&client, &paths).unwrap();
-        println!("swept on restart: {swept:?}; stray exists {}", exists(&client, &stray));
+        println!(
+            "swept on restart: {swept:?}; stray exists {}",
+            exists(&client, &stray)
+        );
         assert_eq!(swept, vec![stray.clone()]);
         assert!(!exists(&client, &stray));
         let survived = other.iter().filter(|id| exists(&client, id)).count();
-        println!("sessions of other folders still there: {survived} of {}", other.len());
+        println!(
+            "sessions of other folders still there: {survived} of {}",
+            other.len()
+        );
         assert_eq!(survived, other.len());
     }
 }
@@ -1104,7 +1408,10 @@ impl State {
 }
 
 /// Asks the UI thread a question from a background thread and waits for the answer.
-pub(crate) fn ask<T: Send + 'static>(handle: &AppHandle<State>, question: impl FnOnce(&mut State) -> T + Send + 'static) -> Option<T> {
+pub(crate) fn ask<T: Send + 'static>(
+    handle: &AppHandle<State>,
+    question: impl FnOnce(&mut State) -> T + Send + 'static,
+) -> Option<T> {
     let (tx, rx) = std::sync::mpsc::channel();
     handle.update(move |s, _| {
         let _ = tx.send(question(s));
@@ -1142,7 +1449,8 @@ fn daily_find(handle: &AppHandle<State>, client: &Client, paths: &Paths) {
 
 /// "Find jobs": new postings from the employers the person follows and the job sites they ticked.
 pub fn find_jobs(s: &mut State) {
-    let (Some(client), Some(handle), Some(model)) = (s.client(), s.handle.clone(), s.model.clone()) else {
+    let (Some(client), Some(handle), Some(model)) = (s.client(), s.handle.clone(), s.model.clone())
+    else {
         s.error = Some("The assistant is not ready yet. Sign in with ChatGPT first.".into());
         return;
     };
@@ -1151,11 +1459,16 @@ pub fn find_jobs(s: &mut State) {
     }
     let profile = s.paths.load_profile();
     if profile.target_roles.is_empty() {
-        s.find_notes = vec!["Add the roles you want on your Profile first, so we know what to look for.".into()];
+        s.find_notes = vec![
+            "Add the roles you want on your Profile first, so we know what to look for.".into(),
+        ];
         return;
     }
     if profile.companies.is_empty() && profile.sites.is_empty() {
-        s.find_notes = vec!["Add companies you would like to work for on your Profile, or tick a job site there.".into()];
+        s.find_notes = vec![
+            "Add companies you would like to work for on your Profile, or tick a job site there."
+                .into(),
+        ];
         return;
     }
     s.finding = true;
@@ -1168,11 +1481,16 @@ pub fn find_jobs(s: &mut State) {
 /// A pasted link: read the posting (from the applicant system, or the job site in the browser),
 /// then score it.
 fn read_and_score(s: &mut State, job_id: &str) {
-    let (Some(client), Some(handle), Some(model)) = (s.client(), s.handle.clone(), s.model.clone()) else {
+    let (Some(client), Some(handle), Some(model)) = (s.client(), s.handle.clone(), s.model.clone())
+    else {
         score_job(s, job_id);
         return;
     };
-    s.runs.push(Run { job_id: job_id.to_owned(), session: String::new(), status: "Reading the job posting".into() });
+    s.runs.push(Run {
+        job_id: job_id.to_owned(),
+        session: String::new(),
+        status: "Reading the job posting".into(),
+    });
     let paths = s.paths.clone();
     let job_id = job_id.to_owned();
     std::thread::spawn(move || {
@@ -1206,7 +1524,9 @@ fn start_import(s: &mut State, raw: impl FnOnce() -> Result<String, String> + Se
     s.importing = true;
     s.import_note = None;
     let (client, model, paths) = (s.client(), s.model.clone(), s.paths.clone());
-    let work = move || raw().and_then(|raw| import::import_cv(client.as_ref(), model.as_ref(), &paths, &raw));
+    let work = move || {
+        raw().and_then(|raw| import::import_cv(client.as_ref(), model.as_ref(), &paths, &raw))
+    };
     match s.handle.clone() {
         None => {
             let result = work();
@@ -1250,7 +1570,8 @@ impl State {
 
 /// "Suggest employers": the assistant's list, kept to employers the app can follow.
 pub fn suggest_employers(s: &mut State) {
-    let (Some(client), Some(handle), Some(model)) = (s.client(), s.handle.clone(), s.model.clone()) else {
+    let (Some(client), Some(handle), Some(model)) = (s.client(), s.handle.clone(), s.model.clone())
+    else {
         s.error = Some("The assistant is not ready yet. Sign in with ChatGPT first.".into());
         return;
     };
@@ -1314,15 +1635,28 @@ pub fn toggle_pin(s: &mut State, job_id: &str) {
 }
 
 /// Statuses a person sets by hand, with their words.
-pub const HAND_STATUSES: &[(&str, &str)] = &[("applied", "Applied"), ("interview", "Interview"), ("offer", "Offer"), ("rejected", "Rejected"), ("not_for_me", "Not for me")];
+pub const HAND_STATUSES: &[(&str, &str)] = &[
+    ("applied", "Applied"),
+    ("interview", "Interview"),
+    ("offer", "Offer"),
+    ("rejected", "Rejected"),
+    ("not_for_me", "Not for me"),
+];
 
 /// The person says where an application stands. Kept in the job's history.
 pub fn set_status(s: &mut State, job_id: &str, status: &str) {
     s.status_menu = None;
-    let words = HAND_STATUSES.iter().find(|(id, _)| *id == status).map_or(status, |(_, w)| w);
+    let words = HAND_STATUSES
+        .iter()
+        .find(|(id, _)| *id == status)
+        .map_or(status, |(_, w)| w);
     let result = s.paths.update_job(job_id, |job| {
         job.status = status.to_owned();
-        job.history.push(HistoryEntry { date: store::today(), status: status.to_owned(), note: format!("Marked as {words}") });
+        job.history.push(HistoryEntry {
+            date: store::today(),
+            status: status.to_owned(),
+            note: format!("Marked as {words}"),
+        });
     });
     match result {
         Ok(_) => s.reload_jobs(),
@@ -1339,7 +1673,10 @@ mod real_find {
     use super::*;
 
     fn setup() -> (Server, Client, ModelRef, Paths) {
-        assert!(std::env::var_os("JSA_DATA_DIR").is_some(), "set JSA_DATA_DIR to a scratch folder");
+        assert!(
+            std::env::var_os("JSA_DATA_DIR").is_some(),
+            "set JSA_DATA_DIR to a scratch folder"
+        );
         let paths = Paths::new();
         paths.ensure().unwrap();
         let server = opencode::start(&paths).unwrap();
@@ -1356,13 +1693,34 @@ mod real_find {
         let mut profile = paths.load_profile();
         profile.sites = vec![site.clone()];
         paths.save_profile(&profile).unwrap();
-        let (jobs, notes, _) = find::from_sites(&client, &model, &paths, &profile, "Run one search only and open at most two postings.", None, &|p| println!("{p}"));
+        let (jobs, notes, _) = find::from_sites(
+            &client,
+            &model,
+            &paths,
+            &profile,
+            "Run one search only and open at most two postings.",
+            None,
+            &|p| println!("{p}"),
+        );
         println!("notes: {notes:?}");
         for job in &jobs {
-            println!("found {} | {} | {} | {} | {} chars", job.id, job.source, job.title, job.url, job.description.len());
+            println!(
+                "found {} | {} | {} | {} | {} chars",
+                job.id,
+                job.source,
+                job.title,
+                job.url,
+                job.description.len()
+            );
         }
-        assert!(!jobs.is_empty() || !notes.is_empty(), "nothing found and nothing said");
-        assert!(jobs.iter().all(|j| j.status == "found" && paths.load_job(&j.id).is_ok()));
+        assert!(
+            !jobs.is_empty() || !notes.is_empty(),
+            "nothing found and nothing said"
+        );
+        assert!(
+            jobs.iter()
+                .all(|j| j.status == "found" && paths.load_job(&j.id).is_ok())
+        );
     }
 
     #[test]
@@ -1370,14 +1728,38 @@ mod real_find {
     fn real_import() {
         let (_server, client, model, paths) = setup();
         for name in ["cv.pdf", "cv.docx"] {
-            let raw = import::extract(Path::new(&format!("{}/../tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR")))).unwrap();
+            let raw = import::extract(Path::new(&format!(
+                "{}/../tests/fixtures/{name}",
+                env!("CARGO_MANIFEST_DIR")
+            )))
+            .unwrap();
             let done = import::import_cv(Some(&client), Some(&model), &paths, &raw).unwrap();
             let md = std::fs::read_to_string(paths.data.join("cv.md")).unwrap();
             println!("{name}: profile {:?}\n{md}", done.profile);
-            let squash = |t: &str| format!(" {} ", t.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" "));
-            let all = squash(&md.lines().map(|l| l.split_once("] ").map_or("", |(_, t)| t)).collect::<Vec<_>>().join("\n"));
-            for line in include_str!("../../tests/fixtures/cv.md").lines().filter_map(|l| l.split_once("] ").map(|(_, t)| t)).filter(|t| !t.trim().is_empty() && *t != "SUMMARY") {
-                assert!(all.contains(&squash(line)), "{name}: cv.md is missing {line:?}");
+            let squash = |t: &str| {
+                format!(
+                    " {} ",
+                    t.split(|c: char| !c.is_alphanumeric())
+                        .filter(|w| !w.is_empty())
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                )
+            };
+            let all = squash(
+                &md.lines()
+                    .map(|l| l.split_once("] ").map_or("", |(_, t)| t))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            );
+            for line in include_str!("../../tests/fixtures/cv.md")
+                .lines()
+                .filter_map(|l| l.split_once("] ").map(|(_, t)| t))
+                .filter(|t| !t.trim().is_empty() && *t != "SUMMARY")
+            {
+                assert!(
+                    all.contains(&squash(line)),
+                    "{name}: cv.md is missing {line:?}"
+                );
             }
         }
     }
@@ -1386,13 +1768,28 @@ mod real_find {
     #[ignore = "reads a live posting"]
     fn real_pasted() {
         let (_server, client, model, paths) = setup();
-        let url = std::env::var("JSA_POSTING").unwrap_or_else(|_| "https://job-boards.greenhouse.io/discord/jobs/8945798002".into());
+        let url = std::env::var("JSA_POSTING")
+            .unwrap_or_else(|_| "https://job-boards.greenhouse.io/discord/jobs/8945798002".into());
         let id = paths.new_job_id("", "");
-        let job = Job { id: id.clone(), url, source: "pasted".into(), status: "new".into(), added: store::today(), ..Job::default() };
+        let job = Job {
+            id: id.clone(),
+            url,
+            source: "pasted".into(),
+            status: "new".into(),
+            added: store::today(),
+            ..Job::default()
+        };
         paths.save_job(&job).unwrap();
         find::read_pasted(&client, &model, &paths, &id).unwrap();
         let job = paths.load_job(&id).unwrap();
-        println!("{} | {} | {} | apply {} | {} chars", job.company, job.title, job.location, job.apply_url, job.description.len());
+        println!(
+            "{} | {} | {} | apply {} | {} chars",
+            job.company,
+            job.title,
+            job.location,
+            job.apply_url,
+            job.description.len()
+        );
         assert!(!job.company.is_empty() && !job.title.is_empty() && job.description.len() > 200);
     }
 }

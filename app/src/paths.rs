@@ -30,10 +30,16 @@ impl Paths {
             .map(|home| {
                 let next = home.join(DATA_DIR_NAME);
                 let legacy = home.join(LEGACY_DATA_DIR_NAME);
-                if !next.exists() && legacy.is_dir() { legacy } else { next }
+                if !next.exists() && legacy.is_dir() {
+                    legacy
+                } else {
+                    next
+                }
             })
             .unwrap_or_else(|| PathBuf::from(DATA_DIR_NAME));
-        let root = dirs::data_dir().map(|d| d.join(DIR_NAME)).unwrap_or_else(|| PathBuf::from(DIR_NAME));
+        let root = dirs::data_dir()
+            .map(|d| d.join(DIR_NAME))
+            .unwrap_or_else(|| PathBuf::from(DIR_NAME));
         Paths::under(data, root)
     }
 
@@ -47,7 +53,12 @@ impl Paths {
     }
 
     pub fn ensure(&self) -> std::io::Result<()> {
-        for dir in [&self.data.join("jobs"), &self.oc_config, &self.oc_home, &self.logs] {
+        for dir in [
+            &self.data.join("jobs"),
+            &self.oc_config,
+            &self.oc_home,
+            &self.logs,
+        ] {
             std::fs::create_dir_all(dir)?;
         }
         Ok(())
@@ -81,19 +92,36 @@ pub fn job_id_ok(id: &str) -> bool {
 /// Order: an override for development, the folder the app runs from, then a copy the
 /// developer already has installed.
 pub fn sidecar(name: &str) -> Option<PathBuf> {
-    let exe = if cfg!(windows) { format!("{name}.exe") } else { name.to_string() };
+    let exe = if cfg!(windows) {
+        format!("{name}.exe")
+    } else {
+        name.to_string()
+    };
     let env = format!("JSA_{}_BIN", name.to_uppercase());
-    if let Some(path) = std::env::var_os(env).map(PathBuf::from).filter(|p| p.is_file()) {
+    if let Some(path) = std::env::var_os(env)
+        .map(PathBuf::from)
+        .filter(|p| p.is_file())
+    {
         return Some(path);
     }
-    let beside = std::env::current_exe().ok().and_then(|p| p.canonicalize().ok());
-    if let Some(path) = beside.as_deref().and_then(Path::parent).map(|d| d.join(&exe)).filter(|p| p.is_file()) {
+    let beside = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.canonicalize().ok());
+    if let Some(path) = beside
+        .as_deref()
+        .and_then(Path::parent)
+        .map(|d| d.join(&exe))
+        .filter(|p| p.is_file())
+    {
         return Some(path);
     }
     let home = dirs::home_dir()?;
-    [home.join(".opencode").join("bin").join(&exe), home.join(".local").join("bin").join(&exe)]
-        .into_iter()
-        .find(|p| p.is_file())
+    [
+        home.join(".opencode").join("bin").join(&exe),
+        home.join(".local").join("bin").join(&exe),
+    ]
+    .into_iter()
+    .find(|p| p.is_file())
 }
 
 #[cfg(test)]
@@ -105,7 +133,10 @@ mod tests {
         const ILLEGAL: [char; 9] = ['<', '>', ':', '"', '/', '\\', '|', '?', '*'];
         assert_eq!(APP_NAME, "J*b Assist");
         for name in [DATA_DIR_NAME, LEGACY_DATA_DIR_NAME, DIR_NAME] {
-            assert!(!name.chars().any(|c| ILLEGAL.contains(&c)), "{name:?} contains a Windows-illegal character");
+            assert!(
+                !name.chars().any(|c| ILLEGAL.contains(&c)),
+                "{name:?} contains a Windows-illegal character"
+            );
         }
     }
 }

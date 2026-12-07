@@ -42,7 +42,10 @@ pub fn get_json(url: &str, gone: &str) -> Result<Value, String> {
         .get(url)
         .header("Accept", "application/json")
         .call()
-        .map_err(|_| "This company's job board did not answer. Check the internet connection and try again.".to_string())?;
+        .map_err(|_| {
+            "This company's job board did not answer. Check the internet connection and try again."
+                .to_string()
+        })?;
     let status = response.status().as_u16();
     if !(200..=299).contains(&status) {
         return Err(failure(status, gone));
@@ -58,12 +61,15 @@ pub fn get_json(url: &str, gone: &str) -> Result<Value, String> {
 /// Where a URL redirects to, without following it.
 pub fn redirect_target(url: &str) -> Result<Option<String>, String> {
     let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
-    let response = NO_REDIRECTS
-        .get(url)
-        .call()
-        .map_err(|_| "This company's job board did not answer. Check the internet connection and try again.".to_string())?;
+    let response = NO_REDIRECTS.get(url).call().map_err(|_| {
+        "This company's job board did not answer. Check the internet connection and try again."
+            .to_string()
+    })?;
     if response.status().is_redirection() {
-        let target = response.headers().get("location").and_then(|v| v.to_str().ok());
+        let target = response
+            .headers()
+            .get("location")
+            .and_then(|v| v.to_str().ok());
         return Ok(target.map(str::to_string));
     }
     let status = response.status().as_u16();
@@ -93,7 +99,10 @@ mod tests {
         std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             let _ = stream.read(&mut [0; 4096]);
-            let _ = write!(stream, "HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
         });
         format!("http://{addr}/j/ABC")
     }

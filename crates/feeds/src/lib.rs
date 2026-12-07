@@ -64,7 +64,9 @@ pub fn fetch_board(board: &Board) -> Result<Vec<Posting>, String> {
 
 /// A pasted link: `Ok(None)` when it is not a link this crate understands.
 pub fn posting_from_url(url: &str) -> Result<Option<Posting>, String> {
-    let Some(job) = job_ref(url) else { return Ok(None) };
+    let Some(job) = job_ref(url) else {
+        return Ok(None);
+    };
     let mut board = Board {
         name: directory::name_for(job.ats, &job.board).unwrap_or_default(),
         ats: job.ats.into(),
@@ -98,7 +100,17 @@ pub(crate) struct JobRef {
     pub id: String,
 }
 
-const PATH_WORDS: &[&str] = &["jobs", "embed", "job_app", "apply", "application", "j", "o", "c", "new"];
+const PATH_WORDS: &[&str] = &[
+    "jobs",
+    "embed",
+    "job_app",
+    "apply",
+    "application",
+    "j",
+    "o",
+    "c",
+    "new",
+];
 
 pub(crate) fn job_ref(url: &str) -> Option<JobRef> {
     let url = Url::parse(url.trim()).ok()?;
@@ -111,7 +123,13 @@ pub(crate) fn job_ref(url: &str) -> Option<JobRef> {
     let path: Vec<String> = url
         .path_segments()?
         .filter(|s| !s.is_empty())
-        .map(|s| if PATH_WORDS.contains(&s.to_ascii_lowercase().as_str()) { s.to_ascii_lowercase() } else { s.to_string() })
+        .map(|s| {
+            if PATH_WORDS.contains(&s.to_ascii_lowercase().as_str()) {
+                s.to_ascii_lowercase()
+            } else {
+                s.to_string()
+            }
+        })
         .collect();
     let path: Vec<&str> = path.iter().map(String::as_str).collect();
     greenhouse::job_ref(host, &path, &url)
@@ -140,7 +158,13 @@ pub(crate) fn complete(p: Posting) -> Option<Posting> {
 pub(crate) fn date(text: &str) -> Option<String> {
     let d = text.trim().get(..10)?;
     let b = d.as_bytes();
-    let ok = b.iter().enumerate().all(|(i, c)| if i == 4 || i == 7 { *c == b'-' } else { c.is_ascii_digit() });
+    let ok = b.iter().enumerate().all(|(i, c)| {
+        if i == 4 || i == 7 {
+            *c == b'-'
+        } else {
+            c.is_ascii_digit()
+        }
+    });
     ok.then(|| d.to_string())
 }
 

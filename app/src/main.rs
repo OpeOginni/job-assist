@@ -1,5 +1,8 @@
 // No console window on Windows.
-#![cfg_attr(all(target_os = "windows", not(debug_assertions)), windows_subsystem = "windows")]
+#![cfg_attr(
+    all(target_os = "windows", not(debug_assertions)),
+    windows_subsystem = "windows"
+)]
 
 mod apply;
 mod browse;
@@ -24,7 +27,12 @@ fn main() {
     }
     let _ = rune::set_app_icon(include_bytes!("../../assets/icon.png").as_slice());
     // Fits a 1024×768 screen; the sidebar collapses to icons on narrow windows.
-    let mut spec = AppSpec::new(paths::APP_NAME, (1000.0, 700.0), || State::new(None), ui::view);
+    let mut spec = AppSpec::new(
+        paths::APP_NAME,
+        (1000.0, 700.0),
+        || State::new(None),
+        ui::view,
+    );
     spec.min_size = Some((820.0, 540.0));
     spec.scenes = ui::scenes::SCENES;
     let app = App::new(spec);

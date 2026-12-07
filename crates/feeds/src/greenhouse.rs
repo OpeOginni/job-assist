@@ -7,18 +7,36 @@
 use serde_json::Value;
 use url::Url;
 
-use crate::{Board, JobRef, Posting, complete, date, http, remote_from_location, s, text::html_to_text};
+use crate::{
+    Board, JobRef, Posting, complete, date, http, remote_from_location, s, text::html_to_text,
+};
 
-const HOSTS: &[&str] =
-    &["boards.greenhouse.io", "boards.eu.greenhouse.io", "job-boards.greenhouse.io", "job-boards.eu.greenhouse.io"];
+const HOSTS: &[&str] = &[
+    "boards.greenhouse.io",
+    "boards.eu.greenhouse.io",
+    "job-boards.greenhouse.io",
+    "job-boards.eu.greenhouse.io",
+];
 
 pub fn board(board: &Board) -> Result<Vec<Posting>, String> {
-    let json = http::get_json(&format!("https://boards-api.greenhouse.io/v1/boards/{}/jobs", board.board), http::BOARD_GONE)?;
+    let json = http::get_json(
+        &format!(
+            "https://boards-api.greenhouse.io/v1/boards/{}/jobs",
+            board.board
+        ),
+        http::BOARD_GONE,
+    )?;
     Ok(parse_board(&json, board))
 }
 
 pub fn one(board: &Board, id: &str) -> Result<Posting, String> {
-    let json = http::get_json(&format!("https://boards-api.greenhouse.io/v1/boards/{}/jobs/{id}", board.board), http::POSTING_GONE)?;
+    let json = http::get_json(
+        &format!(
+            "https://boards-api.greenhouse.io/v1/boards/{}/jobs/{id}",
+            board.board
+        ),
+        http::POSTING_GONE,
+    )?;
     parse_one(&json, board)
 }
 
@@ -27,12 +45,23 @@ pub fn parse_one(json: &Value, board: &Board) -> Result<Posting, String> {
 }
 
 pub fn parse_board(json: &Value, board: &Board) -> Vec<Posting> {
-    let jobs = json.get("jobs").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
-    jobs.iter().filter_map(|j| complete(posting(j, board))).collect()
+    let jobs = json
+        .get("jobs")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    jobs.iter()
+        .filter_map(|j| complete(posting(j, board)))
+        .collect()
 }
 
 fn posting(j: &Value, board: &Board) -> Posting {
-    let location = j.pointer("/location/name").and_then(Value::as_str).unwrap_or_default().trim().to_string();
+    let location = j
+        .pointer("/location/name")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .trim()
+        .to_string();
     let url = s(j, "absolute_url");
     let company = s(j, "company_name");
     Posting {
@@ -41,7 +70,11 @@ fn posting(j: &Value, board: &Board) -> Posting {
         id: s(j, "id"),
         apply_url: url.clone(),
         url,
-        company: if company.is_empty() { board.name.clone() } else { company },
+        company: if company.is_empty() {
+            board.name.clone()
+        } else {
+            company
+        },
         title: s(j, "title"),
         remote: remote_from_location(&location),
         location,
@@ -59,13 +92,24 @@ pub fn job_ref(host: &str, path: &[&str], url: &Url) -> Option<JobRef> {
     let (board, id) = match path {
         [board, "jobs", id] => (board.to_string(), id.to_string()),
         ["embed", "job_app"] => {
-            let get = |k: &str| url.query_pairs().find(|(q, _)| q == k).map(|(_, v)| v.into_owned());
+            let get = |k: &str| {
+                url.query_pairs()
+                    .find(|(q, _)| q == k)
+                    .map(|(_, v)| v.into_owned())
+            };
             (get("for")?, get("token")?)
         }
         _ => return None,
     };
     // The board goes into an API path: a `for=a/b` query must not reach it.
-    let board_ok = !board.is_empty() && board.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
-    (board_ok && !id.is_empty() && id.chars().all(|c| c.is_ascii_digit()))
-        .then_some(JobRef { ats: "greenhouse", board, region, id })
+    let board_ok = !board.is_empty()
+        && board
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+    (board_ok && !id.is_empty() && id.chars().all(|c| c.is_ascii_digit())).then_some(JobRef {
+        ats: "greenhouse",
+        board,
+        region,
+        id,
+    })
 }

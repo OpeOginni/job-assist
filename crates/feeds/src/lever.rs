@@ -6,16 +6,26 @@ use serde_json::Value;
 use crate::{Board, JobRef, Posting, complete, http, non_empty, s, text::html_to_text};
 
 fn api(board: &Board) -> &'static str {
-    if board.region.as_deref() == Some("eu") { "https://api.eu.lever.co" } else { "https://api.lever.co" }
+    if board.region.as_deref() == Some("eu") {
+        "https://api.eu.lever.co"
+    } else {
+        "https://api.lever.co"
+    }
 }
 
 pub fn board(board: &Board) -> Result<Vec<Posting>, String> {
-    let json = http::get_json(&format!("{}/v0/postings/{}?mode=json", api(board), board.board), http::BOARD_GONE)?;
+    let json = http::get_json(
+        &format!("{}/v0/postings/{}?mode=json", api(board), board.board),
+        http::BOARD_GONE,
+    )?;
     Ok(parse_board(&json, board))
 }
 
 pub fn one(board: &Board, id: &str) -> Result<Posting, String> {
-    let json = http::get_json(&format!("{}/v0/postings/{}/{id}?mode=json", api(board), board.board), http::POSTING_GONE)?;
+    let json = http::get_json(
+        &format!("{}/v0/postings/{}/{id}?mode=json", api(board), board.board),
+        http::POSTING_GONE,
+    )?;
     parse_one(&json, board)
 }
 
@@ -24,19 +34,43 @@ pub fn parse_one(json: &Value, board: &Board) -> Result<Posting, String> {
 }
 
 pub fn parse_board(json: &Value, board: &Board) -> Vec<Posting> {
-    json.as_array().map(Vec::as_slice).unwrap_or_default().iter().filter_map(|j| complete(posting(j, board))).collect()
+    json.as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|j| complete(posting(j, board)))
+        .collect()
 }
 
 fn posting(j: &Value, board: &Board) -> Posting {
-    let all = j.pointer("/categories/allLocations").and_then(Value::as_array);
+    let all = j
+        .pointer("/categories/allLocations")
+        .and_then(Value::as_array);
     let location = match all {
-        Some(places) if !places.is_empty() => non_empty(places.iter().filter_map(Value::as_str).map(str::to_string), " / "),
-        _ => j.pointer("/categories/location").and_then(Value::as_str).unwrap_or_default().trim().to_string(),
+        Some(places) if !places.is_empty() => non_empty(
+            places.iter().filter_map(Value::as_str).map(str::to_string),
+            " / ",
+        ),
+        _ => j
+            .pointer("/categories/location")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim()
+            .to_string(),
     };
     // The body is the description, then titled lists ("What you'll do"), then closing notes.
     let mut html = s(j, "description");
-    for list in j.get("lists").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default() {
-        html.push_str(&format!("<h3>{}</h3><ul>{}</ul>", s(list, "text"), s(list, "content")));
+    for list in j
+        .get("lists")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+    {
+        html.push_str(&format!(
+            "<h3>{}</h3><ul>{}</ul>",
+            s(list, "text"),
+            s(list, "content")
+        ));
     }
     html.push_str(&s(j, "additional"));
     let remote = match s(j, "workplaceType").as_str() {
@@ -50,12 +84,19 @@ fn posting(j: &Value, board: &Board) -> Posting {
         id: s(j, "id"),
         url: s(j, "hostedUrl"),
         apply_url: s(j, "applyUrl"),
-        company: if board.name.is_empty() { board.board.clone() } else { board.name.clone() },
+        company: if board.name.is_empty() {
+            board.board.clone()
+        } else {
+            board.name.clone()
+        },
         title: s(j, "text"),
         location,
         remote,
         description: html_to_text(&html),
-        posted: j.get("createdAt").and_then(Value::as_i64).map(date_from_millis),
+        posted: j
+            .get("createdAt")
+            .and_then(Value::as_i64)
+            .map(date_from_millis),
     }
 }
 
@@ -81,16 +122,25 @@ pub fn job_ref(host: &str, path: &[&str]) -> Option<JobRef> {
         _ => return None,
     };
     match path {
-        [board, id] | [board, id, "apply"] if is_uuid(id) => {
-            Some(JobRef { ats: "lever", board: board.to_string(), region: Some(region.into()), id: id.to_lowercase() })
-        }
+        [board, id] | [board, id, "apply"] if is_uuid(id) => Some(JobRef {
+            ats: "lever",
+            board: board.to_string(),
+            region: Some(region.into()),
+            id: id.to_lowercase(),
+        }),
         _ => None,
     }
 }
 
 pub fn is_uuid(id: &str) -> bool {
     id.len() == 36
-        && id.char_indices().all(|(i, c)| if matches!(i, 8 | 13 | 18 | 23) { c == '-' } else { c.is_ascii_hexdigit() })
+        && id.char_indices().all(|(i, c)| {
+            if matches!(i, 8 | 13 | 18 | 23) {
+                c == '-'
+            } else {
+                c.is_ascii_hexdigit()
+            }
+        })
 }
 
 #[cfg(test)]

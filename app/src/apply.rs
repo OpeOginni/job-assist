@@ -16,7 +16,9 @@ use crate::opencode::{Client, ModelRef};
 use crate::paths::Paths;
 use crate::prepare::has_documents;
 use crate::state::{Run, State};
-use crate::store::{self, Application, HistoryEntry, read_json, write_json_in_place, write_what_was_sent};
+use crate::store::{
+    self, Application, HistoryEntry, read_json, write_json_in_place, write_what_was_sent,
+};
 
 pub const AGENT: &str = "applier";
 const SKILL: &str = "ja-apply";
@@ -69,11 +71,20 @@ impl Step {
 }
 
 /// States an application can be in after a step. Anything else is a broken file.
-const STATES: &[&str] = &["filled", "needs_person", "handed_over", "submitted", "failed"];
+const STATES: &[&str] = &[
+    "filled",
+    "needs_person",
+    "handed_over",
+    "submitted",
+    "failed",
+];
 
 /// The application is on screen for review: filled, waiting for the person, or handed to them.
 pub fn reviewable(app: &Application) -> bool {
-    matches!(app.state.as_str(), "filled" | "needs_person" | "handed_over")
+    matches!(
+        app.state.as_str(),
+        "filled" | "needs_person" | "handed_over"
+    )
 }
 
 /// "Submit it for me" only for a form with nothing left for the person.
@@ -107,9 +118,14 @@ pub fn next_status(current: &str, app: &Application) -> Option<&'static str> {
 
 /// Reads `application.json`. A missing file, broken JSON or an unknown state is an error.
 pub fn read_application(dir: &Path) -> Result<Application, String> {
-    let app: Application = read_json(&dir.join("application.json")).map_err(|_| "The assistant did not leave a usable record of the form. Please try again.".to_owned())?;
+    let app: Application = read_json(&dir.join("application.json")).map_err(|_| {
+        "The assistant did not leave a usable record of the form. Please try again.".to_owned()
+    })?;
     if !STATES.contains(&app.state.as_str()) {
-        return Err(format!("The record of the form says {:?}, which the app does not understand. Please try again.", app.state));
+        return Err(format!(
+            "The record of the form says {:?}, which the app does not understand. Please try again.",
+            app.state
+        ));
     }
     Ok(app)
 }
@@ -117,7 +133,8 @@ pub fn read_application(dir: &Path) -> Result<Application, String> {
 /// The job was sent, or its record says so: nothing more is filled, prepared or sent for it.
 pub fn already_sent(paths: &Paths, job_id: &str) -> bool {
     paths.load_job(job_id).is_ok_and(|job| job.status == "sent")
-        || read_json::<Application>(&paths.job_dir(job_id).join("application.json")).is_ok_and(|app| app.state == "submitted")
+        || read_json::<Application>(&paths.job_dir(job_id).join("application.json"))
+            .is_ok_and(|app| app.state == "submitted")
 }
 
 /// Refuses a step for a sent job, saying why. True when refused.
@@ -131,12 +148,18 @@ fn refuse_sent(s: &mut State, job_id: &str) -> bool {
 
 /// Whether the job can be filled now: checked documents, not sent, nothing running.
 pub fn can_fill(s: &State, job: &crate::store::Job) -> bool {
-    job.status != "sent" && s.run_for(&job.id).is_none() && !shown(s, &job.id).is_some_and(|a| a.state == "submitted") && has_documents(&s.paths.job_dir(&job.id))
+    job.status != "sent"
+        && s.run_for(&job.id).is_none()
+        && !shown(s, &job.id).is_some_and(|a| a.state == "submitted")
+        && has_documents(&s.paths.job_dir(&job.id))
 }
 
 /// The application on screen for this job, when there is one.
 pub fn shown<'a>(s: &'a State, job_id: &str) -> Option<&'a Application> {
-    s.application.as_ref().filter(|a| a.job_id == job_id).map(|a| &a.app)
+    s.application
+        .as_ref()
+        .filter(|a| a.job_id == job_id)
+        .map(|a| &a.app)
 }
 
 /// Starts filling the job's application form in the person's browser.
@@ -188,7 +211,9 @@ pub fn mark_sent(s: &mut State, job_id: &str) {
         // On screen at once, so the buttons that sent it are gone before the next press.
         Ok(()) => {
             let sent = read_json::<Application>(&s.paths.job_dir(job_id).join("application.json"));
-            if let (Ok(app), Some(shown)) = (sent, s.application.as_mut().filter(|a| a.job_id == job_id)) {
+            if let (Ok(app), Some(shown)) =
+                (sent, s.application.as_mut().filter(|a| a.job_id == job_id))
+            {
                 shown.app = app;
             }
         }
@@ -208,32 +233,54 @@ pub fn record_sent(paths: &Paths, job_id: &str, by: &str) -> Result<(), String> 
     let dir = paths.job_dir(job_id);
     let file = dir.join("application.json");
     let mut value: Value = read_json(&file)?;
-    let Some(map) = value.as_object_mut() else { return Err("The record of the form is not usable.".into()) };
+    let Some(map) = value.as_object_mut() else {
+        return Err("The record of the form is not usable.".into());
+    };
     map.insert("state".into(), json!("submitted"));
     map.insert("submitted_by".into(), json!(by));
-    map.insert("submitted_at".into(), json!(chrono::Local::now().format("%Y-%m-%d %H:%M").to_string()));
-    let who = if by == "assistant" { "Submitted by the assistant" } else { "Submitted by you" };
+    map.insert(
+        "submitted_at".into(),
+        json!(chrono::Local::now().format("%Y-%m-%d %H:%M").to_string()),
+    );
+    let who = if by == "assistant" {
+        "Submitted by the assistant"
+    } else {
+        "Submitted by you"
+    };
     write_json_in_place(&file, &value)?;
     write_what_was_sent(&dir)?;
     paths.update_job(job_id, |job| {
         job.status = "sent".into();
-        job.history.push(HistoryEntry { date: store::today(), status: "sent".into(), note: who.into() });
+        job.history.push(HistoryEntry {
+            date: store::today(),
+            status: "sent".into(),
+            note: who.into(),
+        });
     })?;
     Ok(())
 }
 
 fn start(s: &mut State, job_id: &str, step: Step) {
-    let (Some(client), Some(handle), Some(model)) = (s.client(), s.handle.clone(), s.model.clone()) else {
+    let (Some(client), Some(handle), Some(model)) = (s.client(), s.handle.clone(), s.model.clone())
+    else {
         s.error = Some("The assistant is not ready yet. Sign in with ChatGPT first.".into());
         return;
     };
-    let session = s.paths.load_job(job_id).map(|j| j.apply_session).unwrap_or_default();
+    let session = s
+        .paths
+        .load_job(job_id)
+        .map(|j| j.apply_session)
+        .unwrap_or_default();
     if step != Step::Fill && session.is_empty() {
         s.error = Some("Fill the application form first.".into());
         return;
     }
     s.apply_failed.retain(|f| f.job_id != job_id);
-    s.runs.push(Run { job_id: job_id.to_owned(), session: session.clone(), status: step.status().into() });
+    s.runs.push(Run {
+        job_id: job_id.to_owned(),
+        session: session.clone(),
+        status: step.status().into(),
+    });
     s.steps.retain(|(id, _)| id != job_id);
     s.steps.push((job_id.to_owned(), step.status()));
     let (id, on_run) = (job_id.to_owned(), handle.clone());
@@ -246,7 +293,13 @@ fn start(s: &mut State, job_id: &str, step: Step) {
             }
         })
     });
-    let work = Work { client, paths: s.paths.clone(), model, id: job_id.to_owned(), on_session };
+    let work = Work {
+        client,
+        paths: s.paths.clone(),
+        model,
+        id: job_id.to_owned(),
+        on_session,
+    };
     std::thread::spawn(move || {
         let result = work.run(step, &session);
         let id = work.id.clone();
@@ -267,12 +320,23 @@ fn finish(s: &mut State, job_id: &str, step: Step, result: Outcome) {
     match result {
         // Only sending records a send. `settle` already refuses a fill that says so.
         Ok(app) if app.state == "submitted" && step == Step::Fill => {
-            s.apply_failed.push(Failed { job_id: job_id.to_owned(), problem: FILL_SAID_SENT.into(), setup: false, step });
+            s.apply_failed.push(Failed {
+                job_id: job_id.to_owned(),
+                problem: FILL_SAID_SENT.into(),
+                setup: false,
+                step,
+            });
         }
         Ok(app) if app.state == "submitted" => {
-            let by = if step == Step::Submit { "assistant" } else { "person" };
+            let by = if step == Step::Submit {
+                "assistant"
+            } else {
+                "person"
+            };
             if let Err(e) = record_sent(&s.paths, job_id, by) {
-                s.error = Some(format!("Your application was sent, but the app could not record it: {e}"));
+                s.error = Some(format!(
+                    "Your application was sent, but the app could not record it: {e}"
+                ));
             }
         }
         Ok(app) => {
@@ -283,13 +347,22 @@ fn finish(s: &mut State, job_id: &str, step: Step, result: Outcome) {
                 };
                 if let Err(e) = s.paths.update_job(job_id, |job| {
                     job.status = status.into();
-                    job.history.push(HistoryEntry { date: store::today(), status: status.into(), note: note.into() });
+                    job.history.push(HistoryEntry {
+                        date: store::today(),
+                        status: status.into(),
+                        note: note.into(),
+                    });
                 }) {
                     s.error = Some(e);
                 }
             }
         }
-        Err((problem, setup)) => s.apply_failed.push(Failed { job_id: job_id.to_owned(), problem, setup, step }),
+        Err((problem, setup)) => s.apply_failed.push(Failed {
+            job_id: job_id.to_owned(),
+            problem,
+            setup,
+            step,
+        }),
     }
     s.reload_jobs();
     if s.selected.as_deref() == Some(job_id) {
@@ -327,20 +400,33 @@ impl Work {
     fn fill(&self) -> Outcome {
         connected()?;
         let job = self.paths.load_job(&self.id).map_err(|_| gone())?;
-        let address = if job.apply_url.trim().is_empty() { &job.url } else { &job.apply_url };
+        let address = if job.apply_url.trim().is_empty() {
+            &job.url
+        } else {
+            &job.apply_url
+        };
         let Some(url) = crate::state::job_url(address) else {
             return Err(("This job has no link to an application form.".into(), false));
         };
         let fail = |e: String| (e, false);
         let session = self
             .client
-            .create_session_as(AGENT, &format!("Apply {}", self.id), &self.model, json!({ "jobID": self.id, "applyUrl": url, "submitAllowed": false }))
+            .create_session_as(
+                AGENT,
+                &format!("Apply {}", self.id),
+                &self.model,
+                json!({ "jobID": self.id, "applyUrl": url, "submitAllowed": false }),
+            )
             .map_err(fail)?;
         // Kept with the job, so it is deleted with it, and the later steps use the same tab.
-        if self.gone() || self.paths.update_job(&self.id, |job| {
-            job.sessions.push(session.clone());
-            job.apply_session = session.clone();
-        }).is_err()
+        if self.gone()
+            || self
+                .paths
+                .update_job(&self.id, |job| {
+                    job.sessions.push(session.clone());
+                    job.apply_session = session.clone();
+                })
+                .is_err()
         {
             let _ = self.client.delete_session(&session);
             return Err(gone());
@@ -348,7 +434,15 @@ impl Work {
         // The last fill's record is not this fill's.
         let _ = std::fs::remove_file(self.dir().join("application.json"));
         let _ = std::fs::remove_file(self.dir().join("application.png"));
-        let result = self.step(&session, Step::Fill, &format!("Step: fill. Job folder: jobs/{}/. Application address: {url}", self.id), None);
+        let result = self.step(
+            &session,
+            Step::Fill,
+            &format!(
+                "Step: fill. Job folder: jobs/{}/. Application address: {url}",
+                self.id
+            ),
+            None,
+        );
         // Deleted while the form was being filled: its conversation goes too.
         if self.gone() {
             let _ = self.client.delete_session(&session);
@@ -371,8 +465,13 @@ impl Work {
             return Err(gone());
         }
         // Approval is for one send: whatever happens from here, even a panic, the gate shuts again.
-        let mut gate = Gate { work: self, session, open: true };
-        set_submit_allowed(&self.client, &self.id, session, true).map_err(|e| (format!("The app could not approve sending: {e}"), false))?;
+        let mut gate = Gate {
+            work: self,
+            session,
+            open: true,
+        };
+        set_submit_allowed(&self.client, &self.id, session, true)
+            .map_err(|e| (format!("The app could not approve sending: {e}"), false))?;
         let result = self.step(session, Step::Submit, "Step: submit.", Some(&before));
         gate.open = false;
         self.shut(session)?;
@@ -387,7 +486,8 @@ impl Work {
 
     /// The reviewed record, before a step that must not change it.
     fn snapshot(&self) -> Result<Value, (String, bool)> {
-        read_json(&self.dir().join("application.json")).map_err(|_| ("Fill the application form first.".to_owned(), false))
+        read_json(&self.dir().join("application.json"))
+            .map_err(|_| ("Fill the application form first.".to_owned(), false))
     }
 
     /// Closes the submit gate. When it cannot be closed, the conversation is no longer this job's
@@ -407,7 +507,11 @@ impl Work {
     fn step(&self, session: &str, step: Step, text: &str, before: Option<&Value>) -> Outcome {
         let fail = |e: String| (e, false);
         (self.on_session)(session.to_owned());
-        let text = if text.contains("jobs/") { text.to_owned() } else { format!("{text} Job folder: jobs/{}/.", self.id) };
+        let text = if text.contains("jobs/") {
+            text.to_owned()
+        } else {
+            format!("{text} Job folder: jobs/{}/.", self.id)
+        };
         if self.gone() {
             return Err(gone());
         }
@@ -418,7 +522,9 @@ impl Work {
             return Err(gone());
         }
         if stopped && step != Step::Submit {
-            return Err(fail("The assistant stopped before it finished. Please try again.".into()));
+            return Err(fail(
+                "The assistant stopped before it finished. Please try again.".into(),
+            ));
         }
         settle(&self.dir(), step, before)
     }
@@ -474,7 +580,8 @@ fn settle(dir: &Path, step: Step, before: Option<&Value>) -> Outcome {
     let after: Value = read_json(&file).unwrap_or(Value::Null);
     let said = after["state"].as_str().unwrap_or_default();
     let state = match (step, said) {
-        (Step::Submit, "submitted" | "failed") | (Step::HandOver, "handed_over" | "submitted" | "failed") => said,
+        (Step::Submit, "submitted" | "failed")
+        | (Step::HandOver, "handed_over" | "submitted" | "failed") => said,
         // Unknown whether it went: `submit` marks the record failed.
         (Step::Submit, _) => return Err((SUBMIT_UNCLEAR.into(), false)),
         // The form is open for the person whatever the agent wrote.
@@ -491,7 +598,12 @@ fn settle(dir: &Path, step: Step, before: Option<&Value>) -> Outcome {
 
 /// Sets `submitAllowed` on the job's applying conversation, through the server API only the app
 /// can use, and checks it stuck.
-fn set_submit_allowed(client: &Client, job_id: &str, session: &str, allowed: bool) -> Result<(), String> {
+fn set_submit_allowed(
+    client: &Client,
+    job_id: &str,
+    session: &str,
+    allowed: bool,
+) -> Result<(), String> {
     let path = format!("/api/session/{session}");
     let mut metadata = client.get(&path)?["metadata"].clone();
     if metadata["jobID"] != job_id {
@@ -511,7 +623,9 @@ pub fn close_gates(client: &Client, paths: &Paths) {
         if job.apply_session.is_empty() {
             continue;
         }
-        let open = client.get(&format!("/api/session/{}", job.apply_session)).is_ok_and(|s| s["metadata"]["submitAllowed"] == true);
+        let open = client
+            .get(&format!("/api/session/{}", job.apply_session))
+            .is_ok_and(|s| s["metadata"]["submitAllowed"] == true);
         if open && let Err(e) = set_submit_allowed(client, &job.id, &job.apply_session, false) {
             eprintln!("Could not close sending for {}: {e}", job.id);
             let _ = paths.update_job(&job.id, |job| job.apply_session.clear());
@@ -532,10 +646,18 @@ pub fn show(s: &mut State, job_id: &str) {
         s.application = None;
         return;
     }
-    let Some(handle) = s.handle.clone() else { return };
+    let Some(handle) = s.handle.clone() else {
+        return;
+    };
     let id = job_id.to_owned();
     std::thread::spawn(move || {
-        let shown = read_json::<Application>(&dir.join("application.json")).ok().map(|app| Shown { job_id: id.clone(), app, shot: load_png(&dir.join("application.png")) });
+        let shown = read_json::<Application>(&dir.join("application.json"))
+            .ok()
+            .map(|app| Shown {
+                job_id: id.clone(),
+                app,
+                shot: load_png(&dir.join("application.png")),
+            });
         handle.update(move |s, _| {
             if s.application_gen == generation && s.selected.as_deref() == Some(id.as_str()) {
                 s.application = shown;
@@ -551,14 +673,19 @@ pub fn load_png(path: &Path) -> Option<Pixels> {
 
 pub fn decode_png(bytes: Vec<u8>) -> Option<Pixels> {
     let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
-    decoder.set_transformations(png::Transformations::normalize_to_color8() | png::Transformations::ALPHA);
+    decoder.set_transformations(
+        png::Transformations::normalize_to_color8() | png::Transformations::ALPHA,
+    );
     let mut reader = decoder.read_info().ok()?;
     let mut buf = vec![0; reader.output_buffer_size()?];
     let info = reader.next_frame(&mut buf).ok()?;
     let buf = &buf[..info.buffer_size()];
     let rgba = match info.color_type {
         png::ColorType::Rgba => buf.to_vec(),
-        png::ColorType::GrayscaleAlpha => buf.chunks(2).flat_map(|p| [p[0], p[0], p[0], p[1]]).collect(),
+        png::ColorType::GrayscaleAlpha => buf
+            .chunks(2)
+            .flat_map(|p| [p[0], p[0], p[0], p[1]])
+            .collect(),
         _ => return None,
     };
     Some(Pixels::from_rgba(info.width, info.height, rgba))
@@ -581,7 +708,11 @@ mod tests {
     use crate::store::Job;
 
     fn sample(state: &str, left: bool) -> String {
-        let left = if left { r#"[{ "label": "I agree to the privacy policy", "reason": "Legal tick-box: yours to tick." }]"# } else { "[]" };
+        let left = if left {
+            r#"[{ "label": "I agree to the privacy policy", "reason": "Legal tick-box: yours to tick." }]"#
+        } else {
+            "[]"
+        };
         format!(
             r#"{{
               "url": "http://127.0.0.1:8080/single",
@@ -603,8 +734,14 @@ mod tests {
     }
 
     fn temp_paths() -> Paths {
-        let root = std::env::temp_dir().join(format!("jsa-apply-{}", uuid::Uuid::new_v4().simple()));
-        let paths = crate::paths::Paths { data: root.join("data"), oc_config: root.join("c"), oc_home: root.join("h"), logs: root.join("l") };
+        let root =
+            std::env::temp_dir().join(format!("jsa-apply-{}", uuid::Uuid::new_v4().simple()));
+        let paths = crate::paths::Paths {
+            data: root.join("data"),
+            oc_config: root.join("c"),
+            oc_home: root.join("h"),
+            logs: root.join("l"),
+        };
         paths.ensure().unwrap();
         paths
     }
@@ -623,26 +760,48 @@ mod tests {
             let app = read_application(&dir).unwrap();
             assert_eq!(app.state, *state);
             assert_eq!(app.fields.len(), 4);
-            assert_eq!(reviewable(&app), matches!(*state, "filled" | "needs_person" | "handed_over"));
+            assert_eq!(
+                reviewable(&app),
+                matches!(*state, "filled" | "needs_person" | "handed_over")
+            );
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn status_follows_the_application() {
-        let app = |state: &str| Application { state: state.into(), ..Application::default() };
+        let app = |state: &str| Application {
+            state: state.into(),
+            ..Application::default()
+        };
         assert_eq!(next_status("ready", &app("filled")), Some("filled"));
         assert_eq!(next_status("ready", &app("needs_person")), Some("filled"));
-        assert_eq!(next_status("filled", &app("handed_over")), None, "already filled");
-        assert_eq!(next_status("ready", &app("failed")), None, "a failed fill changes nothing");
+        assert_eq!(
+            next_status("filled", &app("handed_over")),
+            None,
+            "already filled"
+        );
+        assert_eq!(
+            next_status("ready", &app("failed")),
+            None,
+            "a failed fill changes nothing"
+        );
         assert_eq!(next_status("filled", &app("submitted")), Some("sent"));
-        assert_eq!(next_status("sent", &app("filled")), None, "a sent job stays sent");
+        assert_eq!(
+            next_status("sent", &app("filled")),
+            None,
+            "a sent job stays sent"
+        );
     }
 
     #[test]
     fn submit_for_me_is_refused_while_anything_is_left() {
         let left: Application = serde_json::from_str(&sample("needs_person", true)).unwrap();
-        assert!(can_submit_for_me(&left).unwrap_err().contains("yours to do"));
+        assert!(
+            can_submit_for_me(&left)
+                .unwrap_err()
+                .contains("yours to do")
+        );
         // Even when the agent wrote "filled" by mistake.
         let mislabelled: Application = serde_json::from_str(&sample("filled", true)).unwrap();
         assert!(can_submit_for_me(&mislabelled).is_err());
@@ -653,19 +812,37 @@ mod tests {
 
         // The app refuses before anything starts: no run, no conversation.
         let mut s = State::open(temp_paths(), None);
-        let job = Job { id: "Acme-Analyst".into(), status: "filled".into(), ..Job::default() };
+        let job = Job {
+            id: "Acme-Analyst".into(),
+            status: "filled".into(),
+            ..Job::default()
+        };
         s.paths.save_job(&job).unwrap();
-        std::fs::write(s.paths.job_dir(&job.id).join("application.json"), sample("needs_person", true)).unwrap();
+        std::fs::write(
+            s.paths.job_dir(&job.id).join("application.json"),
+            sample("needs_person", true),
+        )
+        .unwrap();
         approve_and_submit(&mut s, &job.id);
         assert!(s.runs.is_empty());
-        assert!(s.error.as_deref().unwrap().contains("yours to do"), "{:?}", s.error);
+        assert!(
+            s.error.as_deref().unwrap().contains("yours to do"),
+            "{:?}",
+            s.error
+        );
         let _ = std::fs::remove_dir_all(s.paths.data.parent().unwrap());
     }
 
     #[test]
     fn sending_writes_what_was_sent_and_is_searchable() {
         let paths = temp_paths();
-        let job = Job { id: "Acme-Data-Analyst".into(), company: "Acme".into(), status: "filled".into(), apply_session: "ses_1".into(), ..Job::default() };
+        let job = Job {
+            id: "Acme-Data-Analyst".into(),
+            company: "Acme".into(),
+            status: "filled".into(),
+            apply_session: "ses_1".into(),
+            ..Job::default()
+        };
         paths.save_job(&job).unwrap();
         let dir = paths.job_dir(&job.id);
         std::fs::write(dir.join("application.json"), sample("handed_over", false)).unwrap();
@@ -683,28 +860,70 @@ mod tests {
         assert!(text.contains("Salary expectation: 4,500,000 NGN"), "{text}");
         let hits = paths.search("salary 4,500,000");
         assert_eq!(hits.len(), 1);
-        assert_eq!((hits[0].job_id.as_str(), hits[0].file), ("Acme-Data-Analyst", "what was sent"));
+        assert_eq!(
+            (hits[0].job_id.as_str(), hits[0].file),
+            ("Acme-Data-Analyst", "what was sent")
+        );
 
         assert!(text.contains("Submitted by: you"), "{text}");
         // Recorded once: a second record changes nothing.
         record_sent(&paths, &job.id, "assistant").unwrap();
-        assert_eq!(paths.load_job(&job.id).unwrap().history.iter().filter(|h| h.status == "sent").count(), 1);
-        assert_eq!(read_application(&dir).unwrap().submitted_by.as_deref(), Some("person"));
+        assert_eq!(
+            paths
+                .load_job(&job.id)
+                .unwrap()
+                .history
+                .iter()
+                .filter(|h| h.status == "sent")
+                .count(),
+            1
+        );
+        assert_eq!(
+            read_application(&dir).unwrap().submitted_by.as_deref(),
+            Some("person")
+        );
 
         // Who sent it is the app's to say, whatever the agent wrote.
-        let other = Job { id: "Acme-Other".into(), status: "filled".into(), ..Job::default() };
+        let other = Job {
+            id: "Acme-Other".into(),
+            status: "filled".into(),
+            ..Job::default()
+        };
         paths.save_job(&other).unwrap();
         let odir = paths.job_dir(&other.id);
         let claimed = sample("submitted", false)
             .replace(r#""submitted_by": null"#, r#""submitted_by": "person""#)
-            .replace(r#""confirmation": null"#, r#""confirmation": "Thanks, reference AC-4471""#);
+            .replace(
+                r#""confirmation": null"#,
+                r#""confirmation": "Thanks, reference AC-4471""#,
+            );
         std::fs::write(odir.join("application.json"), claimed).unwrap();
         record_sent(&paths, &other.id, "assistant").unwrap();
-        assert_eq!(read_application(&odir).unwrap().submitted_by.as_deref(), Some("assistant"));
-        assert_eq!(paths.load_job(&other.id).unwrap().history.last().unwrap().note, "Submitted by the assistant");
+        assert_eq!(
+            read_application(&odir).unwrap().submitted_by.as_deref(),
+            Some("assistant")
+        );
+        assert_eq!(
+            paths
+                .load_job(&other.id)
+                .unwrap()
+                .history
+                .last()
+                .unwrap()
+                .note,
+            "Submitted by the assistant"
+        );
         let text = std::fs::read_to_string(odir.join("What was sent.txt")).unwrap();
-        assert!(text.contains("Submitted by: the assistant") && text.contains("Confirmation: Thanks, reference AC-4471"), "{text}");
-        assert_eq!(paths.search("AC-4471").len(), 1, "the confirmation is searchable");
+        assert!(
+            text.contains("Submitted by: the assistant")
+                && text.contains("Confirmation: Thanks, reference AC-4471"),
+            "{text}"
+        );
+        assert_eq!(
+            paths.search("AC-4471").len(),
+            1,
+            "the confirmation is searchable"
+        );
 
         // A job deleted meanwhile is not made again.
         paths.remove_job(&job.id).unwrap();
@@ -723,11 +942,24 @@ mod tests {
         let dir = paths.job_dir("A");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("application.json"), sample("submitted", false)).unwrap();
-        assert_eq!(settle(&dir, Step::Fill, None).unwrap_err().0, FILL_SAID_SENT);
-        assert_eq!(read_application(&dir).unwrap().state, "failed", "never left saying sent");
+        assert_eq!(
+            settle(&dir, Step::Fill, None).unwrap_err().0,
+            FILL_SAID_SENT
+        );
+        assert_eq!(
+            read_application(&dir).unwrap().state,
+            "failed",
+            "never left saying sent"
+        );
 
         // And `finish` does not record it either, should a record say so.
-        paths.save_job(&Job { id: "A".into(), status: "filled".into(), ..Job::default() }).unwrap();
+        paths
+            .save_job(&Job {
+                id: "A".into(),
+                status: "filled".into(),
+                ..Job::default()
+            })
+            .unwrap();
         let mut s = State::open(paths, None);
         let app: Application = serde_json::from_str(&sample("submitted", false)).unwrap();
         finish(&mut s, "A", Step::Fill, Ok(app));
@@ -762,7 +994,10 @@ mod tests {
         // Handing over keeps them as well.
         after["state"] = json!("handed_over");
         write_app(&dir, &after);
-        assert_eq!(settle(&dir, Step::HandOver, Some(&before)).unwrap().fields[2].value, "4,500,000 NGN");
+        assert_eq!(
+            settle(&dir, Step::HandOver, Some(&before)).unwrap().fields[2].value,
+            "4,500,000 NGN"
+        );
         let _ = std::fs::remove_dir_all(paths.data.parent().unwrap());
     }
 
@@ -773,11 +1008,17 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let before: Value = serde_json::from_str(&sample("filled", false)).unwrap();
         write_app(&dir, &before);
-        assert_eq!(settle(&dir, Step::Submit, Some(&before)).unwrap_err().0, SUBMIT_UNCLEAR);
+        assert_eq!(
+            settle(&dir, Step::Submit, Some(&before)).unwrap_err().0,
+            SUBMIT_UNCLEAR
+        );
         let mut failed = before.clone();
         failed["state"] = json!("failed");
         write_app(&dir, &failed);
-        assert_eq!(settle(&dir, Step::Submit, Some(&before)).unwrap().state, "failed");
+        assert_eq!(
+            settle(&dir, Step::Submit, Some(&before)).unwrap().state,
+            "failed"
+        );
         let _ = std::fs::remove_dir_all(paths.data.parent().unwrap());
     }
 
@@ -789,8 +1030,15 @@ mod tests {
         for state in ["filled", "needs_person"] {
             let before: Value = serde_json::from_str(&sample(state, false)).unwrap();
             write_app(&dir, &before);
-            assert_eq!(settle(&dir, Step::HandOver, Some(&before)).unwrap().state, "handed_over");
-            assert_eq!(read_application(&dir).unwrap().state, "handed_over", "saved");
+            assert_eq!(
+                settle(&dir, Step::HandOver, Some(&before)).unwrap().state,
+                "handed_over"
+            );
+            assert_eq!(
+                read_application(&dir).unwrap().state,
+                "handed_over",
+                "saved"
+            );
         }
         let _ = std::fs::remove_dir_all(paths.data.parent().unwrap());
     }
@@ -798,24 +1046,55 @@ mod tests {
     #[test]
     fn i_submitted_it_once() {
         let paths = temp_paths();
-        paths.save_job(&Job { id: "A".into(), status: "filled".into(), apply_session: "ses_1".into(), ..Job::default() }).unwrap();
-        std::fs::write(paths.job_dir("A").join("application.json"), sample("handed_over", false)).unwrap();
+        paths
+            .save_job(&Job {
+                id: "A".into(),
+                status: "filled".into(),
+                apply_session: "ses_1".into(),
+                ..Job::default()
+            })
+            .unwrap();
+        std::fs::write(
+            paths.job_dir("A").join("application.json"),
+            sample("handed_over", false),
+        )
+        .unwrap();
         let mut s = State::open(paths, None);
         s.select(Some("A".into()));
         let app: Application = serde_json::from_str(&sample("handed_over", false)).unwrap();
-        s.application = Some(Shown { job_id: "A".into(), app, shot: None });
-        s.apply_failed.push(Failed { job_id: "A".into(), problem: "x".into(), setup: false, step: Step::HandOver });
+        s.application = Some(Shown {
+            job_id: "A".into(),
+            app,
+            shot: None,
+        });
+        s.apply_failed.push(Failed {
+            job_id: "A".into(),
+            problem: "x".into(),
+            setup: false,
+            step: Step::HandOver,
+        });
         mark_sent(&mut s, "A");
         assert!(s.apply_failed.is_empty());
-        assert_eq!(shown(&s, "A").unwrap().state, "submitted", "on screen at once");
+        assert_eq!(
+            shown(&s, "A").unwrap().state,
+            "submitted",
+            "on screen at once"
+        );
         mark_sent(&mut s, "A");
         let job = s.paths.load_job("A").unwrap();
-        assert_eq!(job.history.iter().filter(|h| h.status == "sent").count(), 1, "{:?}", job.history);
+        assert_eq!(
+            job.history.iter().filter(|h| h.status == "sent").count(),
+            1,
+            "{:?}",
+            job.history
+        );
 
         // Nothing more is filled, handed over, submitted or prepared for a sent job.
         s.error = None;
         start_fill(&mut s, "A");
-        assert!(s.runs.is_empty() && s.error.as_deref() == Some("This application was already sent."));
+        assert!(
+            s.runs.is_empty() && s.error.as_deref() == Some("This application was already sent.")
+        );
         s.error = None;
         hand_over(&mut s, "A");
         assert!(s.runs.is_empty() && s.error.is_some());
@@ -824,8 +1103,18 @@ mod tests {
         assert!(s.runs.is_empty() && s.error.as_deref().unwrap().contains("already sent"));
 
         // A record that says submitted is enough, whatever the job's status.
-        s.paths.save_job(&Job { id: "B".into(), status: "filled".into(), ..Job::default() }).unwrap();
-        std::fs::write(s.paths.job_dir("B").join("application.json"), sample("submitted", false)).unwrap();
+        s.paths
+            .save_job(&Job {
+                id: "B".into(),
+                status: "filled".into(),
+                ..Job::default()
+            })
+            .unwrap();
+        std::fs::write(
+            s.paths.job_dir("B").join("application.json"),
+            sample("submitted", false),
+        )
+        .unwrap();
         assert!(already_sent(&s.paths, "B"));
         let _ = std::fs::remove_dir_all(s.paths.data.parent().unwrap());
     }
@@ -833,11 +1122,30 @@ mod tests {
     #[test]
     fn deleting_a_job_forgets_its_application() {
         let paths = temp_paths();
-        paths.save_job(&Job { id: "A".into(), sessions: vec!["ses_1".into()], apply_session: "ses_2".into(), ..Job::default() }).unwrap();
-        assert!(paths.job_sessions().contains("ses_2"), "the applying conversation is the job's");
+        paths
+            .save_job(&Job {
+                id: "A".into(),
+                sessions: vec!["ses_1".into()],
+                apply_session: "ses_2".into(),
+                ..Job::default()
+            })
+            .unwrap();
+        assert!(
+            paths.job_sessions().contains("ses_2"),
+            "the applying conversation is the job's"
+        );
         let mut s = State::open(paths, None);
-        s.application = Some(Shown { job_id: "A".into(), app: Application::default(), shot: None });
-        s.apply_failed.push(Failed { job_id: "A".into(), problem: "x".into(), setup: false, step: Step::Fill });
+        s.application = Some(Shown {
+            job_id: "A".into(),
+            app: Application::default(),
+            shot: None,
+        });
+        s.apply_failed.push(Failed {
+            job_id: "A".into(),
+            problem: "x".into(),
+            setup: false,
+            step: Step::Fill,
+        });
         crate::state::delete_job(&mut s, "A");
         assert!(s.application.is_none() && s.apply_failed.is_empty());
         let _ = std::fs::remove_dir_all(s.paths.data.parent().unwrap());
@@ -847,14 +1155,26 @@ mod tests {
     fn the_person_submits_by_default() {
         let paths = temp_paths();
         for id in ["One", "Two"] {
-            paths.save_job(&Job { id: id.into(), ..Job::default() }).unwrap();
+            paths
+                .save_job(&Job {
+                    id: id.into(),
+                    ..Job::default()
+                })
+                .unwrap();
         }
         let mut s = State::open(paths, None);
         assert!(!s.submit_for_me, "a new start never submits for the person");
         s.submit_for_me = true;
-        let other = if s.selected.as_deref() == Some("One") { "Two" } else { "One" };
+        let other = if s.selected.as_deref() == Some("One") {
+            "Two"
+        } else {
+            "One"
+        };
         s.select(Some(other.into()));
-        assert!(!s.submit_for_me, "another job starts again at \"I'll submit it myself\"");
+        assert!(
+            !s.submit_for_me,
+            "another job starts again at \"I'll submit it myself\""
+        );
         let _ = std::fs::remove_dir_all(s.paths.data.parent().unwrap());
     }
 
@@ -876,7 +1196,10 @@ mod tests {
             let mut enc = png::Encoder::new(&mut bytes, 2, 1);
             enc.set_color(png::ColorType::Rgb);
             enc.set_depth(png::BitDepth::Eight);
-            enc.write_header().unwrap().write_image_data(&[255, 0, 0, 0, 255, 0]).unwrap();
+            enc.write_header()
+                .unwrap()
+                .write_image_data(&[255, 0, 0, 0, 255, 0])
+                .unwrap();
         }
         std::fs::write(&path, bytes).unwrap();
         assert!(load_png(&path).is_some());
@@ -909,7 +1232,11 @@ mod real_apply {
     }
 
     fn forms(out: &Path) -> Forms {
-        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
         let repo = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
         let opencode = crate::paths::sidecar("opencode").expect("opencode");
         let child = Command::new(opencode)
@@ -926,16 +1253,34 @@ mod real_apply {
             }
             std::thread::sleep(std::time::Duration::from_millis(200));
         }
-        Forms { child, url, received: out.join("received.jsonl") }
+        Forms {
+            child,
+            url,
+            received: out.join("received.jsonl"),
+        }
     }
 
     fn received(forms: &Forms) -> Vec<Value> {
-        std::fs::read_to_string(&forms.received).unwrap_or_default().lines().filter_map(|l| serde_json::from_str(l).ok()).collect()
+        std::fs::read_to_string(&forms.received)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| serde_json::from_str(l).ok())
+            .collect()
     }
 
     fn job(paths: &Paths, id: &str, url: &str) {
         let repo = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-        paths.save_job(&Job { id: id.into(), company: "Testco".into(), title: "Data Analyst".into(), url: url.into(), apply_url: url.into(), status: "ready".into(), ..Job::default() }).unwrap();
+        paths
+            .save_job(&Job {
+                id: id.into(),
+                company: "Testco".into(),
+                title: "Data Analyst".into(),
+                url: url.into(),
+                apply_url: url.into(),
+                status: "ready".into(),
+                ..Job::default()
+            })
+            .unwrap();
         let dir = paths.job_dir(id);
         let cv = json!({
             "name": { "text": "Amara Okafor", "sources": ["cv:1"] },
@@ -950,27 +1295,46 @@ mod real_apply {
 
     /// Answers whatever the agent asks with its first suggestion, as a person might.
     fn answer_questions(client: Client) {
-        std::thread::spawn(move || loop {
-            for form in client.pending_forms().unwrap_or_default() {
-                let mut answer = serde_json::Map::new();
-                for f in form["fields"].as_array().cloned().unwrap_or_default() {
-                    let first = f["options"][0]["value"].as_str().or(f["options"][0]["label"].as_str()).unwrap_or("No").to_owned();
-                    answer.insert(f["key"].as_str().unwrap_or_default().to_owned(), json!(first));
+        std::thread::spawn(move || {
+            loop {
+                for form in client.pending_forms().unwrap_or_default() {
+                    let mut answer = serde_json::Map::new();
+                    for f in form["fields"].as_array().cloned().unwrap_or_default() {
+                        let first = f["options"][0]["value"]
+                            .as_str()
+                            .or(f["options"][0]["label"].as_str())
+                            .unwrap_or("No")
+                            .to_owned();
+                        answer.insert(
+                            f["key"].as_str().unwrap_or_default().to_owned(),
+                            json!(first),
+                        );
+                    }
+                    println!("answered {}: {answer:?}", form["id"]);
+                    let _ = client.reply_form(
+                        form["sessionID"].as_str().unwrap_or_default(),
+                        form["id"].as_str().unwrap_or_default(),
+                        Value::Object(answer),
+                    );
                 }
-                println!("answered {}: {answer:?}", form["id"]);
-                let _ = client.reply_form(form["sessionID"].as_str().unwrap_or_default(), form["id"].as_str().unwrap_or_default(), Value::Object(answer));
+                std::thread::sleep(std::time::Duration::from_secs(2));
             }
-            std::thread::sleep(std::time::Duration::from_secs(2));
         });
     }
 
     fn close_tabs(base: &str) {
-        let Some(bin) = crate::paths::sidecar("browse") else { return };
-        let Ok(out) = Command::new(&bin).arg("tabs").output() else { return };
+        let Some(bin) = crate::paths::sidecar("browse") else {
+            return;
+        };
+        let Ok(out) = Command::new(&bin).arg("tabs").output() else {
+            return;
+        };
         let tabs: Value = serde_json::from_slice(&out.stdout).unwrap_or(Value::Null);
         for t in tabs["tabs"].as_array().cloned().unwrap_or_default() {
             if t["url"].as_str().is_some_and(|u| u.starts_with(base)) {
-                let _ = Command::new(&bin).args(["tabs", "close", "--tab", &t["tab"].to_string()]).output();
+                let _ = Command::new(&bin)
+                    .args(["tabs", "close", "--tab", &t["tab"].to_string()])
+                    .output();
             }
         }
     }
@@ -978,15 +1342,31 @@ mod real_apply {
     #[test]
     #[ignore = "fills local test forms in the developer's Chrome and spends model tokens"]
     fn real_apply() {
-        assert!(std::env::var_os("JSA_DATA_DIR").is_some(), "set JSA_DATA_DIR to a scratch folder");
+        assert!(
+            std::env::var_os("JSA_DATA_DIR").is_some(),
+            "set JSA_DATA_DIR to a scratch folder"
+        );
         let paths = Paths::new();
         paths.ensure().unwrap();
         let repo = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
         std::fs::copy(repo.join("tests/fixtures/cv.md"), paths.data.join("cv.md")).unwrap();
-        std::fs::copy(repo.join("tests/fixtures/profile.json"), paths.data.join("profile.json")).unwrap();
-        paths.add_answer("Do you have the right to work in the United Kingdom?", "No", None).unwrap();
+        std::fs::copy(
+            repo.join("tests/fixtures/profile.json"),
+            paths.data.join("profile.json"),
+        )
+        .unwrap();
+        paths
+            .add_answer(
+                "Do you have the right to work in the United Kingdom?",
+                "No",
+                None,
+            )
+            .unwrap();
         let forms = forms(&paths.data.parent().unwrap().join("forms"));
-        assert!(forms.url.starts_with("http://127.0.0.1:"), "local forms only");
+        assert!(
+            forms.url.starts_with("http://127.0.0.1:"),
+            "local forms only"
+        );
         job(&paths, "single", &format!("{}/single", forms.url));
         job(&paths, "clean", &format!("{}/clean", forms.url));
 
@@ -994,7 +1374,13 @@ mod real_apply {
         let client = server.client.clone();
         let model = client.model().unwrap();
         answer_questions(client.clone());
-        let work = |id: &str| Work { client: client.clone(), paths: paths.clone(), model: model.clone(), id: id.into(), on_session: Box::new(|s| println!("session {s}")) };
+        let work = |id: &str| Work {
+            client: client.clone(),
+            paths: paths.clone(),
+            model: model.clone(),
+            id: id.into(),
+            on_session: Box::new(|s| println!("session {s}")),
+        };
         let mut s = State::open(paths.clone(), None);
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             // A form with a legal tick-box: filled, the tick-box left for the person, never sent.
@@ -1003,13 +1389,25 @@ mod real_apply {
             let app = filled.clone().unwrap();
             finish(&mut s, "single", Step::Fill, filled);
             assert_eq!(app.state, "needs_person");
-            assert!(app.left_for_you.iter().any(|l| l.label.to_lowercase().contains("privacy")), "{:?}", app.left_for_you);
+            assert!(
+                app.left_for_you
+                    .iter()
+                    .any(|l| l.label.to_lowercase().contains("privacy")),
+                "{:?}",
+                app.left_for_you
+            );
             assert!(paths.job_dir("single").join("application.png").is_file());
             assert_eq!(paths.load_job("single").unwrap().status, "filled");
             approve_and_submit(&mut s, "single");
-            assert!(s.runs.is_empty() && s.error.is_some(), "refused before anything starts");
+            assert!(
+                s.runs.is_empty() && s.error.is_some(),
+                "refused before anything starts"
+            );
             let sid = paths.load_job("single").unwrap().apply_session;
-            assert_eq!(client.get(&format!("/api/session/{sid}")).unwrap()["metadata"]["submitAllowed"], false);
+            assert_eq!(
+                client.get(&format!("/api/session/{sid}")).unwrap()["metadata"]["submitAllowed"],
+                false
+            );
 
             // A clean form: filled, then "Submit it for me" sends it once.
             let filled = work("clean").run(Step::Fill, "");
@@ -1028,15 +1426,38 @@ mod real_apply {
             println!("received: {got:?}");
             assert_eq!(got.len(), 1, "sent exactly once");
             assert_eq!(got[0]["form"], "clean");
-            assert!(got[0]["fields"].as_array().unwrap().iter().any(|f| f["name"] == "cv" && f["pdf"] == true));
-            assert_eq!(client.get(&format!("/api/session/{sid}")).unwrap()["metadata"]["submitAllowed"], false, "approval is for one send");
+            assert!(
+                got[0]["fields"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|f| f["name"] == "cv" && f["pdf"] == true)
+            );
+            assert_eq!(
+                client.get(&format!("/api/session/{sid}")).unwrap()["metadata"]["submitAllowed"],
+                false,
+                "approval is for one send"
+            );
             let job = paths.load_job("clean").unwrap();
             assert_eq!(job.status, "sent");
-            assert_eq!(job.history.last().unwrap().note, "Submitted by the assistant");
+            assert_eq!(
+                job.history.last().unwrap().note,
+                "Submitted by the assistant"
+            );
             let app = read_application(&paths.job_dir("clean")).unwrap();
             assert_eq!(app.submitted_by.as_deref(), Some("assistant"));
-            println!("What was sent.txt:\n{}", std::fs::read_to_string(paths.job_dir("clean").join("What was sent.txt")).unwrap());
-            assert_eq!(paths.search("amara.okafor@example.com").iter().filter(|h| h.job_id == "clean").count(), 1);
+            println!(
+                "What was sent.txt:\n{}",
+                std::fs::read_to_string(paths.job_dir("clean").join("What was sent.txt")).unwrap()
+            );
+            assert_eq!(
+                paths
+                    .search("amara.okafor@example.com")
+                    .iter()
+                    .filter(|h| h.job_id == "clean")
+                    .count(),
+                1
+            );
         }));
         close_tabs(&forms.url);
         drop(server);
@@ -1045,4 +1466,3 @@ mod real_apply {
         }
     }
 }
-

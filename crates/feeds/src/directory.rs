@@ -7,9 +7,36 @@ const BOARDS: &str = include_str!("../data/boards.tsv");
 const MAX_RESULTS: usize = 10;
 /// Legal-form words that people leave out or add when typing a company name.
 const SUFFIXES: &[&str] = &[
-    "inc", "incorporated", "ltd", "limited", "llc", "llp", "lp", "gmbh", "ag", "sa", "sas", "sarl",
-    "srl", "spa", "bv", "nv", "plc", "corp", "corporation", "co", "company", "oy", "ab", "as", "aps",
-    "kg", "se", "pty", "pte", "kk",
+    "inc",
+    "incorporated",
+    "ltd",
+    "limited",
+    "llc",
+    "llp",
+    "lp",
+    "gmbh",
+    "ag",
+    "sa",
+    "sas",
+    "sarl",
+    "srl",
+    "spa",
+    "bv",
+    "nv",
+    "plc",
+    "corp",
+    "corporation",
+    "co",
+    "company",
+    "oy",
+    "ab",
+    "as",
+    "aps",
+    "kg",
+    "se",
+    "pty",
+    "pte",
+    "kk",
 ];
 
 fn rows() -> impl Iterator<Item = (&'static str, &'static str, &'static str, &'static str)> {
@@ -30,7 +57,10 @@ fn board(ats: &str, region: &str, board: &str, name: &str) -> Board {
 
 fn normalise(name: &str) -> String {
     let lower = name.to_lowercase();
-    let mut words: Vec<&str> = lower.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    let mut words: Vec<&str> = lower
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
     while words.len() > 1 && SUFFIXES.contains(words.last().unwrap()) {
         words.pop();
     }
@@ -56,12 +86,19 @@ pub fn find_boards(company: &str) -> Vec<Board> {
             prefix.push(board(ats, region, id, name));
         }
     }
-    exact.into_iter().chain(by_id).chain(prefix).take(MAX_RESULTS).collect()
+    exact
+        .into_iter()
+        .chain(by_id)
+        .chain(prefix)
+        .take(MAX_RESULTS)
+        .collect()
 }
 
 /// The employer's name for a board, when the directory knows it.
 pub(crate) fn name_for(ats: &str, id: &str) -> Option<String> {
-    rows().find(|(a, _, b, _)| *a == ats && b.eq_ignore_ascii_case(id)).map(|(_, _, _, name)| name.to_string())
+    rows()
+        .find(|(a, _, b, _)| *a == ats && b.eq_ignore_ascii_case(id))
+        .map(|(_, _, _, name)| name.to_string())
 }
 
 #[cfg(test)]
@@ -79,13 +116,25 @@ mod tests {
     #[test]
     fn finds_boards() {
         let found = find_boards("anthropic");
-        assert_eq!(found[0], board("greenhouse", "us", "anthropic", "Anthropic"));
+        assert_eq!(
+            found[0],
+            board("greenhouse", "us", "anthropic", "Anthropic")
+        );
 
         let found = find_boards("Hugging Face Inc");
-        assert!(found.iter().any(|b| b.ats == "workable" && b.board == "huggingface"), "{found:?}");
+        assert!(
+            found
+                .iter()
+                .any(|b| b.ats == "workable" && b.board == "huggingface"),
+            "{found:?}"
+        );
 
         // Lever and Greenhouse EU boards carry their region.
-        assert!(find_boards("Aave Labs").iter().any(|b| b.ats == "lever" && b.region.as_deref() == Some("eu")));
+        assert!(
+            find_boards("Aave Labs")
+                .iter()
+                .any(|b| b.ats == "lever" && b.region.as_deref() == Some("eu"))
+        );
 
         // Exact matches come before prefix matches.
         let found = find_boards("Stripe");
@@ -99,7 +148,13 @@ mod tests {
     #[test]
     fn prefix_matches_stop_at_word_boundaries() {
         // "Meta" must not find "Metabase" by prefix (it may still find a board named "meta").
-        assert!(find_boards("Meta").iter().all(|b| normalise(&b.name) == "meta" || b.board.eq_ignore_ascii_case("meta") || normalise(&b.name).starts_with("meta ")));
+        assert!(
+            find_boards("Meta")
+                .iter()
+                .all(|b| normalise(&b.name) == "meta"
+                    || b.board.eq_ignore_ascii_case("meta")
+                    || normalise(&b.name).starts_with("meta "))
+        );
     }
 
     #[test]

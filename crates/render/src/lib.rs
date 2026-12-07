@@ -39,11 +39,22 @@ pub fn render_cv(doc: &CvDoc, paper: Paper) -> Result<Rendered, String> {
 }
 
 /// `sender` supplies the name and contact lines for the letterhead; `date` is already formatted.
-pub fn render_letter(doc: &LetterDoc, sender: &CvDoc, date: &str, paper: Paper) -> Result<Rendered, String> {
+pub fn render_letter(
+    doc: &LetterDoc,
+    sender: &CvDoc,
+    date: &str,
+    paper: Paper,
+) -> Result<Rendered, String> {
     let paragraphs: Vec<String> = doc
         .paragraphs
         .iter()
-        .map(|p| p.iter().map(|s| s.text.trim()).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" "))
+        .map(|p| {
+            p.iter()
+                .map(|s| s.text.trim())
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
         .collect();
     let data = json!({
         "name": sender.name.text,
@@ -74,7 +85,8 @@ pub fn normalize_ats(text: &str) -> String {
         skip_space = false;
         // Emoji and their variation selectors: the bundled font has none, so they would print as
         // empty boxes. "🚀 Shipped" becomes "Shipped".
-        if matches!(c, '\u{1F000}'..='\u{1FAFF}' | '\u{2600}'..='\u{27BF}' | '\u{2B00}'..='\u{2BFF}' | '\u{FE00}'..='\u{FE0F}' | '\u{20E3}' | '\u{E0000}'..='\u{E007F}') {
+        if matches!(c, '\u{1F000}'..='\u{1FAFF}' | '\u{2600}'..='\u{27BF}' | '\u{2B00}'..='\u{2BFF}' | '\u{FE00}'..='\u{FE0F}' | '\u{20E3}' | '\u{E0000}'..='\u{E007F}')
+        {
             skip_space = out.is_empty() || out.ends_with(char::is_whitespace);
             continue;
         }
@@ -84,7 +96,12 @@ pub fn normalize_ats(text: &str) -> String {
             '\u{2190}' => Some(" from "),
             '\u{2191}' | '\u{2193}' => Some(" "),
             // A Catalan l·l is a letter pair inside a word, not a separator.
-            '\u{00B7}' if out.ends_with(['l', 'L']) && chars.peek().is_some_and(|n| matches!(n, 'l' | 'L')) => None,
+            '\u{00B7}'
+                if out.ends_with(['l', 'L'])
+                    && chars.peek().is_some_and(|n| matches!(n, 'l' | 'L')) =>
+            {
+                None
+            }
             '\u{00B7}' | '\u{2022}' => Some(" | "),
             _ => None,
         };
@@ -122,9 +139,13 @@ static FONTS: LazyLock<Vec<Font>> = LazyLock::new(|| {
         include_bytes!("../fonts/SourceSans3-Bold.otf"),
         include_bytes!("../fonts/SourceSans3-It.otf"),
     ];
-    files.into_iter().flat_map(|f| Font::iter(Bytes::new(f))).collect()
+    files
+        .into_iter()
+        .flat_map(|f| Font::iter(Bytes::new(f)))
+        .collect()
 });
-static BOOK: LazyLock<LazyHash<FontBook>> = LazyLock::new(|| LazyHash::new(FontBook::from_fonts(FONTS.iter())));
+static BOOK: LazyLock<LazyHash<FontBook>> =
+    LazyLock::new(|| LazyHash::new(FontBook::from_fonts(FONTS.iter())));
 
 /// A Typst world holding one template and nothing else: no files, packages or clock.
 struct DocWorld {
@@ -143,7 +164,11 @@ impl World for DocWorld {
         self.main.id()
     }
     fn source(&self, id: FileId) -> FileResult<Source> {
-        if id == self.main.id() { Ok(self.main.clone()) } else { Err(FileError::AccessDenied) }
+        if id == self.main.id() {
+            Ok(self.main.clone())
+        } else {
+            Err(FileError::AccessDenied)
+        }
     }
     fn file(&self, _id: FileId) -> FileResult<Bytes> {
         Err(FileError::AccessDenied)
@@ -171,20 +196,31 @@ fn compile(template: &str, mut data: Json, paper: Paper) -> Result<Rendered, Str
     };
     let document: PagedDocument = typst::compile(&world).output.map_err(errors)?;
     let pdf = typst_pdf::pdf(&document, &typst_pdf::PdfOptions::default()).map_err(errors)?;
-    let options = typst_render::RenderOptions { pixel_per_pt: 2.0.into(), render_bleed: false };
+    let options = typst_render::RenderOptions {
+        pixel_per_pt: 2.0.into(),
+        render_bleed: false,
+    };
     let pages = document
         .pages()
         .iter()
         .map(|page| {
             let pixmap = typst_render::render(page, &options);
-            Page { width: pixmap.width(), height: pixmap.height(), rgba: pixmap.take() }
+            Page {
+                width: pixmap.width(),
+                height: pixmap.height(),
+                rgba: pixmap.take(),
+            }
         })
         .collect();
     Ok(Rendered { pdf, pages })
 }
 
 fn errors(diags: impl IntoIterator<Item = SourceDiagnostic>) -> String {
-    diags.into_iter().map(|d| d.message.to_string()).collect::<Vec<_>>().join("; ")
+    diags
+        .into_iter()
+        .map(|d| d.message.to_string())
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 #[cfg(test)]

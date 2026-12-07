@@ -87,7 +87,12 @@ pub enum ClaimKind {
 impl CvDoc {
     pub fn claims(&self) -> Vec<Claim> {
         let mut out = Vec::new();
-        let fact = |path: String, s: &Sourced, kind| Claim { path, text: s.text.clone(), sources: s.sources.clone(), kind };
+        let fact = |path: String, s: &Sourced, kind| Claim {
+            path,
+            text: s.text.clone(),
+            sources: s.sources.clone(),
+            kind,
+        };
         out.push(fact("name".into(), &self.name, ClaimKind::Fact));
         for (i, c) in self.contact.iter().enumerate() {
             out.push(fact(format!("contact[{i}]"), c, ClaimKind::Fact));
@@ -97,7 +102,14 @@ impl CvDoc {
         }
         for (si, section) in self.sections.iter().enumerate() {
             for (ei, entry) in section.entries.iter().enumerate() {
-                let heading: Vec<&str> = [entry.title.as_str(), entry.org.as_str(), entry.dates.as_str()].into_iter().filter(|x| !x.trim().is_empty()).collect();
+                let heading: Vec<&str> = [
+                    entry.title.as_str(),
+                    entry.org.as_str(),
+                    entry.dates.as_str(),
+                ]
+                .into_iter()
+                .filter(|x| !x.trim().is_empty())
+                .collect();
                 out.push(Claim {
                     path: format!("sections[{si}].entries[{ei}]"),
                     text: heading.join(", "),
@@ -105,11 +117,19 @@ impl CvDoc {
                     kind: ClaimKind::Fact,
                 });
                 for (bi, bullet) in entry.bullets.iter().enumerate() {
-                    out.push(fact(format!("sections[{si}].entries[{ei}].bullets[{bi}]"), bullet, ClaimKind::Bullet));
+                    out.push(fact(
+                        format!("sections[{si}].entries[{ei}].bullets[{bi}]"),
+                        bullet,
+                        ClaimKind::Bullet,
+                    ));
                 }
             }
             for (li, line) in section.lines.iter().enumerate() {
-                out.push(fact(format!("sections[{si}].lines[{li}]"), line, ClaimKind::Fact));
+                out.push(fact(
+                    format!("sections[{si}].lines[{li}]"),
+                    line,
+                    ClaimKind::Fact,
+                ));
             }
         }
         out
@@ -118,7 +138,12 @@ impl CvDoc {
 
 impl LetterDoc {
     pub fn claims(&self) -> Vec<Claim> {
-        let frame = |path: &str, text: &str| Claim { path: path.into(), text: text.into(), sources: Vec::new(), kind: ClaimKind::Frame };
+        let frame = |path: &str, text: &str| Claim {
+            path: path.into(),
+            text: text.into(),
+            sources: Vec::new(),
+            kind: ClaimKind::Frame,
+        };
         let mut out = vec![frame("greeting", &self.greeting)];
         for (pi, paragraph) in self.paragraphs.iter().enumerate() {
             for (si, sentence) in paragraph.iter().enumerate() {

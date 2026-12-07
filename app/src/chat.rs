@@ -9,9 +9,9 @@ use serde_json::{Value, json};
 use crate::find::{self, SearchQuery};
 use crate::opencode::{Client, ModelRef};
 use crate::paths::Paths;
+use crate::prepare;
 use crate::state::{self, State};
 use crate::store::{self, read_json, write_json};
-use crate::prepare;
 
 /// One message in the chat.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -28,10 +28,18 @@ pub struct ChatMessage {
 
 impl ChatMessage {
     pub fn user(text: impl Into<String>) -> Self {
-        ChatMessage { role: "user".into(), text: text.into(), ..Self::default() }
+        ChatMessage {
+            role: "user".into(),
+            text: text.into(),
+            ..Self::default()
+        }
     }
     pub fn assistant(text: impl Into<String>) -> Self {
-        ChatMessage { role: "assistant".into(), text: text.into(), ..Self::default() }
+        ChatMessage {
+            role: "assistant".into(),
+            text: text.into(),
+            ..Self::default()
+        }
     }
 }
 
@@ -72,21 +80,35 @@ struct Settings {
 fn saved_model(paths: &Paths) -> Option<ModelRef> {
     let settings = read_json::<Settings>(&paths.data.join("settings.json")).ok()?;
     let id = settings.model?;
-    Some(ModelRef::new(settings.provider.as_deref().unwrap_or("openai"), &id))
+    Some(ModelRef::new(
+        settings.provider.as_deref().unwrap_or("openai"),
+        &id,
+    ))
 }
 
 /// The model to use and the ones there are: the person's pick from `settings.json` when it is
 /// still offered (or the list could not be read, as can happen just after signing in), else
 /// `default`. `JSA_MODEL` (test runs) always wins.
-pub fn chosen_model(client: &Client, paths: &Paths, default: Option<ModelRef>) -> (Option<ModelRef>, Vec<(ModelRef, String)>) {
-    let Some(default) = default else { return (None, Vec::new()) };
+pub fn chosen_model(
+    client: &Client,
+    paths: &Paths,
+    default: Option<ModelRef>,
+) -> (Option<ModelRef>, Vec<(ModelRef, String)>) {
+    let Some(default) = default else {
+        return (None, Vec::new());
+    };
     let models = newest_models(client.models().unwrap_or_default());
     (Some(pick_model(paths, &models, default)), models)
 }
 
 fn pick_model(paths: &Paths, models: &[(ModelRef, String)], default: ModelRef) -> ModelRef {
     match saved_model(paths) {
-        Some(m) if std::env::var_os("JSA_MODEL").is_none() && (models.is_empty() || models.iter().any(|(id, _)| *id == m)) => m,
+        Some(m)
+            if std::env::var_os("JSA_MODEL").is_none()
+                && (models.is_empty() || models.iter().any(|(id, _)| *id == m)) =>
+        {
+            m
+        }
         _ => default,
     }
 }
@@ -109,7 +131,9 @@ pub fn newest_models(models: Vec<(ModelRef, String)>) -> Vec<(ModelRef, String)>
         .iter()
         .filter(|(id, _)| match split(id) {
             None => true,
-            Some((v, maker, family)) => !models.iter().any(|(other, _)| split(other).is_some_and(|(w, m, f)| m == maker && f == family && newer(&w, &v))),
+            Some((v, maker, family)) => !models.iter().any(|(other, _)| {
+                split(other).is_some_and(|(w, m, f)| m == maker && f == family && newer(&w, &v))
+            }),
         })
         .cloned()
         .collect()
@@ -119,15 +143,23 @@ pub fn newest_models(models: Vec<(ModelRef, String)>) -> Vec<(ModelRef, String)>
 pub fn set_model(s: &mut State, model: &ModelRef) {
     s.model_menu = false;
     s.model = Some(model.clone());
-    if let Err(e) = write_json(&s.paths.data.join("settings.json"), &json!({ "provider": model.provider, "model": model.id })) {
+    if let Err(e) = write_json(
+        &s.paths.data.join("settings.json"),
+        &json!({ "provider": model.provider, "model": model.id }),
+    ) {
         eprintln!("Could not save the model: {e}");
     }
 }
 
 /// A model's name for the person.
 pub fn model_name(s: &State) -> String {
-    let Some(model) = &s.model else { return "No model".into() };
-    s.models.iter().find(|(m, _)| m == model).map_or_else(|| model.id.clone(), |(_, name)| name.clone())
+    let Some(model) = &s.model else {
+        return "No model".into();
+    };
+    s.models
+        .iter()
+        .find(|(m, _)| m == model)
+        .map_or_else(|| model.id.clone(), |(_, name)| name.clone())
 }
 
 /// What `ja-chat` asked the app to do.
@@ -135,17 +167,38 @@ pub fn model_name(s: &State) -> String {
 pub enum Action {
     Search(SearchQuery),
     CheckUrls(Vec<String>),
-    Prepare { job_id: String, direction: Option<String> },
-    UpdateProfile { roles: Vec<String>, locations: Vec<String>, companies: Vec<String>, avoid: Vec<String>, seniority: Option<String> },
+    Prepare {
+        job_id: String,
+        direction: Option<String>,
+    },
+    UpdateProfile {
+        roles: Vec<String>,
+        locations: Vec<String>,
+        companies: Vec<String>,
+        avoid: Vec<String>,
+        seniority: Option<String>,
+    },
     None,
 }
 
 fn strings(v: &Value) -> Vec<String> {
-    v.as_array().map(|a| a.iter().filter_map(|x| x.as_str()).map(str::trim).filter(|x| !x.is_empty()).map(str::to_owned).collect()).unwrap_or_default()
+    v.as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str())
+                .map(str::trim)
+                .filter(|x| !x.is_empty())
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 fn text_of(v: &Value) -> Option<String> {
-    v.as_str().map(str::trim).filter(|x| !x.is_empty()).map(str::to_owned)
+    v.as_str()
+        .map(str::trim)
+        .filter(|x| !x.is_empty())
+        .map(str::to_owned)
 }
 
 /// How many links one message can add.
@@ -158,8 +211,14 @@ fn check_list(urls: Vec<String>) -> Vec<String> {
     let allow_local = std::env::var("JSA_ALLOW_LOCAL_URLS").is_ok_and(|v| v == "1");
     let mut out: Vec<String> = Vec::new();
     for url in urls {
-        let Some(url) = state::job_url(&url) else { continue };
-        if (!allow_local && is_local(&url)) || out.iter().any(|u| jsa_feeds::dedupe_key(u) == jsa_feeds::dedupe_key(&url)) {
+        let Some(url) = state::job_url(&url) else {
+            continue;
+        };
+        if (!allow_local && is_local(&url))
+            || out
+                .iter()
+                .any(|u| jsa_feeds::dedupe_key(u) == jsa_feeds::dedupe_key(&url))
+        {
             continue;
         }
         out.push(url);
@@ -172,21 +231,27 @@ fn check_list(urls: Vec<String>) -> Vec<String> {
 
 /// Whether a link points at this computer or a private or link-local network.
 fn is_local(url: &str) -> bool {
-    let Ok(u) = url::Url::parse(url) else { return true };
+    let Ok(u) = url::Url::parse(url) else {
+        return true;
+    };
     match u.host() {
         None => true,
         Some(url::Host::Domain(d)) => {
             let d = d.trim_end_matches('.').to_ascii_lowercase();
             d == "localhost" || d.ends_with(".localhost")
         }
-        Some(url::Host::Ipv4(ip)) => ip.is_loopback() || ip.is_private() || ip.is_link_local() || ip.is_unspecified(),
+        Some(url::Host::Ipv4(ip)) => {
+            ip.is_loopback() || ip.is_private() || ip.is_link_local() || ip.is_unspecified()
+        }
         Some(url::Host::Ipv6(ip)) => {
             let first = ip.segments()[0];
             ip.is_loopback()
                 || ip.is_unspecified()
                 || (first & 0xfe00) == 0xfc00
                 || (first & 0xffc0) == 0xfe80
-                || ip.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback() || v4.is_private() || v4.is_link_local() || v4.is_unspecified())
+                || ip.to_ipv4_mapped().is_some_and(|v4| {
+                    v4.is_loopback() || v4.is_private() || v4.is_link_local() || v4.is_unspecified()
+                })
         }
     }
 }
@@ -206,7 +271,10 @@ impl Action {
             }),
             "check_urls" => Action::CheckUrls(check_list(strings(&a["urls"]))),
             "prepare" => match text_of(&a["job_id"]) {
-                Some(job_id) => Action::Prepare { job_id, direction: text_of(&a["direction"]) },
+                Some(job_id) => Action::Prepare {
+                    job_id,
+                    direction: text_of(&a["direction"]),
+                },
                 None => Action::None,
             },
             "update_profile" => Action::UpdateProfile {
@@ -226,10 +294,16 @@ impl Action {
 pub fn parse_action(file: Option<&str>, fallback: &str) -> (String, Action) {
     let fallback = || {
         let words = fallback.trim();
-        let words = if words.is_empty() { "Sorry, I lost my train of thought. Could you say that again?" } else { words };
+        let words = if words.is_empty() {
+            "Sorry, I lost my train of thought. Could you say that again?"
+        } else {
+            words
+        };
         (words.to_owned(), Action::None)
     };
-    let Some(v) = file.and_then(|f| serde_json::from_str::<Value>(f).ok()) else { return fallback() };
+    let Some(v) = file.and_then(|f| serde_json::from_str::<Value>(f).ok()) else {
+        return fallback();
+    };
     let reply = text_of(&v["reply"]);
     let action = Action::from_value(&v["action"]);
     match reply {
@@ -245,7 +319,9 @@ fn write_context(paths: &Paths) -> Result<(), String> {
         .load_jobs()
         .into_iter()
         .map(|(job, score)| {
-            let ok = score.as_ref().filter(|s| s.error.is_none() && s.score > 0.0);
+            let ok = score
+                .as_ref()
+                .filter(|s| s.error.is_none() && s.score > 0.0);
             json!({
                 "id": job.id,
                 "title": job.title,
@@ -258,12 +334,18 @@ fn write_context(paths: &Paths) -> Result<(), String> {
             })
         })
         .collect();
-    write_json(&paths.data.join("chat-context.json"), &json!({ "jobs": jobs }))
+    write_json(
+        &paths.data.join("chat-context.json"),
+        &json!({ "jobs": jobs }),
+    )
 }
 
 impl State {
     fn chat_file(&self) -> ChatFile {
-        ChatFile { session_id: self.chat_session.clone(), messages: self.chat_messages.clone() }
+        ChatFile {
+            session_id: self.chat_session.clone(),
+            messages: self.chat_messages.clone(),
+        }
     }
 
     fn save_chat(&mut self) {
@@ -280,7 +362,12 @@ impl State {
     /// A job's folder was renamed: the chat points at its new name.
     pub(crate) fn chat_renamed(&mut self, old: &str, new: &str) {
         let mut changed = false;
-        for id in self.chat_messages.iter_mut().flat_map(|m| m.job_ids.iter_mut()).filter(|id| *id == old) {
+        for id in self
+            .chat_messages
+            .iter_mut()
+            .flat_map(|m| m.job_ids.iter_mut())
+            .filter(|id| *id == old)
+        {
             *id = new.to_owned();
             changed = true;
         }
@@ -298,8 +385,11 @@ pub fn send(s: &mut State, text: String) {
     }
     s.chat_input = TextEdit::default();
     s.chat_say(ChatMessage::user(&text));
-    let (Some(client), Some(handle), Some(model)) = (s.client(), s.handle.clone(), s.model.clone()) else {
-        s.chat_say(ChatMessage::assistant("The assistant is not ready yet. Connect an AI account first, then ask again."));
+    let (Some(client), Some(handle), Some(model)) = (s.client(), s.handle.clone(), s.model.clone())
+    else {
+        s.chat_say(ChatMessage::assistant(
+            "The assistant is not ready yet. Connect an AI account first, then ask again.",
+        ));
         return;
     };
     if let Err(e) = write_context(&s.paths) {
@@ -312,7 +402,10 @@ pub fn send(s: &mut State, text: String) {
         let result = converse(&client, &model, &paths, session, &text);
         match result {
             Err(e) => handle.update(move |s, _| {
-                s.chat_say(ChatMessage { notes: vec![e], ..ChatMessage::assistant("I could not finish that. Please try again.") });
+                s.chat_say(ChatMessage {
+                    notes: vec![e],
+                    ..ChatMessage::assistant("I could not finish that. Please try again.")
+                });
                 finish(s);
             }),
             Ok((session, reply, action)) => {
@@ -336,7 +429,13 @@ fn finish(s: &mut State) {
 }
 
 /// One turn with `ja-chat`: the session it ran in, the reply, and the action.
-fn converse(client: &Client, model: &ModelRef, paths: &Paths, session: Option<String>, text: &str) -> Result<(String, String, Action), String> {
+fn converse(
+    client: &Client,
+    model: &ModelRef,
+    paths: &Paths,
+    session: Option<String>,
+    text: &str,
+) -> Result<(String, String, Action), String> {
     let out = paths.data.join("chat-action.json");
     let _ = std::fs::remove_file(&out);
     let mut session = match session {
@@ -357,26 +456,49 @@ fn converse(client: &Client, model: &ModelRef, paths: &Paths, session: Option<St
         return Err("The assistant stopped before it finished. Please try again.".into());
     }
     let file = std::fs::read_to_string(&out).ok();
-    let said = if usable_action(file.as_deref()) { String::new() } else { last_reply(client, &session) };
+    let said = if usable_action(file.as_deref()) {
+        String::new()
+    } else {
+        last_reply(client, &session)
+    };
     let (reply, action) = parse_action(file.as_deref(), &said);
     Ok((session, reply, action))
 }
 
 /// Whether `chat-action.json` parses and says something: a reply or an action.
 fn usable_action(file: Option<&str>) -> bool {
-    file.and_then(|f| serde_json::from_str::<Value>(f).ok()).is_some_and(|v| text_of(&v["reply"]).is_some() || Action::from_value(&v["action"]) != Action::None)
+    file.and_then(|f| serde_json::from_str::<Value>(f).ok())
+        .is_some_and(|v| {
+            text_of(&v["reply"]).is_some() || Action::from_value(&v["action"]) != Action::None
+        })
 }
 
 /// The assistant's last words in a session, for when it wrote no file.
 fn last_reply(client: &Client, session: &str) -> String {
-    let Ok(v) = client.get(&format!("/api/session/{session}/message?order=desc&limit=10")) else { return String::new() };
-    let items = v.as_array().or_else(|| v["items"].as_array()).cloned().unwrap_or_default();
+    let Ok(v) = client.get(&format!(
+        "/api/session/{session}/message?order=desc&limit=10"
+    )) else {
+        return String::new();
+    };
+    let items = v
+        .as_array()
+        .or_else(|| v["items"].as_array())
+        .cloned()
+        .unwrap_or_default();
     for m in &items {
         if m["type"] == "user" || m["role"] == "user" {
             break;
         }
-        let parts = m["parts"].as_array().or_else(|| m["content"].as_array()).cloned().unwrap_or_default();
-        let words: Vec<&str> = parts.iter().filter(|p| p["type"] == "text").filter_map(|p| p["text"].as_str()).collect();
+        let parts = m["parts"]
+            .as_array()
+            .or_else(|| m["content"].as_array())
+            .cloned()
+            .unwrap_or_default();
+        let words: Vec<&str> = parts
+            .iter()
+            .filter(|p| p["type"] == "text")
+            .filter_map(|p| p["text"].as_str())
+            .collect();
         if !words.is_empty() {
             return words.join("\n");
         }
@@ -388,7 +510,13 @@ fn last_reply(client: &Client, session: &str) -> String {
 }
 
 /// Runs the action on the app's side and says how it went.
-fn act(handle: &AppHandle<State>, client: &Client, model: &ModelRef, paths: &Paths, action: Action) {
+fn act(
+    handle: &AppHandle<State>,
+    client: &Client,
+    model: &ModelRef,
+    paths: &Paths,
+    action: Action,
+) {
     match action {
         Action::Search(q) => {
             let q = with_profile(q, &paths.load_profile());
@@ -420,9 +548,25 @@ fn act(handle: &AppHandle<State>, client: &Client, model: &ModelRef, paths: &Pat
             run_prepare(s, &job_id, direction);
             finish(s);
         }),
-        Action::UpdateProfile { roles, locations, companies, avoid, seniority } => handle.update(move |s, _| {
-            if let Err(e) = update_profile(s, &roles, &locations, &companies, &avoid, seniority.as_deref()) {
-                s.chat_say(ChatMessage { notes: vec![e], ..ChatMessage::assistant("Your profile could not be saved.") });
+        Action::UpdateProfile {
+            roles,
+            locations,
+            companies,
+            avoid,
+            seniority,
+        } => handle.update(move |s, _| {
+            if let Err(e) = update_profile(
+                s,
+                &roles,
+                &locations,
+                &companies,
+                &avoid,
+                seniority.as_deref(),
+            ) {
+                s.chat_say(ChatMessage {
+                    notes: vec![e],
+                    ..ChatMessage::assistant("Your profile could not be saved.")
+                });
             }
             finish(s);
         }),
@@ -472,31 +616,64 @@ fn check_urls(s: &mut State, urls: &[String]) {
         1 => "Added. It shows here once it is checked.",
         _ => "Added. They show here once they are checked.",
     };
-    s.chat_say(ChatMessage { job_ids: ids, notes, ..ChatMessage::assistant(text) });
+    s.chat_say(ChatMessage {
+        job_ids: ids,
+        notes,
+        ..ChatMessage::assistant(text)
+    });
 }
 
 fn run_prepare(s: &mut State, job_id: &str, direction: Option<String>) {
     let jobs = s.paths.load_jobs();
     let Some((job, score)) = jobs.iter().find(|(job, _)| job.id == job_id) else {
-        s.chat_say(ChatMessage::assistant("I could not find that job in your list. Open it from Jobs and press Prepare there."));
+        s.chat_say(ChatMessage::assistant(
+            "I could not find that job in your list. Open it from Jobs and press Prepare there.",
+        ));
         return;
     };
-    let say = |s: &mut State, text: &str| s.chat_say(ChatMessage { job_ids: vec![job_id.to_owned()], ..ChatMessage::assistant(text) });
+    let say = |s: &mut State, text: &str| {
+        s.chat_say(ChatMessage {
+            job_ids: vec![job_id.to_owned()],
+            ..ChatMessage::assistant(text)
+        })
+    };
     if !s.cv_saved() {
-        return say(s, "Save your CV on the Profile screen first, then I can prepare this application.");
+        return say(
+            s,
+            "Save your CV on the Profile screen first, then I can prepare this application.",
+        );
     }
-    let scored = !matches!(job.status.as_str(), "new" | "found" | "unreadable" | "failed") && score.as_ref().is_some_and(|sc| sc.error.is_none() && sc.check().is_ok());
+    let scored = !matches!(
+        job.status.as_str(),
+        "new" | "found" | "unreadable" | "failed"
+    ) && score
+        .as_ref()
+        .is_some_and(|sc| sc.error.is_none() && sc.check().is_ok());
     if !scored {
-        return say(s, "This job has not been checked against your CV yet. Open it and press Check this job first.");
+        return say(
+            s,
+            "This job has not been checked against your CV yet. Open it and press Check this job first.",
+        );
     }
     if s.run_for(job_id).is_some() {
-        return say(s, "I am already working on this job. Open it to follow along.");
+        return say(
+            s,
+            "I am already working on this job. Open it to follow along.",
+        );
     }
     s.error = None;
     prepare::start(s, job_id, direction);
     let notes: Vec<String> = s.error.take().into_iter().collect();
-    let text = if notes.is_empty() && s.run_for(job_id).is_some() { "Preparing your CV and letter. Open the job to follow along." } else { "I could not start preparing this application." };
-    s.chat_say(ChatMessage { job_ids: vec![job_id.to_owned()], notes, ..ChatMessage::assistant(text) });
+    let text = if notes.is_empty() && s.run_for(job_id).is_some() {
+        "Preparing your CV and letter. Open the job to follow along."
+    } else {
+        "I could not start preparing this application."
+    };
+    s.chat_say(ChatMessage {
+        job_ids: vec![job_id.to_owned()],
+        notes,
+        ..ChatMessage::assistant(text)
+    });
 }
 
 /// Adds the entries not in the list yet, split on commas and new lines like the Profile form.
@@ -514,12 +691,22 @@ fn merge(list: &mut Vec<String>, add: &[String]) -> bool {
 
 /// Adds to the saved profile and shows the changed fields on the Profile screen. Unsaved edits
 /// to the other fields stay as they are.
-pub fn update_profile(s: &mut State, roles: &[String], locations: &[String], companies: &[String], avoid: &[String], seniority: Option<&str>) -> Result<(), String> {
+pub fn update_profile(
+    s: &mut State,
+    roles: &[String],
+    locations: &[String],
+    companies: &[String],
+    avoid: &[String],
+    seniority: Option<&str>,
+) -> Result<(), String> {
     let mut profile = s.paths.load_profile();
     let changed = [
         merge(&mut profile.target_roles, roles),
         merge(&mut profile.locations, locations),
-        match seniority.map(str::trim).filter(|l| !l.is_empty() && *l != profile.seniority) {
+        match seniority
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && *l != profile.seniority)
+        {
             Some(level) => {
                 profile.seniority = level.to_owned();
                 true
@@ -531,7 +718,13 @@ pub fn update_profile(s: &mut State, roles: &[String], locations: &[String], com
     ];
     s.paths.save_profile(&profile)?;
     // In the order of `State::profile_texts`, after the CV.
-    let texts = [profile.target_roles.join(", "), profile.locations.join(", "), profile.seniority.clone(), profile.companies.join(", "), profile.avoid.join(", ")];
+    let texts = [
+        profile.target_roles.join(", "),
+        profile.locations.join(", "),
+        profile.seniority.clone(),
+        profile.companies.join(", "),
+        profile.avoid.join(", "),
+    ];
     for (i, text) in texts.into_iter().enumerate().filter(|(i, _)| changed[*i]) {
         let field = match i {
             0 => &mut s.roles,
@@ -616,7 +809,12 @@ mod tests {
 
     fn temp_paths() -> Paths {
         let root = std::env::temp_dir().join(format!("jsa-chat-{}", uuid::Uuid::new_v4().simple()));
-        let paths = Paths { data: root.join("data"), oc_config: root.join("oc/config"), oc_home: root.join("oc/home"), logs: root.join("logs") };
+        let paths = Paths {
+            data: root.join("data"),
+            oc_config: root.join("oc/config"),
+            oc_home: root.join("oc/home"),
+            logs: root.join("logs"),
+        };
         paths.ensure().unwrap();
         paths
     }
@@ -639,7 +837,10 @@ mod tests {
                 use_sites: false,
             })
         );
-        let (_, action) = parse_action(Some(r#"{"reply":"x","action":{"kind":"search","limit":0}}"#), "");
+        let (_, action) = parse_action(
+            Some(r#"{"reply":"x","action":{"kind":"search","limit":0}}"#),
+            "",
+        );
         let Action::Search(q) = action else { panic!() };
         assert_eq!((q.limit, q.use_sites), (1, true));
         let (_, action) = parse_action(Some(r#"{"reply":"x","action":{"kind":"search"}}"#), "");
@@ -649,23 +850,85 @@ mod tests {
 
     #[test]
     fn parses_other_actions() {
-        let (_, a) = parse_action(Some(r#"{"reply":"ok","action":{"kind":"check_urls","urls":["https://a.example/1","not a link"," http://b.example/2 "]}}"#), "");
-        assert_eq!(a, Action::CheckUrls(vec!["https://a.example/1".into(), "http://b.example/2".into()]));
-        let (_, a) = parse_action(Some(r#"{"reply":"ok","action":{"kind":"prepare","job_id":"Monzo-Analyst-a1b2","direction":null}}"#), "");
-        assert_eq!(a, Action::Prepare { job_id: "Monzo-Analyst-a1b2".into(), direction: None });
-        let (_, a) = parse_action(Some(r#"{"reply":"ok","action":{"kind":"prepare","job_id":"X","direction":"Lead with teaching"}}"#), "");
-        assert_eq!(a, Action::Prepare { job_id: "X".into(), direction: Some("Lead with teaching".into()) });
-        let (_, a) = parse_action(Some(r#"{"reply":"ok","action":{"kind":"update_profile","add_roles":[],"add_locations":["Manchester"],"add_companies":["Monzo"],"add_avoid":[],"seniority":null}}"#), "");
-        assert_eq!(a, Action::UpdateProfile { roles: vec![], locations: vec!["Manchester".into()], companies: vec!["Monzo".into()], avoid: vec![], seniority: None });
-        let (reply, a) = parse_action(Some(r#"{"reply":"Your best fit is Moniepoint.","action":{"kind":"none"}}"#), "");
-        assert_eq!((reply.as_str(), a), ("Your best fit is Moniepoint.", Action::None));
+        let (_, a) = parse_action(
+            Some(
+                r#"{"reply":"ok","action":{"kind":"check_urls","urls":["https://a.example/1","not a link"," http://b.example/2 "]}}"#,
+            ),
+            "",
+        );
+        assert_eq!(
+            a,
+            Action::CheckUrls(vec![
+                "https://a.example/1".into(),
+                "http://b.example/2".into()
+            ])
+        );
+        let (_, a) = parse_action(
+            Some(
+                r#"{"reply":"ok","action":{"kind":"prepare","job_id":"Monzo-Analyst-a1b2","direction":null}}"#,
+            ),
+            "",
+        );
+        assert_eq!(
+            a,
+            Action::Prepare {
+                job_id: "Monzo-Analyst-a1b2".into(),
+                direction: None
+            }
+        );
+        let (_, a) = parse_action(
+            Some(
+                r#"{"reply":"ok","action":{"kind":"prepare","job_id":"X","direction":"Lead with teaching"}}"#,
+            ),
+            "",
+        );
+        assert_eq!(
+            a,
+            Action::Prepare {
+                job_id: "X".into(),
+                direction: Some("Lead with teaching".into())
+            }
+        );
+        let (_, a) = parse_action(
+            Some(
+                r#"{"reply":"ok","action":{"kind":"update_profile","add_roles":[],"add_locations":["Manchester"],"add_companies":["Monzo"],"add_avoid":[],"seniority":null}}"#,
+            ),
+            "",
+        );
+        assert_eq!(
+            a,
+            Action::UpdateProfile {
+                roles: vec![],
+                locations: vec!["Manchester".into()],
+                companies: vec!["Monzo".into()],
+                avoid: vec![],
+                seniority: None
+            }
+        );
+        let (reply, a) = parse_action(
+            Some(r#"{"reply":"Your best fit is Moniepoint.","action":{"kind":"none"}}"#),
+            "",
+        );
+        assert_eq!(
+            (reply.as_str(), a),
+            ("Your best fit is Moniepoint.", Action::None)
+        );
     }
 
     #[test]
     fn falls_back_on_bad_files() {
-        assert_eq!(parse_action(None, "Hello there"), ("Hello there".into(), Action::None));
-        assert_eq!(parse_action(Some("{not json"), "Said this"), ("Said this".into(), Action::None));
-        assert_eq!(parse_action(Some(r#"{"action":{"kind":"none"}}"#), "Words"), ("Words".into(), Action::None));
+        assert_eq!(
+            parse_action(None, "Hello there"),
+            ("Hello there".into(), Action::None)
+        );
+        assert_eq!(
+            parse_action(Some("{not json"), "Said this"),
+            ("Said this".into(), Action::None)
+        );
+        assert_eq!(
+            parse_action(Some(r#"{"action":{"kind":"none"}}"#), "Words"),
+            ("Words".into(), Action::None)
+        );
         let (reply, a) = parse_action(Some(r#"{"reply":"ok","action":{"kind":"prepare"}}"#), "");
         assert_eq!((reply.as_str(), a), ("ok", Action::None));
         let (reply, _) = parse_action(None, "  ");
@@ -678,7 +941,14 @@ mod tests {
         assert_eq!(load(&paths), ChatFile::default());
         let chat = ChatFile {
             session_id: Some("ses_1".into()),
-            messages: vec![ChatMessage::user("Find jobs"), ChatMessage { job_ids: vec!["A-1".into()], notes: vec!["n".into()], ..ChatMessage::assistant("Here") }],
+            messages: vec![
+                ChatMessage::user("Find jobs"),
+                ChatMessage {
+                    job_ids: vec!["A-1".into()],
+                    notes: vec!["n".into()],
+                    ..ChatMessage::assistant("Here")
+                },
+            ],
         };
         save(&paths, &chat).unwrap();
         assert_eq!(load(&paths), chat);
@@ -690,7 +960,9 @@ mod tests {
         std::fs::write(paths.data.join("chat-action.json"), "{}").unwrap();
         clear(&mut s);
         assert!(s.chat_messages.is_empty() && s.chat_session.is_none());
-        assert!(!paths.data.join("chat.json").exists() && !paths.data.join("chat-action.json").exists());
+        assert!(
+            !paths.data.join("chat.json").exists() && !paths.data.join("chat-action.json").exists()
+        );
         assert_eq!(load(&paths), ChatFile::default());
     }
 
@@ -699,11 +971,20 @@ mod tests {
         assert_eq!(bar_route("https://jobs.example/1"), BarRoute::Link);
         assert_eq!(bar_route("  http://jobs.example/1 "), BarRoute::Link);
         assert_eq!(bar_route("HTTPS://jobs.example/1"), BarRoute::Link);
-        assert_eq!(bar_route("Find 10 remote data analyst jobs in London"), BarRoute::Chat("Find 10 remote data analyst jobs in London".into()));
+        assert_eq!(
+            bar_route("Find 10 remote data analyst jobs in London"),
+            BarRoute::Chat("Find 10 remote data analyst jobs in London".into())
+        );
         assert_eq!(bar_route("   "), BarRoute::Nothing);
         // A link with a question, or several links, is for the assistant.
-        assert_eq!(bar_route("https://jobs.example/1 is this a good fit?"), BarRoute::Chat("https://jobs.example/1 is this a good fit?".into()));
-        assert_eq!(bar_route("https://jobs.example/1\nhttps://jobs.example/2"), BarRoute::Chat("https://jobs.example/1\nhttps://jobs.example/2".into()));
+        assert_eq!(
+            bar_route("https://jobs.example/1 is this a good fit?"),
+            BarRoute::Chat("https://jobs.example/1 is this a good fit?".into())
+        );
+        assert_eq!(
+            bar_route("https://jobs.example/1\nhttps://jobs.example/2"),
+            BarRoute::Chat("https://jobs.example/1\nhttps://jobs.example/2".into())
+        );
         assert_eq!(bar_route("https://"), BarRoute::Chat("https://".into()));
 
         let paths = temp_paths();
@@ -737,14 +1018,26 @@ mod tests {
         s.url = TextEdit::new("And in Leeds?");
         submit_bar(&mut s);
         assert_eq!(s.screen, state::Screen::Assistant);
-        assert_eq!((s.url.text.as_str(), s.chat_input.text.as_str()), ("And in Leeds?", "Find remote roles in London"));
+        assert_eq!(
+            (s.url.text.as_str(), s.chat_input.text.as_str()),
+            ("And in Leeds?", "Find remote roles in London")
+        );
         assert!(s.chat_messages.is_empty());
     }
 
     #[test]
     fn check_urls_are_safe_single_and_few() {
         let list = |urls: &[&str]| check_list(urls.iter().map(|u| u.to_string()).collect());
-        assert_eq!(list(&["HTTPS://a.example/1", "ftp://a.example/2", "https://a.example/1 two", "javascript:alert(1)", "https://"]), vec!["HTTPS://a.example/1"]);
+        assert_eq!(
+            list(&[
+                "HTTPS://a.example/1",
+                "ftp://a.example/2",
+                "https://a.example/1 two",
+                "javascript:alert(1)",
+                "https://"
+            ]),
+            vec!["HTTPS://a.example/1"]
+        );
         for local in [
             "http://localhost:8080/x",
             "http://app.localhost/x",
@@ -764,15 +1057,30 @@ mod tests {
         }
         assert_eq!(list(&["http://172.32.0.1/x"]).len(), 1, "public");
         // The same posting twice, once with tracking, is added once.
-        assert_eq!(list(&["https://jobs.example/1", "https://jobs.example/1?utm_source=x", "https://jobs.example/1"]), vec!["https://jobs.example/1"]);
-        let many: Vec<String> = (0..30).map(|i| format!("https://jobs.example/{i}")).collect();
+        assert_eq!(
+            list(&[
+                "https://jobs.example/1",
+                "https://jobs.example/1?utm_source=x",
+                "https://jobs.example/1"
+            ]),
+            vec!["https://jobs.example/1"]
+        );
+        let many: Vec<String> = (0..30)
+            .map(|i| format!("https://jobs.example/{i}"))
+            .collect();
         assert_eq!(check_list(many).len(), MAX_URLS);
 
         // Two links to one job point the chat at it once, and the bar's draft stays.
         let paths = temp_paths();
         let mut s = State::open(paths.clone(), None);
         s.url = TextEdit::new("my draft");
-        check_urls(&mut s, &["https://jobs.example/1".into(), "https://jobs.example/1?utm_source=x".into()]);
+        check_urls(
+            &mut s,
+            &[
+                "https://jobs.example/1".into(),
+                "https://jobs.example/1?utm_source=x".into(),
+            ],
+        );
         assert_eq!(s.url.text, "my draft");
         assert_eq!(paths.load_jobs().len(), 1);
         assert_eq!(s.chat_messages.last().unwrap().job_ids.len(), 1);
@@ -782,86 +1090,204 @@ mod tests {
     fn a_turn_without_a_usable_file_falls_back_to_the_words() {
         assert!(!usable_action(None));
         assert!(!usable_action(Some("{not json")));
-        assert!(!usable_action(Some(r#"{"reply":"  ","action":{"kind":"none"}}"#)));
-        assert!(usable_action(Some(r#"{"reply":"Hi","action":{"kind":"none"}}"#)));
-        assert!(usable_action(Some(r#"{"action":{"kind":"check_urls","urls":["https://a.example/1"]}}"#)));
+        assert!(!usable_action(Some(
+            r#"{"reply":"  ","action":{"kind":"none"}}"#
+        )));
+        assert!(usable_action(Some(
+            r#"{"reply":"Hi","action":{"kind":"none"}}"#
+        )));
+        assert!(usable_action(Some(
+            r#"{"action":{"kind":"check_urls","urls":["https://a.example/1"]}}"#
+        )));
     }
 
     #[test]
     fn prepare_waits_for_a_cv_and_a_score() {
         let paths = temp_paths();
         let mut s = State::open(paths.clone(), None);
-        let job = store::Job { id: "Acme-Analyst-1a2b".into(), status: "found".into(), ..store::Job::default() };
+        let job = store::Job {
+            id: "Acme-Analyst-1a2b".into(),
+            status: "found".into(),
+            ..store::Job::default()
+        };
         paths.save_job(&job).unwrap();
         run_prepare(&mut s, &job.id, None);
-        assert!(s.chat_messages.last().unwrap().text.contains("CV"), "{:?}", s.chat_messages);
+        assert!(
+            s.chat_messages.last().unwrap().text.contains("CV"),
+            "{:?}",
+            s.chat_messages
+        );
         s.saved[0] = "My CV".into();
         run_prepare(&mut s, &job.id, None);
-        assert!(s.chat_messages.last().unwrap().text.contains("not been checked"));
-        paths.update_job(&job.id, |j| j.status = "scored".into()).unwrap();
-        let score = store::Score { title: "Analyst".into(), summary: "Good".into(), score: 4.0, ..store::Score::default() };
+        assert!(
+            s.chat_messages
+                .last()
+                .unwrap()
+                .text
+                .contains("not been checked")
+        );
+        paths
+            .update_job(&job.id, |j| j.status = "scored".into())
+            .unwrap();
+        let score = store::Score {
+            title: "Analyst".into(),
+            summary: "Good".into(),
+            score: 4.0,
+            ..store::Score::default()
+        };
         write_json(&paths.job_dir(&job.id).join("score.json"), &score).unwrap();
-        s.runs.push(state::Run { job_id: job.id.clone(), session: String::new(), status: "Working".into() });
+        s.runs.push(state::Run {
+            job_id: job.id.clone(),
+            session: String::new(),
+            status: "Working".into(),
+        });
         run_prepare(&mut s, &job.id, None);
-        assert!(s.chat_messages.last().unwrap().text.contains("already working"));
+        assert!(
+            s.chat_messages
+                .last()
+                .unwrap()
+                .text
+                .contains("already working")
+        );
         s.runs.clear();
         // No engine in tests: it says it could not start, with why.
         run_prepare(&mut s, &job.id, None);
         let last = s.chat_messages.last().unwrap();
-        assert!(last.text.contains("could not start") && !last.notes.is_empty(), "{last:?}");
+        assert!(
+            last.text.contains("could not start") && !last.notes.is_empty(),
+            "{last:?}"
+        );
     }
 
     #[test]
     fn a_saved_model_survives_signing_in_again() {
         let paths = temp_paths();
-        let (a, b) = (ModelRef::new("openai", "gpt-a"), ModelRef::new("openrouter", "deepseek/deepseek-v4-pro"));
+        let (a, b) = (
+            ModelRef::new("openai", "gpt-a"),
+            ModelRef::new("openrouter", "deepseek/deepseek-v4-pro"),
+        );
         let models = vec![(a.clone(), "A".to_owned()), (b.clone(), "B".to_owned())];
         assert_eq!(pick_model(&paths, &models, a.clone()), a);
-        write_json(&paths.data.join("settings.json"), &json!({ "provider": "openrouter", "model": "deepseek/deepseek-v4-pro" })).unwrap();
+        write_json(
+            &paths.data.join("settings.json"),
+            &json!({ "provider": "openrouter", "model": "deepseek/deepseek-v4-pro" }),
+        )
+        .unwrap();
         if std::env::var_os("JSA_MODEL").is_none() {
             assert_eq!(pick_model(&paths, &models, a.clone()), b);
-            assert_eq!(pick_model(&paths, &[], a.clone()), b, "the list could not be read yet");
-            assert_eq!(pick_model(&paths, &models[..1], a.clone()), a, "no longer offered");
+            assert_eq!(
+                pick_model(&paths, &[], a.clone()),
+                b,
+                "the list could not be read yet"
+            );
+            assert_eq!(
+                pick_model(&paths, &models[..1], a.clone()),
+                a,
+                "no longer offered"
+            );
         }
     }
 
     #[test]
     fn settings_from_before_providers_mean_chatgpt() {
         let paths = temp_paths();
-        write_json(&paths.data.join("settings.json"), &json!({ "model": "gpt-b" })).unwrap();
+        write_json(
+            &paths.data.join("settings.json"),
+            &json!({ "model": "gpt-b" }),
+        )
+        .unwrap();
         assert_eq!(saved_model(&paths), Some(ModelRef::new("openai", "gpt-b")));
     }
 
     #[test]
     fn only_the_newest_of_each_model() {
-        let list = |ids: &[&str]| ids.iter().map(|id| (ModelRef::parse(id), id.to_string())).collect::<Vec<_>>();
-        let kept = newest_models(list(&["gpt-6.2-sol", "gpt-6.2-sol-fast", "gpt-6.1-terra", "gpt-6.1-sol", "gpt-6-luna", "gpt-6-sol", "gpt-5.6-luna", "gpt-5.6-luna-fast", "o4-mini"]));
+        let list = |ids: &[&str]| {
+            ids.iter()
+                .map(|id| (ModelRef::parse(id), id.to_string()))
+                .collect::<Vec<_>>()
+        };
+        let kept = newest_models(list(&[
+            "gpt-6.2-sol",
+            "gpt-6.2-sol-fast",
+            "gpt-6.1-terra",
+            "gpt-6.1-sol",
+            "gpt-6-luna",
+            "gpt-6-sol",
+            "gpt-5.6-luna",
+            "gpt-5.6-luna-fast",
+            "o4-mini",
+        ]));
         let ids: Vec<&str> = kept.iter().map(|(_, id)| id.as_str()).collect();
-        assert_eq!(ids, vec!["gpt-6.2-sol", "gpt-6.2-sol-fast", "gpt-6.1-terra", "gpt-6-luna", "gpt-5.6-luna-fast", "o4-mini"]);
-        assert_eq!(newest_models(list(&["gpt-6.10-sol", "gpt-6.9-sol"])), list(&["gpt-6.10-sol"]));
+        assert_eq!(
+            ids,
+            vec![
+                "gpt-6.2-sol",
+                "gpt-6.2-sol-fast",
+                "gpt-6.1-terra",
+                "gpt-6-luna",
+                "gpt-5.6-luna-fast",
+                "o4-mini"
+            ]
+        );
+        assert_eq!(
+            newest_models(list(&["gpt-6.10-sol", "gpt-6.9-sol"])),
+            list(&["gpt-6.10-sol"])
+        );
     }
 
     #[test]
     fn other_providers_keep_every_model() {
-        let list = |ids: &[&str]| ids.iter().map(|id| (ModelRef::parse(id), id.to_string())).collect::<Vec<_>>();
-        let all = list(&["gpt-6.2-sol", "gpt-6.1-sol", "openrouter/deepseek/deepseek-v4-pro", "openrouter/deepseek/deepseek-v3.2", "opencode/gpt-6.1-sol", "opencode-go/kimi-k2"]);
+        let list = |ids: &[&str]| {
+            ids.iter()
+                .map(|id| (ModelRef::parse(id), id.to_string()))
+                .collect::<Vec<_>>()
+        };
+        let all = list(&[
+            "gpt-6.2-sol",
+            "gpt-6.1-sol",
+            "openrouter/deepseek/deepseek-v4-pro",
+            "openrouter/deepseek/deepseek-v3.2",
+            "opencode/gpt-6.1-sol",
+            "opencode-go/kimi-k2",
+        ]);
         let kept: Vec<String> = newest_models(all).into_iter().map(|(_, id)| id).collect();
-        assert_eq!(kept, vec!["gpt-6.2-sol", "openrouter/deepseek/deepseek-v4-pro", "openrouter/deepseek/deepseek-v3.2", "opencode/gpt-6.1-sol", "opencode-go/kimi-k2"]);
+        assert_eq!(
+            kept,
+            vec![
+                "gpt-6.2-sol",
+                "openrouter/deepseek/deepseek-v4-pro",
+                "openrouter/deepseek/deepseek-v3.2",
+                "opencode/gpt-6.1-sol",
+                "opencode-go/kimi-k2"
+            ]
+        );
     }
 
     #[test]
     fn picking_a_model_sticks() {
         let paths = temp_paths();
         let mut s = State::open(paths.clone(), None);
-        let (a, b) = (ModelRef::new("openai", "gpt-a"), ModelRef::new("opencode-go", "kimi-k2"));
+        let (a, b) = (
+            ModelRef::new("openai", "gpt-a"),
+            ModelRef::new("opencode-go", "kimi-k2"),
+        );
         s.models = vec![(a.clone(), "GPT A".into()), (b.clone(), "Kimi K2".into())];
         s.model = Some(a);
         s.model_menu = true;
         assert_eq!(model_name(&s), "GPT A");
         set_model(&mut s, &b);
-        assert_eq!((s.model.as_ref(), s.model_menu, model_name(&s).as_str()), (Some(&b), false, "Kimi K2"));
-        let saved: Value = serde_json::from_str(&std::fs::read_to_string(paths.data.join("settings.json")).unwrap()).unwrap();
-        assert_eq!((saved["provider"].as_str(), saved["model"].as_str()), (Some("opencode-go"), Some("kimi-k2")));
+        assert_eq!(
+            (s.model.as_ref(), s.model_menu, model_name(&s).as_str()),
+            (Some(&b), false, "Kimi K2")
+        );
+        let saved: Value = serde_json::from_str(
+            &std::fs::read_to_string(paths.data.join("settings.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            (saved["provider"].as_str(), saved["model"].as_str()),
+            (Some("opencode-go"), Some("kimi-k2"))
+        );
         assert_eq!(saved_model(&paths), Some(b));
     }
 
@@ -869,10 +1295,22 @@ mod tests {
     fn profile_updates_merge() {
         let paths = temp_paths();
         let mut s = State::open(paths.clone(), None);
-        let mut p = store::Profile { target_roles: vec!["Data Analyst".into()], companies: vec!["Monzo".into()], ..store::Profile::default() };
+        let mut p = store::Profile {
+            target_roles: vec!["Data Analyst".into()],
+            companies: vec!["Monzo".into()],
+            ..store::Profile::default()
+        };
         p.avoid = vec!["sales".into()];
         paths.save_profile(&p).unwrap();
-        update_profile(&mut s, &["data analyst".into(), "BI Analyst".into()], &["Manchester".into()], &["monzo".into(), "Wise".into()], &["Sales".into(), "contract".into()], Some("junior")).unwrap();
+        update_profile(
+            &mut s,
+            &["data analyst".into(), "BI Analyst".into()],
+            &["Manchester".into()],
+            &["monzo".into(), "Wise".into()],
+            &["Sales".into(), "contract".into()],
+            Some("junior"),
+        )
+        .unwrap();
         let p = paths.load_profile();
         assert_eq!(p.target_roles, vec!["Data Analyst", "BI Analyst"]);
         assert_eq!(p.locations, vec!["Manchester"]);
@@ -886,17 +1324,39 @@ mod tests {
     #[test]
     fn profile_updates_keep_other_unsaved_edits() {
         let paths = temp_paths();
-        paths.save_profile(&store::Profile { target_roles: vec!["Data Analyst".into()], ..store::Profile::default() }).unwrap();
+        paths
+            .save_profile(&store::Profile {
+                target_roles: vec!["Data Analyst".into()],
+                ..store::Profile::default()
+            })
+            .unwrap();
         let mut s = State::open(paths.clone(), None);
         s.roles = TextEdit::new("Data Analyst, BI Analyst");
         s.locations = TextEdit::new("Lagos");
-        update_profile(&mut s, &[], &[], &["Monzo, Wise".into(), "Stripe\nwise".into()], &[], None).unwrap();
-        assert_eq!(paths.load_profile().companies, vec!["Monzo", "Wise", "Stripe"]);
+        update_profile(
+            &mut s,
+            &[],
+            &[],
+            &["Monzo, Wise".into(), "Stripe\nwise".into()],
+            &[],
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            paths.load_profile().companies,
+            vec!["Monzo", "Wise", "Stripe"]
+        );
         assert_eq!(s.companies.text, "Monzo, Wise, Stripe");
         assert_eq!(s.saved[4], "Monzo, Wise, Stripe");
         // Untouched fields keep the person's unsaved edits, still unsaved.
-        assert_eq!((s.roles.text.as_str(), s.saved[1].as_str()), ("Data Analyst, BI Analyst", "Data Analyst"));
-        assert_eq!((s.locations.text.as_str(), s.saved[2].as_str()), ("Lagos", ""));
+        assert_eq!(
+            (s.roles.text.as_str(), s.saved[1].as_str()),
+            ("Data Analyst, BI Analyst", "Data Analyst")
+        );
+        assert_eq!(
+            (s.locations.text.as_str(), s.saved[2].as_str()),
+            ("Lagos", "")
+        );
         assert!(s.profile_changed());
     }
 }
@@ -912,38 +1372,68 @@ mod real_chat {
     #[test]
     #[ignore = "starts the engine, reads live job boards and spends model tokens"]
     fn real_chat_search() {
-        assert!(std::env::var_os("JSA_DATA_DIR").is_some(), "set JSA_DATA_DIR to a scratch folder");
+        assert!(
+            std::env::var_os("JSA_DATA_DIR").is_some(),
+            "set JSA_DATA_DIR to a scratch folder"
+        );
         let paths = Paths::new();
         paths.ensure().unwrap();
-        let cv: Vec<&str> = include_str!("../../tests/fixtures/cv.md").lines().map(|l| l.split_once("] ").map_or("", |(_, t)| t)).collect();
+        let cv: Vec<&str> = include_str!("../../tests/fixtures/cv.md")
+            .lines()
+            .map(|l| l.split_once("] ").map_or("", |(_, t)| t))
+            .collect();
         paths.save_cv(&cv.join("\n")).unwrap();
-        std::fs::copy("../tests/fixtures/profile.json", paths.data.join("profile.json")).unwrap();
+        std::fs::copy(
+            "../tests/fixtures/profile.json",
+            paths.data.join("profile.json"),
+        )
+        .unwrap();
         write_context(&paths).unwrap();
 
         let server = crate::opencode::start(&paths).unwrap();
         let client = server.client.clone();
         let model = client.model().unwrap();
-        let ask = std::env::var("JSA_ASK").unwrap_or_else(|_| "Find the best 3 data analyst jobs at Stripe or Monzo".into());
+        let ask = std::env::var("JSA_ASK")
+            .unwrap_or_else(|_| "Find the best 3 data analyst jobs at Stripe or Monzo".into());
         let (session, reply, action) = converse(&client, &model, &paths, None, &ask).unwrap();
         println!("session {session}\nreply: {reply}\naction: {action:?}");
         println!("last words: {}", last_reply(&client, &session));
-        let Action::Search(q) = action else { panic!("expected a search") };
-        assert!(q.companies.iter().any(|c| c.eq_ignore_ascii_case("stripe")) && q.companies.iter().any(|c| c.eq_ignore_ascii_case("monzo")));
-        let q = SearchQuery { use_sites: false, ..with_profile(q, &paths.load_profile()) };
+        let Action::Search(q) = action else {
+            panic!("expected a search")
+        };
+        assert!(
+            q.companies.iter().any(|c| c.eq_ignore_ascii_case("stripe"))
+                && q.companies.iter().any(|c| c.eq_ignore_ascii_case("monzo"))
+        );
+        let q = SearchQuery {
+            use_sites: false,
+            ..with_profile(q, &paths.load_profile())
+        };
         println!("query: {q:?}");
 
         // A handle whose app never runs: its updates queue and are dropped.
-        let app = rune::App::new(rune::AppSpec::new("test", (100.0, 100.0), || State::open(Paths::new(), None), |_: &State, _| rune::el()));
+        let app = rune::App::new(rune::AppSpec::new(
+            "test",
+            (100.0, 100.0),
+            || State::open(Paths::new(), None),
+            |_: &State, _| rune::el(),
+        ));
         let handle = app.handle();
         let outcome = find::run_query(&handle, &client, &model, &paths, &q);
         println!("found {} new; notes {:?}", outcome.found, outcome.notes);
         let jobs = paths.load_jobs();
         for id in &outcome.job_ids {
             let (job, score) = jobs.iter().find(|(j, _)| &j.id == id).unwrap();
-            println!("{:.1} | {} | {} | {} | {}", score.as_ref().unwrap().score, job.company, job.title, job.location, job.url);
+            println!(
+                "{:.1} | {} | {} | {} | {}",
+                score.as_ref().unwrap().score,
+                job.company,
+                job.title,
+                job.location,
+                job.url
+            );
         }
         assert!(!outcome.job_ids.is_empty() && outcome.job_ids.len() <= q.limit);
         let _ = client.delete_session(&session);
     }
 }
-
