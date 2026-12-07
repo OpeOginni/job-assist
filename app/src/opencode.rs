@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use base64::Engine;
 use include_dir::{Dir, include_dir};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::paths::{Paths, sidecar};
@@ -17,7 +18,68 @@ use crate::paths::{Paths, sidecar};
 static CONFIG: Dir = include_dir!("$CARGO_MANIFEST_DIR/../opencode-config");
 
 pub const AGENT: &str = "assistant";
-pub const PROVIDER: &str = "openai";
+
+/// A model: the provider it runs on (`openai`, `openrouter`, ...) and its id there.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelRef {
+    pub provider: String,
+    pub id: String,
+}
+
+impl ModelRef {
+    pub fn new(provider: &str, id: &str) -> ModelRef {
+        ModelRef { provider: provider.to_owned(), id: id.to_owned() }
+    }
+
+    /// `openrouter/deepseek/deepseek-v4-pro` (the provider is before the first slash), or a bare id, which is a ChatGPT model (as `JSA_MODEL` and old
+    /// settings were written).
+    pub fn parse(text: &str) -> ModelRef {
+        match text.split_once('/') {
+            Some((provider, id)) if !provider.is_empty() && !id.is_empty() => ModelRef::new(provider, id),
+            _ => ModelRef::new("openai", text),
+        }
+    }
+}
+
+/// How a person connects a provider.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Connect {
+    /// Sign in in the browser: OpenCode's method id, and the server to sign in to, if it asks.
+    OAuth { method: &'static str, server: Option<&'static str> },
+    /// Paste an API key.
+    Key,
+}
+
+pub struct Provider {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub connect: Connect,
+}
+
+/// The AI accounts the app offers, in the order it shows them.
+pub const PROVIDERS: &[Provider] = &[
+    Provider { id: "openai", name: "ChatGPT", connect: Connect::OAuth { method: "chatgpt-token-sharing", server: None } },
+    Provider { id: "opencode", name: "OpenCode", connect: Connect::OAuth { method: "device", server: Some("https://opencode.ai/console") } },
+    Provider { id: "openrouter", name: "OpenRouter", connect: Connect::Key },
+    Provider { id: "opencode-go", name: "OpenCode Go", connect: Connect::Key },
+];
+
+pub fn provider(id: &str) -> Option<&'static Provider> {
+    PROVIDERS.iter().find(|p| p.id == id)
+}
+
+/// A provider's name for the person.
+pub fn provider_name(id: &str) -> &str {
+    provider(id).map_or(id, |p| p.name)
+}
+
+/// A sign-in that has started: OpenCode's attempt id, the page to open, and what the page may
+/// ask for (OpenCode's device code).
+pub struct OAuthStart {
+    pub attempt: String,
+    pub url: String,
+    pub instructions: Option<String>,
+}
 
 pub struct Server {
     child: Child,
@@ -167,13 +229,13 @@ impl Client {
         Err(format!("The assistant's engine started but is not ready: {last}"))
     }
 
-    /// Is the person signed in with ChatGPT in the app's own OpenCode?
-    pub fn signed_in(&self) -> Result<bool, String> {
-        // The integration list also loads late, so an early "not found" means "ask again".
+    /// The providers from [`PROVIDERS`] the person has connected in the app's own OpenCode.
+    pub fn connected_providers(&self) -> Result<Vec<String>, String> {
+        // The integration list loads late, so an early failure means "ask again".
         let mut last = String::new();
         for _ in 0..40 {
-            match self.get(&format!("/api/integration/{PROVIDER}")) {
-                Ok(v) => return Ok(v["connections"].as_array().is_some_and(|c| !c.is_empty())),
+            match self.get("/api/integration") {
+                Ok(v) => return Ok(connected(&v)),
                 Err(e) => last = e,
             }
             std::thread::sleep(Duration::from_millis(250));
@@ -181,53 +243,69 @@ impl Client {
         Err(last)
     }
 
-    /// The model to use: OpenCode's default when it is a ChatGPT model, else the first one listed.
-    pub fn model(&self) -> Result<String, String> {
-        // For test runs: a cheaper model, so testing does not spend the subscription's quota.
-        if let Ok(model) = std::env::var("JSA_MODEL") {
-            return Ok(model);
-        }
-        let default = self.get("/api/model/default")?;
-        if default["providerID"] == PROVIDER
-            && let Some(id) = default["id"].as_str()
-        {
-            return Ok(id.to_owned());
-        }
-        let models = self.get("/api/model")?;
-        models
-            .as_array()
-            .and_then(|list| list.iter().find(|m| m["providerID"] == PROVIDER && m["enabled"] != false))
-            .and_then(|m| m["id"].as_str().map(str::to_owned))
-            .ok_or_else(|| "No ChatGPT model is available. Check that you are signed in.".to_string())
+    /// Has the person connected any AI account?
+    pub fn signed_in(&self) -> Result<bool, String> {
+        self.connected_providers().map(|p| !p.is_empty())
     }
 
-    /// Start the ChatGPT sign-in. Returns the attempt id and the page to open in the browser.
-    pub fn sign_in_start(&self) -> Result<(String, String), String> {
-        let v = self.post(&format!("/api/integration/{PROVIDER}/connect/oauth"), json!({ "methodID": "chatgpt-token-sharing" }))?;
+    /// The model to use: `JSA_MODEL` when set (test runs: a cheaper model, so testing does not
+    /// spend a plan's quota), else OpenCode's default when its provider is connected, else the
+    /// first model of a connected provider.
+    pub fn model(&self) -> Result<ModelRef, String> {
+        if let Ok(model) = std::env::var("JSA_MODEL") {
+            return Ok(ModelRef::parse(&model));
+        }
+        let connected = self.connected_providers()?;
+        let default = self.get("/api/model/default")?;
+        if let (Some(provider), Some(id)) = (default["providerID"].as_str(), default["id"].as_str())
+            && connected.iter().any(|p| p == provider)
+        {
+            return Ok(ModelRef::new(provider, id));
+        }
+        self.models()?
+            .into_iter()
+            .map(|(m, _)| m)
+            .find(|m| connected.contains(&m.provider))
+            .ok_or_else(|| "No model is available. Check that an AI account is connected.".to_string())
+    }
+
+    /// Start a browser sign-in for a provider that has one.
+    pub fn connect_oauth(&self, provider: &str, method: &str, server: Option<&str>) -> Result<OAuthStart, String> {
+        let mut body = json!({ "methodID": method });
+        if let Some(server) = server {
+            body["inputs"] = json!({ "server": server });
+        }
+        let v = self.post(&format!("/api/integration/{provider}/connect/oauth"), body)?;
         match (v["attemptID"].as_str(), v["url"].as_str()) {
-            (Some(id), Some(url)) => Ok((id.to_owned(), url.to_owned())),
+            (Some(attempt), Some(url)) => Ok(OAuthStart { attempt: attempt.to_owned(), url: url.to_owned(), instructions: v["instructions"].as_str().map(str::to_owned) }),
             _ => Err(format!("Unexpected sign-in reply: {v}")),
         }
     }
 
     /// `pending`, `complete`, `failed` or `expired`.
-    pub fn sign_in_status(&self, attempt: &str) -> Result<String, String> {
-        let v = self.get(&format!("/api/integration/{PROVIDER}/connect/oauth/{attempt}"))?;
+    pub fn connect_status(&self, provider: &str, attempt: &str) -> Result<String, String> {
+        let v = self.get(&format!("/api/integration/{provider}/connect/oauth/{attempt}"))?;
         Ok(v["status"].as_str().unwrap_or("pending").to_owned())
     }
 
-    pub fn create_session(&self, title: &str, model: &str, metadata: Value) -> Result<String, String> {
+    /// Save an API key for a provider. OpenCode keeps it; the app never stores or shows it.
+    /// OpenCode answers 204 with no body.
+    pub fn connect_key(&self, provider: &str, key: &str) -> Result<(), String> {
+        self.post(&format!("/api/integration/{provider}/connect/key"), json!({ "key": key })).map(|_| ())
+    }
+
+    pub fn create_session(&self, title: &str, model: &ModelRef, metadata: Value) -> Result<String, String> {
         self.create_session_as(AGENT, title, model, metadata)
     }
 
     /// A conversation with one of the app's agents (`assistant`, `finder`, `applier`).
-    pub fn create_session_as(&self, agent: &str, title: &str, model: &str, metadata: Value) -> Result<String, String> {
+    pub fn create_session_as(&self, agent: &str, title: &str, model: &ModelRef, metadata: Value) -> Result<String, String> {
         let v = self.post(
             "/api/session",
             json!({
                 "title": title,
                 "agent": agent,
-                "model": { "providerID": PROVIDER, "id": model, "variant": std::env::var("JSA_VARIANT").unwrap_or_else(|_| "medium".into()) },
+                "model": self.model_json(model),
                 "location": { "directory": self.dir },
                 "metadata": metadata,
             }),
@@ -236,26 +314,24 @@ impl Client {
     }
 
     /// Switches a conversation to another model for what comes next.
-    pub fn set_session_model(&self, session: &str, model: &str) -> Result<(), String> {
-        let variant = std::env::var("JSA_VARIANT").unwrap_or_else(|_| "medium".into());
-        self.post(&format!("/api/session/{session}/model"), json!({ "model": { "providerID": PROVIDER, "id": model, "variant": variant } })).map(|_| ())
+    pub fn set_session_model(&self, session: &str, model: &ModelRef) -> Result<(), String> {
+        self.post(&format!("/api/session/{session}/model"), json!({ "model": self.model_json(model) })).map(|_| ())
     }
 
-    /// The ChatGPT models the person can use: (id, name).
-    pub fn models(&self) -> Result<Vec<(String, String)>, String> {
-        let v = self.get("/api/model")?;
-        Ok(v.as_array()
-            .map(|list| {
-                list.iter()
-                    .filter(|m| m["providerID"] == PROVIDER && m["enabled"] != false)
-                    .filter_map(|m| {
-                        let id = m["id"].as_str()?.to_owned();
-                        let name = m["name"].as_str().map_or_else(|| id.clone(), str::to_owned);
-                        Some((id, name))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default())
+    /// A model as OpenCode takes it, with the reasoning variant (`JSA_VARIANT`, else `medium`)
+    /// only when the model offers it: a run on a model without that variant fails.
+    fn model_json(&self, model: &ModelRef) -> Value {
+        let wanted = std::env::var("JSA_VARIANT").unwrap_or_else(|_| "medium".into());
+        let mut v = json!({ "providerID": model.provider, "id": model.id });
+        if self.get("/api/model").is_ok_and(|list| offers_variant(&list, model, &wanted)) {
+            v["variant"] = json!(wanted);
+        }
+        v
+    }
+
+    /// The models the person can use, across every connected provider: (model, name).
+    pub fn models(&self) -> Result<Vec<(ModelRef, String)>, String> {
+        Ok(enabled_models(&self.get("/api/model")?))
     }
 
     pub fn delete_session(&self, session: &str) -> Result<(), String> {
@@ -350,5 +426,130 @@ impl Client {
             }
         }
         Ok(())
+    }
+}
+
+/// The providers in an `/api/integration` reply that have a connection, in [`PROVIDERS`] order.
+fn connected(list: &Value) -> Vec<String> {
+    let list = list.as_array().cloned().unwrap_or_default();
+    PROVIDERS
+        .iter()
+        .filter(|p| list.iter().any(|i| i["id"] == p.id && i["connections"].as_array().is_some_and(|c| !c.is_empty())))
+        .map(|p| p.id.to_owned())
+        .collect()
+}
+
+/// Models the app offers from OpenRouter: its DeepSeek ones, out of the hundreds it lists, and
+/// not the dated or special-hosting copies (`...:tee`, `~deepseek/...-latest`).
+fn offered(provider: &str, id: &str) -> bool {
+    provider != "openrouter" || (id.starts_with("deepseek/") && !id.contains(':'))
+}
+
+/// The enabled models in an `/api/model` reply from the providers in [`PROVIDERS`].
+fn enabled_models(list: &Value) -> Vec<(ModelRef, String)> {
+    list.as_array()
+        .map(|list| {
+            list.iter()
+                .filter(|m| m["enabled"] != false)
+                .filter_map(|m| {
+                    let pid = m["providerID"].as_str().filter(|p| provider(p).is_some())?;
+                    let id = m["id"].as_str().filter(|id| offered(pid, id))?;
+                    let name = m["name"].as_str().unwrap_or(id).to_owned();
+                    Some((ModelRef::new(pid, id), name))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Does `/api/model` list this model with this reasoning variant?
+fn offers_variant(list: &Value, model: &ModelRef, variant: &str) -> bool {
+    list.as_array().into_iter().flatten().any(|m| {
+        m["providerID"] == model.provider.as_str() && m["id"] == model.id.as_str() && m["variants"].as_array().is_some_and(|v| v.iter().any(|x| x["id"] == variant))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use std::net::TcpListener;
+
+    /// A client for a one-shot local server that answers with `reply`, and the request it got.
+    fn client_answering(reply: &'static str) -> (Client, std::thread::JoinHandle<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let (mut request, mut length) = (String::new(), 0);
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                if let Some(n) = line.to_lowercase().strip_prefix("content-length:") {
+                    length = n.trim().parse().unwrap();
+                }
+                request.push_str(&line);
+                if line == "\r\n" {
+                    break;
+                }
+            }
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).unwrap();
+            request.push_str(&String::from_utf8(body).unwrap());
+            stream.write_all(reply.as_bytes()).unwrap();
+            request
+        });
+        let http: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
+        (Client { base, auth: "Basic x".into(), dir: "/tmp".into(), http: http.clone(), patient: http }, server)
+    }
+
+    #[test]
+    fn a_key_is_saved_with_no_content_back() {
+        let (client, server) = client_answering("HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n");
+        client.connect_key("openrouter", "sk-test").unwrap();
+        let request = server.join().unwrap();
+        assert!(request.starts_with("POST /api/integration/openrouter/connect/key "), "{request}");
+        let body: Value = serde_json::from_str(request.split("\r\n\r\n").nth(1).unwrap_or_default()).unwrap_or_default();
+        assert_eq!(body, json!({ "key": "sk-test" }), "{request}");
+    }
+
+    #[test]
+    fn a_refused_key_says_so() {
+        let (client, server) = client_answering("HTTP/1.1 400 Bad Request\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}");
+        assert!(client.connect_key("opencode-go", "bad").is_err());
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn model_names_with_and_without_a_provider() {
+        assert_eq!(ModelRef::parse("openrouter/deepseek/deepseek-v4-pro"), ModelRef::new("openrouter", "deepseek/deepseek-v4-pro"));
+        assert_eq!(ModelRef::parse("opencode-go/kimi-k2"), ModelRef::new("opencode-go", "kimi-k2"));
+        assert_eq!(ModelRef::parse("gpt-6.2-sol"), ModelRef::new("openai", "gpt-6.2-sol"));
+        assert_eq!(ModelRef::parse("/odd"), ModelRef::new("openai", "/odd"));
+    }
+
+    #[test]
+    fn connected_and_enabled_across_providers() {
+        let integrations = json!([
+            { "id": "openrouter", "connections": [{ "type": "credential" }] },
+            { "id": "openai", "connections": [{ "type": "oauth" }] },
+            { "id": "opencode", "connections": [] },
+            { "id": "302ai", "connections": [{ "type": "credential" }] },
+        ]);
+        assert_eq!(connected(&integrations), vec!["openai", "openrouter"], "in the app's order, only providers it offers");
+        let models = json!([
+            { "providerID": "openai", "id": "gpt-6.2-sol", "name": "GPT 6.2 Sol", "variants": [{ "id": "medium" }] },
+            { "providerID": "openrouter", "id": "deepseek/deepseek-v4-pro", "name": "DeepSeek V4 Pro", "variants": [{ "id": "high" }] },
+            { "providerID": "openrouter", "id": "deepseek/deepseek-v4-pro:tee", "name": "DeepSeek V4 Pro (TEE)" },
+            { "providerID": "openrouter", "id": "~deepseek/deepseek-pro-latest", "name": "DeepSeek Pro Latest" },
+            { "providerID": "openrouter", "id": "qwen/qwen-4", "name": "Qwen 4" },
+            { "providerID": "openrouter", "id": "deepseek/deepseek-old", "enabled": false },
+            { "providerID": "302ai", "id": "other" },
+        ]);
+        let names: Vec<String> = enabled_models(&models).into_iter().map(|(m, n)| format!("{}/{} {n}", m.provider, m.id)).collect();
+        assert_eq!(names, vec!["openai/gpt-6.2-sol GPT 6.2 Sol", "openrouter/deepseek/deepseek-v4-pro DeepSeek V4 Pro"]);
+        assert!(offers_variant(&models, &ModelRef::new("openai", "gpt-6.2-sol"), "medium"));
+        assert!(!offers_variant(&models, &ModelRef::new("openrouter", "deepseek/deepseek-v4-pro"), "medium"));
     }
 }

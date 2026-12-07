@@ -82,13 +82,13 @@ fn add_bar(s: &State, t: &Look) -> El {
 }
 
 fn empty(s: &State, t: &Look) -> El {
-    let about = match (&s.phase, s.signed_in) {
+    let about = match (&s.phase, s.signed_in()) {
         (Phase::Starting, _) => "The assistant is starting up. Once it is ready, paste a link above and press Check this job.",
-        (Phase::Ready, false) => "Sign in with ChatGPT first, then paste a link above.",
+        (Phase::Ready, false) => "Connect an AI account first, then paste a link above.",
         _ => "Copy the link of a job from any job site, paste it above and press Check this job. It takes a minute or two, and the result shows here.",
     };
-    let action = (matches!(s.phase, Phase::Ready) && !s.signed_in)
-        .then(|| look::primary("Sign in with ChatGPT").icon(look::CHATGPT).build(t).on_press(|s: &mut State| s.setup_open = true));
+    let action = (matches!(s.phase, Phase::Ready) && !s.signed_in())
+        .then(|| look::primary("Connect an AI account").icon(&icons::LOG_IN).build(t).on_press(|s: &mut State| s.setup_open = true));
     look::empty_state(&icons::BRIEFCASE, "No jobs yet", about, action, t)
 }
 
@@ -548,7 +548,7 @@ fn find_button(s: &State, t: &Look) -> El {
     if s.finding {
         return look::secondary("Finding jobs", On::Canvas).busy(true).build(t);
     }
-    let ready = matches!(s.phase, Phase::Ready) && s.signed_in;
+    let ready = matches!(s.phase, Phase::Ready) && s.signed_in();
     look::secondary("Find jobs", On::Canvas).icon(&icons::SEARCH).disabled(!ready).build(t).on_press(|s: &mut State| state::find_jobs(s))
 }
 

@@ -12,7 +12,7 @@ use rune::Pixels;
 use serde_json::{Value, json};
 
 use crate::browse::{self, BrowseStatus};
-use crate::opencode::Client;
+use crate::opencode::{Client, ModelRef};
 use crate::paths::Paths;
 use crate::prepare::has_documents;
 use crate::state::{Run, State};
@@ -302,7 +302,7 @@ fn finish(s: &mut State, job_id: &str, step: Step, result: Outcome) {
 struct Work {
     client: Client,
     paths: Paths,
-    model: String,
+    model: ModelRef,
     id: String,
     on_session: Box<dyn Fn(String) + Send>,
 }

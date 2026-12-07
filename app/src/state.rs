@@ -7,7 +7,7 @@ use std::time::Duration;
 use rune::{AppHandle, TextEdit, Tx};
 use serde_json::{Value, json};
 
-use crate::opencode::{self, Client, Server};
+use crate::opencode::{self, Client, ModelRef, Server};
 use crate::paths::Paths;
 use crate::{apply, chat, find, import, prepare};
 use crate::store::{self, HistoryEntry, Job, Profile, Score, SearchHit};
@@ -21,7 +21,8 @@ pub enum Phase {
 #[derive(PartialEq)]
 pub enum SignIn {
     Idle,
-    Waiting,
+    /// Connecting a provider: in the browser (with the code its page may ask for), or saving a key.
+    Waiting { provider: &'static str, code: Option<String> },
     Failed(String),
 }
 
@@ -61,9 +62,13 @@ pub struct State {
     pub paths: Paths,
     pub server: Option<Server>,
     pub phase: Phase,
-    pub signed_in: bool,
+    /// The AI accounts connected, as provider ids from `opencode::PROVIDERS`.
+    pub connected: Vec<String>,
     pub sign_in: SignIn,
-    pub model: Option<String>,
+    /// An API key being typed, and the provider it is for. Cleared once it is sent.
+    pub api_key: TextEdit,
+    pub key_provider: &'static str,
+    pub model: Option<ModelRef>,
     pub screen: Screen,
     /// When true, the sidebar shrinks to an icon-only rail.
     pub sidebar_collapsed: bool,
@@ -141,8 +146,9 @@ pub struct State {
     /// The assistant is answering or running what was asked; what it is doing now.
     pub chat_busy: bool,
     pub chat_progress: String,
-    /// The ChatGPT models there are, (id, name), and whether the composer's model menu is open.
-    pub models: Vec<(String, String)>,
+    /// The models there are across connected providers, (model, name), and whether the
+    /// composer's model menu is open.
+    pub models: Vec<(ModelRef, String)>,
     pub model_menu: bool,
 }
 
@@ -161,8 +167,10 @@ impl State {
             handle,
             server: None,
             phase: Phase::Starting,
-            signed_in: false,
+            connected: Vec::new(),
             sign_in: SignIn::Idle,
+            api_key: TextEdit::default(),
+            key_provider: "openrouter",
             model: None,
             screen: Screen::Jobs,
             sidebar_collapsed: false,
@@ -240,9 +248,14 @@ impl State {
         !self.saved[0].trim().is_empty()
     }
 
+    /// Is any AI account connected?
+    pub fn signed_in(&self) -> bool {
+        !self.connected.is_empty()
+    }
+
     /// The two steps that are working today are done. The browser extension is not wired yet.
     pub fn setup_complete(&self) -> bool {
-        self.signed_in && self.cv_saved()
+        self.signed_in() && self.cv_saved()
     }
 
     pub fn finish_setup(&mut self) {
@@ -357,14 +370,14 @@ pub fn sweep_sessions(client: &Client, paths: &Paths) -> Result<Vec<String>, Str
 }
 
 fn refresh_sign_in(client: &Client, handle: &AppHandle<State>, paths: &Paths) {
-    let signed_in = client.signed_in();
-    let model = if matches!(signed_in, Ok(true)) { client.model().ok() } else { None };
+    let connected = client.connected_providers();
+    let model = if matches!(&connected, Ok(c) if !c.is_empty()) { client.model().ok() } else { None };
     let (model, models) = chat::chosen_model(client, paths, model);
-    handle.update(move |s, _| match signed_in {
-        Ok(yes) => {
-            s.signed_in = yes;
+    handle.update(move |s, _| match connected {
+        Ok(connected) => {
             // Signed out: the first-run steps show again, with the sign-in step to do.
-            s.setup_open |= !yes;
+            s.setup_open |= connected.is_empty();
+            s.connected = connected;
             s.model = model;
             s.models = models;
         }
@@ -462,20 +475,24 @@ fn describe_tool(name: &str) -> &'static str {
     }
 }
 
-pub fn sign_in(s: &mut State) {
+/// Connect a provider that signs in in the browser (`opencode::Connect::OAuth`).
+pub fn connect_oauth(s: &mut State, provider: &'static str) {
+    let Some(opencode::Connect::OAuth { method, server }) = opencode::provider(provider).map(|p| p.connect) else { return };
     let (Some(client), Some(handle)) = (s.client(), s.handle.clone()) else { return };
-    s.sign_in = SignIn::Waiting;
+    s.sign_in = SignIn::Waiting { provider, code: None };
     let paths = s.paths.clone();
     std::thread::spawn(move || {
         let outcome = (|| -> Result<(), String> {
-            let (attempt, url) = client.sign_in_start()?;
-            handle.update(move |_, tx: &mut Tx| {
+            let start = client.connect_oauth(provider, method, server)?;
+            let (url, code) = (start.url, start.instructions);
+            handle.update(move |s, tx: &mut Tx| {
+                s.sign_in = SignIn::Waiting { provider, code };
                 let _ = tx.open_url(&url);
             });
             // The sign-in page is valid for ten minutes.
             for _ in 0..300 {
                 std::thread::sleep(Duration::from_secs(2));
-                match client.sign_in_status(&attempt)?.as_str() {
+                match client.connect_status(provider, &start.attempt)?.as_str() {
                     "complete" => return Ok(()),
                     "failed" => return Err("The sign-in did not go through. Please try again.".into()),
                     "expired" => break,
@@ -484,13 +501,34 @@ pub fn sign_in(s: &mut State) {
             }
             Err("The sign-in page timed out. Please try again.".into())
         })();
-        refresh_sign_in(&client, &handle, &paths);
-        handle.update(move |s, _| {
-            s.sign_in = match outcome {
-                Ok(()) => SignIn::Idle,
-                Err(e) => SignIn::Failed(e),
-            }
-        });
+        finish_connect(&client, &handle, &paths, outcome);
+    });
+}
+
+/// Save the API key typed for `key_provider`. The field is cleared at once; OpenCode keeps the key.
+pub fn connect_key(s: &mut State) {
+    let key = s.api_key.text.trim().to_owned();
+    let provider = s.key_provider;
+    let (Some(client), Some(handle)) = (s.client(), s.handle.clone()) else { return };
+    if key.is_empty() {
+        return;
+    }
+    s.api_key = TextEdit::default();
+    s.sign_in = SignIn::Waiting { provider, code: None };
+    let paths = s.paths.clone();
+    std::thread::spawn(move || {
+        let outcome = client.connect_key(provider, &key).map_err(|e| format!("The key was not saved: {e}"));
+        finish_connect(&client, &handle, &paths, outcome);
+    });
+}
+
+fn finish_connect(client: &Client, handle: &AppHandle<State>, paths: &Paths, outcome: Result<(), String>) {
+    refresh_sign_in(client, handle, paths);
+    handle.update(move |s, _| {
+        s.sign_in = match outcome {
+            Ok(()) => SignIn::Idle,
+            Err(e) => SignIn::Failed(e),
+        }
     });
 }
 
@@ -581,7 +619,7 @@ pub(crate) fn claim_score(handle: &AppHandle<State>, job_id: &str) -> bool {
 }
 
 /// Scores one job on the calling thread, showing it as being checked meanwhile.
-pub(crate) fn score_now(handle: &AppHandle<State>, client: &Client, paths: &Paths, model: &str, job_id: &str) {
+pub(crate) fn score_now(handle: &AppHandle<State>, client: &Client, paths: &Paths, model: &ModelRef, job_id: &str) {
     let id = job_id.to_owned();
     handle.update(move |s, _| {
         if s.run_for(&id).is_none() {
@@ -609,7 +647,7 @@ pub(crate) fn score_now(handle: &AppHandle<State>, client: &Client, paths: &Path
 /// Runs the scoring skill and checks what it wrote. The file is the result, so a file that does
 /// not parse is sent back to the assistant once before giving up.
 /// `on_session` hears the conversation's id once it is recorded in the job's folder.
-fn run_score(client: &Client, paths: &Paths, model: &str, job_id: &str, on_session: impl Fn(&str)) -> Result<Score, String> {
+fn run_score(client: &Client, paths: &Paths, model: &ModelRef, job_id: &str, on_session: impl Fn(&str)) -> Result<Score, String> {
     let _ = std::fs::remove_file(paths.job_dir(job_id).join("score.json"));
     let session = client.create_session(&format!("Score {job_id}"), model, json!({ "jobID": job_id, "kind": "score" }))?;
     if let Err(e) = paths.add_session(job_id, &session) {
@@ -1149,7 +1187,7 @@ fn start_import(s: &mut State, raw: impl FnOnce() -> Result<String, String> + Se
     s.importing = true;
     s.import_note = None;
     let (client, model, paths) = (s.client(), s.model.clone(), s.paths.clone());
-    let work = move || raw().and_then(|raw| import::import_cv(client.as_ref(), model.as_deref(), &paths, &raw));
+    let work = move || raw().and_then(|raw| import::import_cv(client.as_ref(), model.as_ref(), &paths, &raw));
     match s.handle.clone() {
         None => {
             let result = work();
@@ -1281,7 +1319,7 @@ pub fn set_status(s: &mut State, job_id: &str, status: &str) {
 mod real_find {
     use super::*;
 
-    fn setup() -> (Server, Client, String, Paths) {
+    fn setup() -> (Server, Client, ModelRef, Paths) {
         assert!(std::env::var_os("JSA_DATA_DIR").is_some(), "set JSA_DATA_DIR to a scratch folder");
         let paths = Paths::new();
         paths.ensure().unwrap();

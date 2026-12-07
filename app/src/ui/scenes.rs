@@ -6,6 +6,7 @@ use serde_json::json;
 
 use crate::apply::Shown;
 use crate::chat::ChatMessage;
+use crate::opencode::ModelRef;
 use crate::state::{Phase, Question, QuestionField, Run, Screen, SignIn, State};
 use crate::store::{Application, HistoryEntry, Job, LeftField, Score};
 
@@ -14,16 +15,35 @@ pub type Scene = (&'static str, fn(&mut State));
 pub const SCENES: &[Scene] = &[
     ("first-run", |s| {
         base(s);
-        s.signed_in = false;
+        s.connected.clear();
         set_cv(s, "", true);
         s.setup_open = true;
     }),
     ("first-run-cv", |s| {
         base(s);
-        s.signed_in = false;
-        s.sign_in = SignIn::Waiting;
+        s.connected.clear();
+        s.sign_in = SignIn::Waiting { provider: "openai", code: None };
         set_cv(s, CV, false);
         s.setup_open = true;
+    }),
+    ("first-run-opencode", |s| {
+        base(s);
+        s.connected.clear();
+        set_cv(s, "", true);
+        s.setup_open = true;
+        s.sign_in = SignIn::Waiting { provider: "opencode", code: Some("Enter code: BXQV-MGFH".into()) };
+    }),
+    ("first-run-connected", |s| {
+        base(s);
+        s.connected = vec!["openai".into(), "openrouter".into()];
+        set_cv(s, "", true);
+        s.setup_open = true;
+    }),
+    ("profile-accounts", |s| {
+        base(s);
+        s.screen = Screen::Profile;
+        s.connected = vec!["openai".into(), "openrouter".into()];
+        s.key_provider = "opencode-go";
     }),
     ("setup-done", |s| {
         base(s);
@@ -32,17 +52,17 @@ pub const SCENES: &[Scene] = &[
     ("starting", |s| {
         base(s);
         s.phase = Phase::Starting;
-        s.signed_in = false;
+        s.connected.clear();
     }),
     ("start-failed", |s| {
         base(s);
         s.phase = Phase::Failed("The bundled server did not answer within 30 seconds.".into());
-        s.signed_in = false;
+        s.connected.clear();
         with_jobs(s);
     }),
     ("signed-out", |s| {
         base(s);
-        s.signed_in = false;
+        s.connected.clear();
         s.setup_open = true;
     }),
     ("ready-empty", base),
@@ -174,7 +194,7 @@ pub const SCENES: &[Scene] = &[
     }),
     ("first-run-extension", |s| {
         base(s);
-        s.signed_in = true;
+        s.connected = vec!["openai".into()];
         set_cv(s, "", true);
         s.setup_open = true;
         s.extension = Some(false);
@@ -213,6 +233,24 @@ pub const SCENES: &[Scene] = &[
     ("apply-review", |s| with_application(s, "filled", false)),
     ("apply-needs-person", |s| with_application(s, "needs_person", true)),
     ("apply-sent", |s| with_application(s, "submitted", true)),
+    ("assistant-models-grouped", |s| {
+        with_chat(s);
+        s.chat_busy = false;
+        s.connected = vec!["openai".into(), "opencode".into(), "openrouter".into(), "opencode-go".into()];
+        s.models.extend(
+            [
+                ("opencode/claude-sonnet-5-5", "Claude Sonnet 5.5"),
+                ("opencode/gpt-6.2-sol", "GPT-6.2 Sol"),
+                ("openrouter/deepseek/deepseek-v4-pro", "DeepSeek V4 Pro"),
+                ("openrouter/deepseek/deepseek-v4-flash", "DeepSeek V4 Flash"),
+                ("opencode-go/kimi-k2", "Kimi K2"),
+                ("opencode-go/glm-5", "GLM-5"),
+            ]
+            .map(|(id, name)| (ModelRef::parse(id), name.to_owned())),
+        );
+        s.model = Some(ModelRef::new("openrouter", "deepseek/deepseek-v4-pro"));
+        s.model_menu = true;
+    }),
     ("assistant-chat-collapsed", |s| {
         with_chat(s);
         s.sidebar_collapsed = true;
@@ -256,10 +294,10 @@ fn with_models(s: &mut State) {
             ("gpt-6-astra", "GPT-6 Astra"),
             ("gpt-5.6-luna", "GPT-5.6 Luna"),
         ]
-        .map(|(a, b)| (a.to_owned(), b.to_owned()))
+        .map(|(a, b)| (ModelRef::parse(a), b.to_owned()))
         .to_vec(),
     );
-    s.model = Some("gpt-6.2-sol".into());
+    s.model = Some(ModelRef::parse("gpt-6.2-sol"));
 }
 
 /// A job whose form the assistant filled, in `state`; `left` adds the privacy tick-box it left.
@@ -316,7 +354,7 @@ fn with_found(s: &mut State) {
 /// Signed in, CV saved, nothing else: the state everything else starts from.
 fn base(s: &mut State) {
     s.phase = Phase::Ready;
-    s.signed_in = true;
+    s.connected = vec!["openai".into()];
     s.sign_in = SignIn::Idle;
     s.setup_open = false;
     s.screen = Screen::Jobs;

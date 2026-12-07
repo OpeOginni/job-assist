@@ -460,15 +460,21 @@ pub struct Input<'a> {
     on: On,
     leading: Option<&'static Icon>,
     trailing: Option<El>,
+    secure: bool,
 }
 
 pub fn input<'a>(edit: &'a TextEdit, label: impl Into<String>, placeholder: impl Into<String>, on: On) -> Input<'a> {
-    Input { edit, label: label.into(), placeholder: placeholder.into(), on, leading: None, trailing: None }
+    Input { edit, label: label.into(), placeholder: placeholder.into(), on, leading: None, trailing: None, secure: false }
 }
 
 impl Input<'_> {
     pub fn leading(mut self, i: &'static Icon) -> Self {
         self.leading = Some(i);
+        self
+    }
+    /// Shows dots instead of what is typed (an API key).
+    pub fn secure(mut self) -> Self {
+        self.secure = true;
         self
     }
     /// Something at the field's end, inside it (a send button).
@@ -511,6 +517,9 @@ impl Input<'_> {
             .label(self.label)
             .placeholder(self.placeholder)
             .on_edit(get);
+        if self.secure {
+            field = field.secure();
+        }
         if let Some(i) = self.leading {
             field = field.leading(glyph(i, ICON_SMALL, t.c.hint));
         }
@@ -598,8 +607,13 @@ pub fn menu(w: f32, t: &Look) -> El {
     lift(col().w(w).radius(radius::CONTROL + 4.0).fill(t.c.sheet).border(1.0, t.c.line).padding(space::XS).gap(2.0), t, 1.0)
 }
 
+/// A quiet heading over a group of [`menu_item`] rows.
+pub fn menu_heading(label: &str, t: &Look) -> El {
+    line(label.to_owned(), ty::META_STRONG, t.c.hint).role("heading").px(space::S).pt(space::XS).pb(2.0)
+}
+
 /// One choice in a [`menu`]: a short row, the well on hover, a cobalt check when picked.
-pub fn menu_item(i: Option<&'static Icon>, label: &str, picked: bool, t: &Look) -> El {
+pub fn menu_item(mark: Option<El>, label: &str, picked: bool, t: &Look) -> El {
     let c = &t.c;
     row()
         .role("menuitemradio")
@@ -616,7 +630,7 @@ pub fn menu_item(i: Option<&'static Icon>, label: &str, picked: bool, t: &Look) 
         .hover_fill(c.well)
         .press_fill(c.well_press)
         .focus_ring(2.0, 0.0, c.accent)
-        .children(i.map(|i| glyph(i, ICON_SMALL, c.ink_2)))
+        .children(mark)
         .child(line(label.to_owned(), ty::LABEL, c.ink).grow(1.0))
         .children(picked.then(|| glyph(&icons::CHECK, ICON_SMALL, c.accent)))
 }
@@ -848,6 +862,21 @@ pub fn letter_mark(letter: char, size: f32, t: &Look) -> El {
         .child(text(letter.to_string()).font(TextStyle::new((size * 0.62).round(), 700.0)).color(t.c.ink_2))
 }
 
+/// An AI provider's Simple Icons mark (OpenCode Go is OpenCode's). Drawn in one colour, so it
+/// takes the text colour beside it.
+pub fn provider_icon(provider: &str) -> &'static Icon {
+    match provider {
+        "opencode" | "opencode-go" => &icons::brand::OPENCODE,
+        "openrouter" => &icons::brand::OPENROUTER,
+        _ => &icons::brand::OPENAI,
+    }
+}
+
+/// [`provider_icon`] in ink, at `size`.
+pub fn provider_mark(provider: &str, size: f32, t: &Look) -> El {
+    glyph(provider_icon(provider), size, t.c.ink)
+}
+
 /// What an empty screen says: an icon, what goes here, how it gets here, and the next step.
 pub fn empty_state(i: &'static Icon, title: &str, about: &str, action: Option<El>, t: &Look) -> El {
     col()
@@ -905,7 +934,6 @@ pub enum Brand {
     Workable,
     SmartRecruiters,
     Recruitee,
-    ChatGpt,
     Chrome,
 }
 
@@ -920,7 +948,6 @@ impl Brand {
             Brand::Workable => "Workable",
             Brand::SmartRecruiters => "SmartRecruiters",
             Brand::Recruitee => "Recruitee",
-            Brand::ChatGpt => "ChatGPT",
             Brand::Chrome => "Chrome",
         }
     }
@@ -952,9 +979,6 @@ impl Brand {
     }
 }
 
-/// The ChatGPT mark, for a button that signs in with it (it takes the button's text colour).
-pub const CHATGPT: &Icon = &icons::brand::OPENAI;
-
 /// A brand's mark at `size`: the Simple Icons mark in the brand's colour where the set has it,
 /// otherwise a neutral square with its first letter. Never a redrawn logo.
 pub fn brand_mark(b: Brand, size: f32, t: &Look) -> El {
@@ -962,8 +986,6 @@ pub fn brand_mark(b: Brand, size: f32, t: &Look) -> El {
         Brand::Indeed => (&icons::brand::INDEED, "#003A9B", "#8FB0FF"),
         Brand::Greenhouse => (&icons::brand::GREENHOUSE, "#24A47F", "#4CC59F"),
         Brand::Chrome => (&icons::brand::GOOGLECHROME, "#4285F4", "#7DA9F7"),
-        // OpenAI shows its mark in black or white, so it takes the ink.
-        Brand::ChatGpt => return glyph(&icons::brand::OPENAI, size, t.c.ink),
         other => return letter_mark(other.name().chars().next().unwrap_or('?'), size, t),
     };
     glyph(mark, size, hex(if t.dark { dark } else { light }))

@@ -6,6 +6,7 @@ use super::icons;
 use super::look::{self, Brand, Look, On, READ_W, Tone, space, ty};
 use super::notices;
 use crate::find::SITES;
+use crate::opencode;
 use crate::state::{self, State};
 
 pub fn page(s: &State, t: &Look) -> El {
@@ -54,6 +55,7 @@ pub fn page(s: &State, t: &Look) -> El {
         .child(targets)
         .child(employers(s, t))
         .child(sites(s, t))
+        .child(accounts(s, t))
         .child(row().w_full().child(look::secondary("Open my folder", On::Canvas).icon(&icons::FOLDER_OPEN).small().build(t).on_press(|s: &mut State| state::reveal_data(s))));
     col().key("profile-page").w_full().h_full().min_h(0.0).child(look::scroll_area("profile-scroll", content, t))
 }
@@ -145,6 +147,39 @@ fn sites(s: &State, t: &Look) -> El {
         "Also look on job sites, using your browser",
         Some("Find jobs opens these sites in your browser, where you are signed in, and only reads. It never applies, saves or messages anyone."),
         boxes,
+        t,
+    ))
+}
+
+/// The AI accounts the assistant runs on, and a way to connect another.
+fn accounts(s: &State, t: &Look) -> El {
+    let mut rows = col().w_full();
+    for (i, p) in s.connected.iter().enumerate() {
+        if i > 0 {
+            rows = rows.child(look::rule(t));
+        }
+        rows = rows.child(
+            row()
+                .key(format!("account-{p}"))
+                .w_full()
+                .py(space::S)
+                .gap(space::M)
+                .center_y()
+                .child(look::tile(look::provider_mark(p, look::ICON, t), 32.0, t.c.well))
+                .child(look::line(opencode::provider_name(p).to_owned(), ty::BODY_STRONG, t.c.ink).grow(1.0))
+                .child(look::chip("Connected", Tone::Good, Some(&icons::CHECK), t)),
+        );
+    }
+    let connect = match &s.phase {
+        state::Phase::Ready => super::setup::connect(s, t),
+        state::Phase::Starting => look::status(Tone::Quiet, true, &icons::CLOCK, "Getting ready, this takes a few seconds", t),
+        state::Phase::Failed(_) => look::status(Tone::Bad, false, &icons::CIRCLE_ALERT, "The assistant could not start", t),
+    };
+    look::sheet(t).key("accounts").child(look::section(
+        "accounts-section",
+        "AI accounts",
+        Some("The assistant runs on these. Connect another any time; its models show in the Assistant's model menu."),
+        col().w_full().gap(space::L).children((!s.connected.is_empty()).then_some(rows)).child(connect),
         t,
     ))
 }

@@ -8,6 +8,7 @@ use super::jobs::{busy, employer, job_name, score_chip, standing};
 use super::look::{self, Look, On, READ_W, Tone, space, ty};
 use super::notices;
 use crate::chat::{self, ChatMessage};
+use crate::opencode;
 use crate::state::{Phase, State};
 
 const STARTERS: &[&str] = &["Find the best 10 jobs for my CV", "Find remote roles in London", "Look for jobs at Monzo, Wise or Stripe", "Which of my saved jobs fits me best?"];
@@ -52,9 +53,9 @@ fn empty(s: &State, t: &Look) -> El {
         let b = look::secondary(*words, On::Canvas).disabled(!can).build(t).key(format!("starter-{i}"));
         if can { b.on_press(move |s: &mut State| chat::send(s, (*words).to_owned())) } else { b }
     });
-    let about = match (&s.phase, s.signed_in) {
+    let about = match (&s.phase, s.signed_in()) {
         (Phase::Starting, _) => "The assistant is starting up. Once it is ready, ask it anything about your search.",
-        (Phase::Ready, false) => "Sign in with ChatGPT first, then ask it anything about your search.",
+        (Phase::Ready, false) => "Connect an AI account first, then ask it anything about your search.",
         _ => "It looks on the boards of the employers you name and the job sites you ticked, checks each new job against your CV, and brings back the best fits.",
     };
     col()
@@ -161,7 +162,7 @@ fn composer(s: &State, t: &Look) -> El {
     let send = look::primary("Send").small().disabled(!can).build(t).key("chat-send");
     let send = if can { send.on_press(|s: &mut State| chat::send(s, s.chat_input.text.clone())) } else { send };
     let model = look::secondary(chat::model_name(s), On::Sheet)
-        .icon(look::CHATGPT)
+        .icon(look::provider_icon(s.model.as_ref().map_or("openai", |m| m.provider.as_str())))
         .icon_end(&icons::CHEVRON_DOWN)
         .small()
         .disabled(s.models.is_empty())
@@ -196,19 +197,37 @@ pub fn overlays(s: &State, t: &Look) -> Vec<El> {
     s.model_menu.then(|| model_menu(s, t)).into_iter().collect()
 }
 
-/// The models there are, in a small menu that pops up from the model button. A click outside it
-/// or Escape closes it.
+/// The tallest the model menu's list grows before it scrolls.
+const MENU_MAX: f32 = 400.0;
+
+/// The models there are, in a small menu that pops up from the model button, grouped by
+/// provider when more than one is connected. A click outside it or Escape closes it.
 fn model_menu(s: &State, t: &Look) -> El {
-    let items = s.models.iter().map(|(id, name)| {
-        let pick = id.clone();
-        look::menu_item(Some(look::CHATGPT), name, s.model.as_deref() == Some(id.as_str()), t).key(format!("model-{id}")).on_press(move |s: &mut State| chat::set_model(s, &pick))
-    });
-    look::menu(240.0, t)
+    let mut providers: Vec<&str> = Vec::new();
+    for (m, _) in &s.models {
+        if !providers.contains(&m.provider.as_str()) {
+            providers.push(&m.provider);
+        }
+    }
+    let grouped = providers.len() > 1;
+    // Rows are 30 high and headings about 24, with 2 between: past MENU_MAX it scrolls.
+    let tall = s.models.len() as f32 * (look::CONTROL_H_SMALL + 2.0) + providers.len() as f32 * 26.0;
+    let mut list = col().w_full().gap(2.0);
+    for provider in &providers {
+        list = list.child(look::menu_heading(if grouped { opencode::provider_name(provider) } else { "Model" }, t));
+        for (m, name) in s.models.iter().filter(|(m, _)| m.provider == *provider) {
+            let pick = m.clone();
+            let item = look::menu_item(Some(look::provider_mark(provider, look::ICON_SMALL, t)), name, s.model.as_ref() == Some(m), t)
+                .key(format!("model-{}/{}", m.provider, m.id))
+                .on_press(move |s: &mut State| chat::set_model(s, &pick));
+            list = list.child(item);
+        }
+    }
+    look::menu(256.0, t)
         .key("model-menu")
         .role("menu")
         .label("Model")
         .anchored("model-picker", rune::Side::Top, rune::Align::End, 6.0)
         .modal(true, |s: &mut State| s.model_menu = false)
-        .child(look::line("Model", ty::META_STRONG, t.c.hint).px(space::S).pt(space::XS).pb(2.0))
-        .children(items)
+        .child(if tall > MENU_MAX { col().w_full().h(MENU_MAX).child(look::scroll_area("model-menu-scroll", list, t)) } else { list })
 }
