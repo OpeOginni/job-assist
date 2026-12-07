@@ -154,12 +154,10 @@ The name "Job Search Assistant" is a working name until the owner picks one.
 
 ## 10. Models and providers (built on 2026-12-07)
 
-- **Four AI accounts, all through OpenCode's own `/api/integration` endpoints.** The app keeps no
+- **Three AI accounts, all through OpenCode's own `/api/integration` endpoints.** The app keeps no
   tokens or keys and runs no sign-in server of its own. They are listed once, in
   `opencode::PROVIDERS`:
   - ChatGPT (`openai`): sign in in the browser (`chatgpt-token-sharing`).
-  - OpenCode (`opencode`): sign in in the browser at opencode.ai/console (`device`). The page
-    may ask for a code, so the app shows it while it waits.
   - OpenRouter (`openrouter`) and OpenCode Go (`opencode-go`): paste an API key. The field clears as
     soon as the key is sent and the key is never shown again. OpenCode does not check the key
     when it is saved; a bad key shows up as a failed run.

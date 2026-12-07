@@ -59,7 +59,6 @@ pub struct Provider {
 /// The AI accounts the app offers, in the order it shows them.
 pub const PROVIDERS: &[Provider] = &[
     Provider { id: "openai", name: "ChatGPT", connect: Connect::OAuth { method: "chatgpt-token-sharing", server: None } },
-    Provider { id: "opencode", name: "OpenCode", connect: Connect::OAuth { method: "device", server: Some("https://opencode.ai/console") } },
     Provider { id: "openrouter", name: "OpenRouter", connect: Connect::Key },
     Provider { id: "opencode-go", name: "OpenCode Go", connect: Connect::Key },
 ];

@@ -108,16 +108,21 @@ pub fn connect(s: &State, t: &Look) -> El {
     let browser_signin = |id: &str| matches!(opencode::provider(id).map(|p| p.connect), Some(Connect::OAuth { .. }));
 
     // Sign in in the browser: the first one offered is the step's primary button.
-    let mut oauth = row().w_full().gap(space::M).center_y().flex_wrap();
-    for (i, p) in PROVIDERS.iter().filter(|p| browser_signin(p.id) && !s.connected.iter().any(|c| c == p.id)).enumerate() {
-        let label = format!("Sign in with {}", p.name);
-        let button = if i == 0 { look::primary(label) } else { look::secondary(label, On::Sheet) };
-        let id = p.id;
-        let button = button.icon(look::provider_icon(id));
-        let busy = waiting.is_some_and(|(w, _)| w == id);
-        let button = button.busy(busy).disabled(waiting.is_some() && !busy).build(t).key(format!("connect-{id}"));
-        oauth = oauth.child(if waiting.is_some() { button } else { button.on_press(move |s: &mut State| state::connect_oauth(s, id)) });
-    }
+    let oauth_providers: Vec<_> = PROVIDERS.iter().filter(|p| browser_signin(p.id) && !s.connected.iter().any(|c| c == p.id)).collect();
+    let has_oauth = !oauth_providers.is_empty();
+    let oauth = has_oauth.then(|| {
+        let mut r = row().w_full().gap(space::M).center_y().flex_wrap();
+        for (i, p) in oauth_providers.into_iter().enumerate() {
+            let label = format!("Sign in with {}", p.name);
+            let button = if i == 0 { look::primary(label) } else { look::secondary(label, On::Sheet) };
+            let id = p.id;
+            let button = button.icon(look::provider_icon(id));
+            let busy = waiting.is_some_and(|(w, _)| w == id);
+            let button = button.busy(busy).disabled(waiting.is_some() && !busy).build(t).key(format!("connect-{id}"));
+            r = r.child(if waiting.is_some() { button } else { button.on_press(move |s: &mut State| state::connect_oauth(s, id)) });
+        }
+        r
+    });
     let browser = waiting.filter(|(p, _)| browser_signin(p)).map(|(_, code)| {
         col().w_full().gap(space::XS).child(look::hint("Finish signing in in the browser, then come back.", t)).children(code.map(|code| {
             let code = code.strip_prefix("Enter code:").map_or(code, str::trim);
@@ -130,16 +135,20 @@ pub fn connect(s: &State, t: &Look) -> El {
     });
 
     // Or paste an API key.
-    let divider = row()
-        .w_full()
-        .gap(space::M)
-        .center_y()
-        .child(el().grow(1.0).h(1.0).fill(t.c.line).a11y_hidden())
-        .child(look::meta("Or use an API key", t).w_fit())
-        .child(el().grow(1.0).h(1.0).fill(t.c.line).a11y_hidden());
+    let divider = has_oauth.then(|| {
+        row()
+            .w_full()
+            .gap(space::M)
+            .center_y()
+            .child(el().grow(1.0).h(1.0).fill(t.c.line).a11y_hidden())
+            .child(look::meta("Or use an API key", t).w_fit())
+            .child(el().grow(1.0).h(1.0).fill(t.c.line).a11y_hidden())
+    });
     let pills = row().gap(space::S).flex_wrap().children(PROVIDERS.iter().filter(|p| p.connect == Connect::Key).map(|p| {
         let id = p.id;
-        look::choice(p.name, s.key_provider == id, t).key(format!("key-{id}")).on_press(move |s: &mut State| s.key_provider = id)
+        look::choice_with_icon(p.name, look::provider_icon(id), s.key_provider == id, t)
+            .key(format!("key-{id}"))
+            .on_press(move |s: &mut State| s.key_provider = id)
     }));
     let name = opencode::provider_name(s.key_provider);
     let saving = waiting.is_some_and(|(p, _)| !browser_signin(p));
@@ -160,9 +169,9 @@ pub fn connect(s: &State, t: &Look) -> El {
     col()
         .w_full()
         .gap(space::M)
-        .child(oauth)
+        .children(oauth)
         .children(browser)
-        .child(divider)
+        .children(divider)
         .child(pills)
         .child(key_row)
         .child(look::meta("The key stays on this computer with the assistant's engine and is never shown again.", t))

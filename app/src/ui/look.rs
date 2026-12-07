@@ -640,7 +640,17 @@ pub fn menu_item(mark: Option<El>, label: &str, picked: bool, t: &Look) -> El {
 /// An answer option: a pill with a radio ring. At rest it is filled and outlined so it never
 /// blends into the sheet; picked, it turns cobalt and the ring fills with a check.
 pub fn choice(label: &str, picked: bool, t: &Look) -> El {
+    choice_inner(label, None, picked, t)
+}
+
+/// An answer option with a small icon before the label (e.g. a provider mark).
+pub fn choice_with_icon(label: &str, i: &'static Icon, picked: bool, t: &Look) -> El {
+    choice_inner(label, Some(i), picked, t)
+}
+
+fn choice_inner(label: &str, i: Option<&'static Icon>, picked: bool, t: &Look) -> El {
     let c = &t.c;
+    let fg = if picked { c.accent } else { c.ink };
     let ring = if picked {
         el().size(18.0, 18.0).radius(9.0).center().fill(c.accent).child(glyph(&icons::CHECK, ICON_SMALL - 2.0, c.sheet).icon_stroke_scale(1.4))
     } else {
@@ -654,11 +664,12 @@ pub fn choice(label: &str, picked: bool, t: &Look) -> El {
         .h(CONTROL_H)
         .pl(10.0)
         .pr(16.0)
-        .gap(10.0)
+        .gap(8.0)
         .center_y()
         .radius(CONTROL_H / 2.0)
         .child(ring)
-        .child(text(label.to_owned()).font(ty::LABEL).color(if picked { c.accent } else { c.ink }).single_line())
+        .children(i.map(|i| glyph(i, ICON_SMALL, fg)))
+        .child(text(label.to_owned()).font(ty::LABEL).color(fg).single_line())
         .focus_ring(2.0, 2.0, c.accent);
     if picked {
         e.fill(c.accent_tint).border(1.5, c.accent)
