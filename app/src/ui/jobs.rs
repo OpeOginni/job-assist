@@ -129,8 +129,8 @@ fn employer(job: &Job) -> String {
 /// Where a job stands, in a tone, an icon and a few words, for lists.
 pub fn standing(s: &State, job: &Job, score: Option<&Score>) -> (Tone, &'static Icon, String) {
     if let Some(run) = s.run_for(&job.id) {
-        let tone = if run.status == "Waiting for your answer" { Tone::Accent } else { Tone::Quiet };
-        return (tone, &icons::MESSAGE_CIRCLE_QUESTION_MARK, run.status.clone());
+        let tone = if s.waiting(run) { Tone::Accent } else { Tone::Quiet };
+        return (tone, &icons::MESSAGE_CIRCLE_QUESTION_MARK, s.status_of(run));
     }
     match (job.status.as_str(), score) {
         ("scored", Some(score)) if score.error.is_none() => (band_tone(score), band_icon(score), score.band().to_owned()),
@@ -144,7 +144,7 @@ pub fn standing(s: &State, job: &Job, score: Option<&Score>) -> (Tone, &'static 
 
 /// Whether the job's row should show a spinner: the assistant is working on it, not waiting.
 pub fn busy(s: &State, job: &Job) -> bool {
-    s.run_for(&job.id).is_some_and(|r| r.status != "Waiting for your answer")
+    s.run_for(&job.id).is_some_and(|r| !s.waiting(r))
 }
 
 /// Words for a status the app may not know yet. Known later ones get proper words; anything
@@ -247,7 +247,7 @@ fn detail(s: &State, job: &Job, score: Option<&Score>, t: &Look) -> El {
         return content.children(asked);
     }
     if let Some(run) = run {
-        return content.child(working(run, t));
+        return content.child(working(s, run, t));
     }
     let content = content.children(super::documents::sections(s, job, t));
     match (job.status.as_str(), score) {
@@ -304,8 +304,8 @@ fn detail_header(s: &State, job: &Job, score: Option<&Score>, t: &Look) -> El {
 }
 
 /// While the assistant works on the job: what it is doing now, and that the person can carry on.
-fn working(run: &Run, t: &Look) -> El {
-    let waiting = run.status == "Waiting for your answer";
+fn working(s: &State, run: &Run, t: &Look) -> El {
+    let waiting = s.waiting(run);
     let mark = if waiting {
         look::icon_dot(&icons::MESSAGE_CIRCLE_QUESTION_MARK, Tone::Accent, t)
     } else {
@@ -325,7 +325,7 @@ fn working(run: &Run, t: &Look) -> El {
                 .min_w(0.0)
                 .gap(2.0)
                 .pt(7.0)
-                .child(look::words(run.status.clone(), ty::BODY_STRONG, t.c.ink))
+                .child(look::words(s.status_of(run), ty::BODY_STRONG, t.c.ink))
                 .child(look::body_2(
                     if waiting {
                         "The assistant needs an answer from you before it can carry on. Answer the question at the top of the screen."

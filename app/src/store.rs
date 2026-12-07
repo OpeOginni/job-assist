@@ -1,6 +1,8 @@
 //! The person's data as plain files the skills can read. See DECISIONS.md, section 3.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard};
 
 use serde_json::Value;
 
@@ -135,10 +137,44 @@ pub fn write_text(path: &Path, text: &str) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
+    replace_file(path, text.as_bytes())
+}
+
+/// Like `write_json`, but only into a folder that is already there: a job deleted meanwhile is
+/// not made again.
+pub fn write_json_in_place<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
+    let text = serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;
+    replace_file(path, text.as_bytes())
+}
+
+/// Writes a temporary file with a name no other write shares, then renames it over `path`.
+/// Fails when the folder is gone.
+pub fn replace_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let tmp = temp_name(path);
+    if let Err(e) = std::fs::write(&tmp, bytes) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("{}: {e}", path.display()));
+    }
+    std::fs::rename(&tmp, path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("{}: {e}", path.display())
+    })
+}
+
+fn temp_name(path: &Path) -> PathBuf {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
     let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".tmp");
-    std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+    tmp.push(format!(".{}-{}.tmp", std::process::id(), COUNTER.fetch_add(1, Ordering::Relaxed)));
+    PathBuf::from(tmp)
+}
+
+/// Held around every read-change-write of a `job.json`, so two changes never undo each other.
+static JOB_LOCK: Mutex<()> = Mutex::new(());
+/// The same for `answers.json`.
+static ANSWERS_LOCK: Mutex<()> = Mutex::new(());
+
+fn lock(m: &Mutex<()>) -> MutexGuard<'_, ()> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 impl Paths {
@@ -167,18 +203,41 @@ impl Paths {
         read_json(&self.data.join("answers.json")).unwrap_or_default()
     }
 
+    /// Keeps an answer. A file that cannot be read is an error, never an empty list, so a bad
+    /// read cannot wipe the answers. The same answer to the same question for the same job is
+    /// kept once.
     pub fn add_answer(&self, question: &str, answer: &str, job_id: Option<String>) -> Result<(), String> {
-        let mut answers = self.load_answers();
-        let id = format!("a{}", answers.len() + 1);
-        answers.push(Answer { id, question: question.into(), answer: answer.into(), date: today(), job_id });
-        write_json(&self.data.join("answers.json"), &answers)
+        let _guard = lock(&ANSWERS_LOCK);
+        let path = self.data.join("answers.json");
+        let mut answers: Vec<Answer> = match std::fs::read_to_string(&path) {
+            Ok(text) => serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(e) => return Err(format!("{}: {e}", path.display())),
+        };
+        if answers.iter().any(|a| a.question == question && a.answer == answer && a.job_id == job_id) {
+            return Ok(());
+        }
+        let next = answers.iter().filter_map(|a| a.id.strip_prefix('a')?.parse::<u64>().ok()).max().unwrap_or(0) + 1;
+        answers.push(Answer { id: format!("a{next}"), question: question.into(), answer: answer.into(), date: today(), job_id });
+        write_json(&path, &answers)
     }
 
     pub fn save_job(&self, job: &Job) -> Result<(), String> {
         if !crate::paths::job_id_ok(&job.id) {
             return Err(format!("{:?} is not a job folder", job.id));
         }
+        let _guard = lock(&JOB_LOCK);
         write_json(&self.job_dir(&job.id).join("job.json"), job)
+    }
+
+    /// Reads, changes and writes a job's `job.json` while no other change can. Fails when the
+    /// job is gone, and never makes its folder again.
+    pub fn update_job(&self, id: &str, change: impl FnOnce(&mut Job)) -> Result<Job, String> {
+        let _guard = lock(&JOB_LOCK);
+        let mut job = self.load_job(id)?;
+        change(&mut job);
+        write_json_in_place(&self.job_dir(id).join("job.json"), &job)?;
+        Ok(job)
     }
 
     /// The job in folder `id`. Its id is the folder's name, whatever `job.json` says, so a copied
@@ -205,9 +264,7 @@ impl Paths {
     /// Records a conversation as this job's. Fails when the job is gone, so a conversation started
     /// for a job deleted meanwhile is not kept, and its folder is not made again.
     pub fn add_session(&self, job_id: &str, session: &str) -> Result<(), String> {
-        let mut job = self.load_job(job_id)?;
-        job.sessions.push(session.to_owned());
-        self.save_job(&job)
+        self.update_job(job_id, |job| job.sessions.push(session.to_owned())).map(drop)
     }
 
     /// A job added before its employer and role were known gets a readable name once they are.
@@ -223,6 +280,7 @@ impl Paths {
         job.id = new.clone();
         self.save_job(job)?;
         // Answers given while scoring point at the job they were given for.
+        let _guard = lock(&ANSWERS_LOCK);
         let mut answers = self.load_answers();
         if answers.iter().any(|a| a.job_id.as_deref() == Some(old.as_str())) {
             for answer in answers.iter_mut().filter(|a| a.job_id.as_deref() == Some(old.as_str())) {
@@ -676,5 +734,57 @@ mod tests {
         let (snippet, matches) = snippet(&text, &["café".into()]);
         assert!(snippet.starts_with('…') && snippet.ends_with('…'), "{snippet}");
         assert_eq!(matches.iter().map(|r| &snippet[r.clone()]).collect::<Vec<_>>(), ["café", "Café"]);
+    }
+
+    #[test]
+    fn answers_are_never_wiped_or_doubled() {
+        let paths = temp_paths();
+        let file = paths.data.join("answers.json");
+        paths.add_answer("Why?", "Because", Some("j1".into())).unwrap();
+        paths.add_answer("Why?", "Because", Some("j1".into())).unwrap();
+        assert_eq!(paths.load_answers().len(), 1, "a retried direction is kept once");
+        paths.add_answer("Why?", "Because", Some("j2".into())).unwrap();
+        paths.add_answer("SQL?", "Yes", None).unwrap();
+        assert_eq!(paths.load_answers().iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["a1", "a2", "a3"]);
+
+        // After a deletion, new ids follow the highest one, never an id still in use.
+        let mut answers = paths.load_answers();
+        answers.remove(0);
+        write_json(&file, &answers).unwrap();
+        paths.add_answer("More?", "No", None).unwrap();
+        assert_eq!(paths.load_answers().iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["a2", "a3", "a4"]);
+
+        // A file that cannot be read is an error and stays as it is.
+        std::fs::write(&file, "[{ broken").unwrap();
+        assert!(paths.add_answer("Again?", "Yes", None).is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "[{ broken");
+    }
+
+    #[test]
+    fn writes_never_share_a_temporary_file() {
+        let paths = temp_paths();
+        let job = Job { id: "Acme-Analyst-1a2b".into(), status: "new".into(), ..Job::default() };
+        paths.save_job(&job).unwrap();
+        let path = paths.job_dir(&job.id).join("job.json");
+        assert_ne!(temp_name(&path), temp_name(&path));
+
+        // Many changes at once: none is lost, and no temporary file is left behind.
+        std::thread::scope(|scope| {
+            for i in 0..16 {
+                let paths = &paths;
+                let id = job.id.clone();
+                scope.spawn(move || paths.add_session(&id, &format!("ses{i}")).unwrap());
+            }
+        });
+        assert_eq!(paths.load_job(&job.id).unwrap().sessions.len(), 16);
+        let names: Vec<String> = std::fs::read_dir(paths.job_dir(&job.id)).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        assert_eq!(names, ["job.json"]);
+
+        // A job deleted meanwhile is not made again.
+        std::fs::remove_dir_all(paths.job_dir(&job.id)).unwrap();
+        assert!(paths.add_session(&job.id, "late").is_err());
+        assert!(paths.update_job(&job.id, |j| j.pinned = true).is_err());
+        assert!(write_json_in_place(&paths.job_dir(&job.id).join("cv.json"), &1).is_err());
+        assert!(!paths.job_dir(&job.id).exists());
     }
 }

@@ -1,11 +1,15 @@
 //! Preparing an application: from a scored job to a tailored CV and cover letter, with every line
 //! checked against what the person gave, then turned into PDFs (DECISIONS.md, sections 4 and 9).
 //! Runs on a thread like scoring does; each step shows as the job's status text.
+//!
+//! The writer works on the files in the job's folder. Until every check has passed, those files
+//! are not the person's documents: a run that fails puts back the ones the last good run left.
 
 use std::collections::HashSet;
+use std::path::Path;
 
 use jsa_checks::{Finding, Sources, check_claims, check_voice};
-use jsa_doc::{CvDoc, LetterDoc};
+use jsa_doc::{Claim, CvDoc, LetterDoc, Sourced};
 use jsa_render::{Paper, render_cv, render_letter};
 use rune::{AppHandle, Pixels};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -14,13 +18,16 @@ use serde_json::{Value, json};
 use crate::opencode::Client;
 use crate::paths::Paths;
 use crate::state::{Run, State};
-use crate::store::{self, HistoryEntry, Job, Profile, read_json, write_json};
+use crate::store::{self, HistoryEntry, Job, Profile, read_json, replace_file, write_json_in_place};
 
 /// The question a typed direction is saved under, so a fact stated in it can be cited.
 pub const DIRECTION_QUESTION: &str = "Your direction for this application";
 
 const WRITER: &[&str] = &["ja-tailor-cv", "ja-voice"];
 const LETTER: &[&str] = &["ja-cover-letter", "ja-voice"];
+
+/// What a good run leaves in the job's folder. A failed run puts these back as they were.
+const OUTPUT: &[&str] = &["cv.json", "letter.json", "left_out.json", "documents.json", "cv.pdf", "letter.pdf"];
 
 /// The documents of the job on screen, as page images, and what was left out of them.
 pub struct Preview {
@@ -30,12 +37,39 @@ pub struct Preview {
     pub left_out: Vec<LeftOut>,
 }
 
+/// Why preparing a job did not finish, and the direction it was given, for "Try again".
+#[derive(Clone, Debug, PartialEq)]
+pub struct Failed {
+    pub job_id: String,
+    pub problem: String,
+    pub direction: Option<String>,
+}
+
 /// A statement the app took out because nothing the person gave backs it up.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct LeftOut {
     pub document: String,
     pub text: String,
     pub problem: String,
+}
+
+/// How the PDFs were made (`documents.json`), so the pages on screen match them exactly.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+struct Made {
+    /// "a4" or "letter".
+    paper: String,
+    date: String,
+}
+
+impl Made {
+    fn now(profile: &Profile) -> Made {
+        let paper = if matches!(paper(profile), Paper::Letter) { "letter" } else { "a4" };
+        Made { paper: paper.into(), date: letter_date() }
+    }
+
+    fn paper(&self) -> Paper {
+        if self.paper == "letter" { Paper::Letter } else { Paper::A4 }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -85,42 +119,48 @@ pub fn start(s: &mut State, job_id: &str, direction: Option<String>) {
         s.error = Some(format!("Your change could not be saved: {e}"));
         return;
     }
-    s.prepare_failed.retain(|(id, _)| id != job_id);
+    s.prepare_failed.retain(|f| f.job_id != job_id);
     s.runs.push(Run { job_id: job_id.to_owned(), session: String::new(), status: "Starting".into() });
     let work = Work { client, paths: s.paths.clone(), model, id: job_id.to_owned(), handle, sessions: Default::default() };
     std::thread::spawn(move || {
         let result = run(&work, direction.as_deref());
         // The job was deleted while the assistant worked: its conversations go too.
-        if work.paths.load_job(&work.id).is_err() {
+        if work.gone() {
             for session in work.sessions.borrow().iter() {
                 let _ = work.client.delete_session(session);
             }
         }
         let id = work.id.clone();
-        work.handle.update(move |s, _| finish(s, &id, result));
+        work.handle.update(move |s, _| finish(s, &id, direction, result));
     });
 }
 
-fn finish(s: &mut State, job_id: &str, result: Result<(), String>) {
+fn finish(s: &mut State, job_id: &str, direction: Option<String>, result: Result<(), String>) {
     s.runs.retain(|r| r.job_id != job_id);
     s.steps.retain(|(id, _)| id != job_id);
-    let Ok(mut job) = s.paths.load_job(job_id) else {
+    if s.paths.load_job(job_id).is_err() {
         s.reload_jobs();
         return;
-    };
+    }
     match result {
         Ok(()) => {
-            job.status = "ready".into();
-            job.history.push(HistoryEntry { date: store::today(), status: job.status.clone(), note: "CV and cover letter ready".into() });
-            if let Err(e) = s.paths.save_job(&job) {
+            let saved = s.paths.update_job(job_id, |job| {
+                job.status = "ready".into();
+                job.history.push(HistoryEntry { date: store::today(), status: job.status.clone(), note: "CV and cover letter ready".into() });
+            });
+            if let Err(e) = saved {
                 s.error = Some(e);
             }
-            s.direction = rune::TextEdit::default();
+            // The "Change something" box holds the selected job's draft only.
+            if s.selected.as_deref() == Some(job_id) {
+                s.direction = rune::TextEdit::default();
+            }
         }
-        Err(e) => s.prepare_failed.push((job_id.to_owned(), e)),
+        Err(problem) => s.prepare_failed.push(Failed { job_id: job_id.to_owned(), problem, direction }),
     }
     s.reload_jobs();
     if s.selected.as_deref() == Some(job_id) {
+        // Shows the new documents, or the ones put back, or none when there are none.
         show(s, job_id);
     }
 }
@@ -136,6 +176,15 @@ struct Work {
 }
 
 impl Work {
+    fn dir(&self) -> std::path::PathBuf {
+        self.paths.job_dir(&self.id)
+    }
+
+    /// The job was deleted meanwhile.
+    fn gone(&self) -> bool {
+        !self.dir().join("job.json").is_file()
+    }
+
     fn step(&self, text: &'static str) {
         let id = self.id.clone();
         self.handle.update(move |s, _| {
@@ -149,6 +198,9 @@ impl Work {
 
     /// A new conversation, recorded in the job's folder so it is deleted with the job.
     fn session(&self, title: &str) -> Result<String, String> {
+        if self.gone() {
+            return Err("The job is gone.".into());
+        }
         let session = self.client.create_session(&format!("{title} {}", self.id), &self.model, json!({ "jobID": self.id, "kind": "prepare" }))?;
         if let Err(e) = self.paths.add_session(&self.id, &session) {
             let _ = self.client.delete_session(&session);
@@ -183,7 +235,7 @@ impl Work {
 
     /// Reads a document the writer wrote. One that does not parse is sent back once.
     fn read<T: DeserializeOwned>(&self, writer: &str, doc: Doc, skills: &[&str]) -> Result<T, String> {
-        let path = self.paths.job_dir(&self.id).join(doc.file());
+        let path = self.dir().join(doc.file());
         match read_json(&path) {
             Ok(value) => Ok(value),
             Err(e) => {
@@ -194,7 +246,9 @@ impl Work {
     }
 
     fn documents(&self, writer: &str) -> Result<(CvDoc, LetterDoc), String> {
-        Ok((self.read(writer, Doc::Cv, WRITER)?, self.read(writer, Doc::Letter, LETTER)?))
+        let (cv, letter) = (self.read(writer, Doc::Cv, WRITER)?, self.read(writer, Doc::Letter, LETTER)?);
+        complete(&cv, &letter)?;
+        Ok((cv, letter))
     }
 
     /// The app's own checks, then a second reading by the model in a fresh conversation.
@@ -207,30 +261,26 @@ impl Work {
             out.extend(check_voice(&claims, &own).into_iter().map(|finding| Found { doc, claim: false, finding }));
         }
 
-        let file = self.paths.job_dir(&self.id).join("verify.json");
+        let file = self.dir().join("verify.json");
         let _ = std::fs::remove_file(&file);
         let session = self.session("Check")?;
         self.ask(&session, &format!("Check the documents for the job in jobs/{}/.", self.id), &["ja-verify"])?;
         let verify: Verify = read_json(&file).map_err(|_| "The second reading of your documents did not finish. Please try again.".to_owned())?;
-        for (doc, claims, items) in [(Doc::Cv, cv.claims(), verify.cv), (Doc::Letter, letter.claims(), verify.letter)] {
-            for item in items {
-                if let Some(path) = claim_path(&claims, &item.path, &item.text) {
-                    out.push(Found { doc, claim: true, finding: Finding { path, text: item.text, problem: item.problem } });
-                }
-            }
-        }
+        out.extend(second_reading(cv, letter, verify)?);
         Ok(out)
     }
 }
 
-#[derive(Deserialize, Default)]
-#[serde(default)]
+/// What `ja-verify` writes. Both lists must be there and nothing else, so a file written in
+/// another shape fails instead of passing as "no problems".
+#[derive(Deserialize, Debug)]
+#[serde(deny_unknown_fields)]
 struct Verify {
     cv: Vec<VerifyItem>,
     letter: Vec<VerifyItem>,
 }
 
-#[derive(Deserialize, Default)]
+#[derive(Deserialize, Default, Debug)]
 #[serde(default)]
 struct VerifyItem {
     path: String,
@@ -238,9 +288,85 @@ struct VerifyItem {
     problem: String,
 }
 
+/// The second reading's findings, each tied to a statement of its document. One that points at
+/// no statement fails the whole check: a problem must never be dropped unseen.
+fn second_reading(cv: &CvDoc, letter: &LetterDoc, verify: Verify) -> Result<Vec<Found>, String> {
+    let mut out = Vec::new();
+    for (doc, claims, items) in [(Doc::Cv, cv.claims(), verify.cv), (Doc::Letter, letter.claims(), verify.letter)] {
+        for item in items {
+            let Some(claim) = claim_for(&claims, &item.path, &item.text) else {
+                return Err(format!(
+                    "The second reading of your {} pointed at a line we could not find ({:?}). Please try again.",
+                    doc.name().to_lowercase(),
+                    item.path
+                ));
+            };
+            out.push(Found { doc, claim: true, finding: Finding { path: claim.path.clone(), text: claim.text.clone(), problem: item.problem } });
+        }
+    }
+    Ok(out)
+}
+
+/// A CV with a name and something under it, and a letter with something to say.
+fn complete(cv: &CvDoc, letter: &LetterDoc) -> Result<(), String> {
+    let said = |s: &Sourced| !s.text.trim().is_empty();
+    if cv.name.text.trim().is_empty() {
+        return Err("Your CV came out without your name. Please try again.".into());
+    }
+    let content = cv.sections.iter().any(|section| {
+        section.lines.iter().any(said) || section.entries.iter().any(|e| !e.title.trim().is_empty() || !e.org.trim().is_empty() || e.bullets.iter().any(said))
+    });
+    if !content {
+        return Err("Your CV came out with nothing under your name. Please try again.".into());
+    }
+    if !letter.paragraphs.iter().flatten().any(said) {
+        return Err("Your cover letter came out with nothing in it. Please try again.".into());
+    }
+    Ok(())
+}
+
+/// A wording problem that must never reach a PDF: a hidden character, a leftover placeholder,
+/// or a chat assistant's words. Matched on `check_voice`'s wording; a test holds the two together.
+fn hard(f: &Finding) -> bool {
+    ["hidden or zero-width character", "leftover placeholder", "chat-assistant wording"].iter().any(|p| f.problem.contains(p))
+}
+
+/// The output files as they were before a run, put back when the run fails.
+struct Snapshot(Vec<(&'static str, Option<Vec<u8>>)>);
+
+impl Snapshot {
+    fn take(dir: &Path) -> Snapshot {
+        Snapshot(OUTPUT.iter().map(|f| (*f, std::fs::read(dir.join(f)).ok())).collect())
+    }
+
+    /// Puts every file back, or removes it when there was none. Nothing when the job is gone.
+    fn restore(&self, dir: &Path) {
+        if !dir.join("job.json").is_file() {
+            return;
+        }
+        for (file, bytes) in &self.0 {
+            let path = dir.join(file);
+            match bytes {
+                Some(bytes) => drop(replace_file(&path, bytes)),
+                None => drop(std::fs::remove_file(&path)),
+            }
+        }
+    }
+}
+
 fn run(w: &Work, direction: Option<&str>) -> Result<(), String> {
+    let dir = w.dir();
+    let before = Snapshot::take(&dir);
+    let result = prepare(w, direction);
+    if result.is_err() {
+        before.restore(&dir);
+    }
+    result
+}
+
+fn prepare(w: &Work, direction: Option<&str>) -> Result<(), String> {
     let id = &w.id;
-    let dir = w.paths.job_dir(id);
+    let dir = w.dir();
     let with_direction = |text: String| match direction {
         Some(d) => format!("{text} The person's direction: {d}"),
         None => text,
@@ -256,7 +382,7 @@ fn run(w: &Work, direction: Option<&str>) -> Result<(), String> {
     w.read::<CvDoc>(&writer, Doc::Cv, WRITER)?;
     w.step("Writing your cover letter");
     w.ask(&writer, &with_direction(format!("Write the cover letter for the job in jobs/{id}/.")), LETTER)?;
-    w.read::<LetterDoc>(&writer, Doc::Letter, LETTER)?;
+    w.documents(&writer)?;
 
     w.step("Making it sound like you");
     let voice = w.session("Voice")?;
@@ -276,11 +402,36 @@ fn run(w: &Work, direction: Option<&str>) -> Result<(), String> {
         }
     }
 
-    // What still cannot be backed up is taken out by the app itself.
+    // What still cannot be backed up, or must never be printed, is taken out by the app itself.
+    let left_out = take_out(&dir, &found)?;
+    // Straight from the files: the writer is not asked again after the checks.
+    let cv: CvDoc = read_json(&dir.join("cv.json"))?;
+    let letter: LetterDoc = read_json(&dir.join("letter.json"))?;
+    complete(&cv, &letter)?;
+    let sources = Sources::load(&w.paths.data, &job.company, &job.title).map_err(|e| e.to_string())?;
+    final_check(&cv, &letter, &sources, &voice_reference(&w.paths, &job))?;
+
+    w.step("Making the PDFs");
+    let made = Made::now(&w.paths.load_profile());
+    let cv_pdf = render_cv(&cv, made.paper()).map_err(|e| format!("Your CV could not be made into a PDF: {e}"))?;
+    let letter_pdf = render_letter(&letter, &cv, &made.date, made.paper()).map_err(|e| format!("Your cover letter could not be made into a PDF: {e}"))?;
+    if w.gone() {
+        return Err("The job is gone.".into());
+    }
+    replace_file(&dir.join("cv.pdf"), &cv_pdf.pdf)?;
+    replace_file(&dir.join("letter.pdf"), &letter_pdf.pdf)?;
+    write_json_in_place(&dir.join("left_out.json"), &left_out)?;
+    write_json_in_place(&dir.join("documents.json"), &made)
+}
+
+/// Takes out of the files every statement with a claim problem or a hard wording problem, and
+/// returns what was taken out.
+fn take_out(dir: &Path, found: &[Found]) -> Result<Vec<LeftOut>, String> {
     let mut left_out = Vec::new();
     for doc in [Doc::Cv, Doc::Letter] {
         let mut seen = HashSet::new();
-        let bad: Vec<&Finding> = found.iter().filter(|f| f.claim && f.doc == doc).map(|f| &f.finding).filter(|f| seen.insert(f.path.clone())).collect();
+        let bad: Vec<&Finding> =
+            found.iter().filter(|f| f.doc == doc && (f.claim || hard(&f.finding))).map(|f| &f.finding).filter(|f| seen.insert(f.path.clone())).collect();
         if bad.is_empty() {
             continue;
         }
@@ -288,24 +439,28 @@ fn run(w: &Work, direction: Option<&str>) -> Result<(), String> {
         let mut value: Value = read_json(&file)?;
         let paths: Vec<&str> = bad.iter().map(|f| f.path.as_str()).collect();
         remove_statements(&mut value, &paths).map_err(|part| {
-            format!("Your {} names {part} that we could not match to your CV or answers. Check your CV on the Profile screen, then try again.", doc.name().to_lowercase())
+            format!(
+                "Your {} has {part} that we could not match to your CV or answers, or that holds text that is not yours. Check your CV on the Profile screen, then try again.",
+                doc.name().to_lowercase()
+            )
         })?;
-        write_json(&file, &value)?;
+        write_json_in_place(&file, &value)?;
         left_out.extend(bad.iter().map(|f| LeftOut { document: doc.name().into(), text: f.text.clone(), problem: f.problem.clone() }));
     }
-    write_json(&dir.join("left_out.json"), &left_out)?;
-    let (cv, letter) = w.documents(&writer)?;
-    let sources = Sources::load(&w.paths.data, &job.company, &job.title).map_err(|e| e.to_string())?;
-    if !check_claims(&cv.claims(), &sources).is_empty() || !check_claims(&letter.claims(), &sources).is_empty() {
-        return Err("Some lines still could not be matched to your CV or answers. Please try again.".into());
-    }
+    Ok(left_out)
+}
 
-    w.step("Making the PDFs");
-    let profile = w.paths.load_profile();
-    let cv_pdf = render_cv(&cv, paper(&profile)).map_err(|e| format!("Your CV could not be made into a PDF: {e}"))?;
-    let letter_pdf = render_letter(&letter, &cv, &letter_date(), paper(&profile)).map_err(|e| format!("Your cover letter could not be made into a PDF: {e}"))?;
-    std::fs::write(dir.join("cv.pdf"), cv_pdf.pdf).map_err(|e| e.to_string())?;
-    std::fs::write(dir.join("letter.pdf"), letter_pdf.pdf).map_err(|e| e.to_string())?;
+/// The last gate before the PDFs: every statement traced, and no placeholder, hidden character
+/// or chat-assistant text left anywhere.
+fn final_check(cv: &CvDoc, letter: &LetterDoc, sources: &Sources, own: &str) -> Result<(), String> {
+    for claims in [cv.claims(), letter.claims()] {
+        if !check_claims(&claims, sources).is_empty() {
+            return Err("Some lines still could not be matched to your CV or answers. Please try again.".into());
+        }
+        if let Some(f) = check_voice(&claims, own).into_iter().find(hard) {
+            return Err(format!("\u{201C}{}\u{201D} still has text that cannot go into a PDF: {} Please try again.", f.text, f.problem));
+        }
+    }
     Ok(())
 }
 
@@ -336,8 +491,9 @@ fn voice_reference(paths: &Paths, job: &Job) -> String {
 /// US Letter where the person looks for work in North America, A4 everywhere else.
 fn paper(profile: &Profile) -> Paper {
     let north_america = profile.locations.iter().any(|l| {
-        let l = l.to_lowercase();
-        l.contains("united states") || l.contains("canada") || l.split(|c: char| !c.is_alphanumeric()).any(|w| w == "usa")
+        let l = l.to_lowercase().replace('.', "");
+        let words: Vec<&str> = l.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+        words.iter().any(|w| matches!(*w, "us" | "usa" | "canada")) || words.windows(2).any(|w| w == ["united", "states"])
     });
     if north_america { Paper::Letter } else { Paper::A4 }
 }
@@ -347,15 +503,40 @@ fn letter_date() -> String {
     chrono::Local::now().format("%-d %B %Y").to_string()
 }
 
-/// The path of the statement a second reading points at: its path as written (less a trailing
-/// field name), else the statement with the same text. `None` when it is in neither document.
-fn claim_path(claims: &[jsa_doc::Claim], path: &str, text: &str) -> Option<String> {
-    let path = [".text", ".title", ".org", ".dates", ".sources"].iter().fold(path.trim(), |p, suffix| p.strip_suffix(suffix).unwrap_or(p));
-    claims
-        .iter()
-        .find(|c| c.path == path)
-        .or_else(|| claims.iter().find(|c| c.text.trim() == text.trim()))
-        .map(|c| c.path.clone())
+/// A second reading's path in the shape the documents use: `cv.` or `letter.` taken off, a
+/// field of a statement (`.text`, `.sources[0]`, an entry's `.org`) taken off, and a letter's
+/// `paragraphs[1].sentences[2]` written `paragraphs[1][2]`.
+fn normalize_path(path: &str) -> String {
+    let mut p = path.trim().trim_start_matches("$.").to_owned();
+    for prefix in ["cv.", "letter.", "cover_letter.", "coverLetter."] {
+        if let Some(rest) = p.strip_prefix(prefix) {
+            p = rest.to_owned();
+        }
+    }
+    const FIELDS: &[&str] = &["text", "sources", "source", "title", "org", "organization", "organisation", "company", "dates", "date"];
+    while let Some((head, last)) = p.rsplit_once('.') {
+        let name = last.split('[').next().unwrap_or_default();
+        if !FIELDS.contains(&name) {
+            break;
+        }
+        p = head.to_owned();
+    }
+    if let Some(rest) = p.strip_prefix("paragraph[") {
+        p = format!("paragraphs[{rest}");
+    }
+    if p.starts_with("paragraphs[") {
+        for inner in [".sentences[", ".sentence[", ".statements[", ".claims["] {
+            p = p.replace(inner, "[");
+        }
+    }
+    p
+}
+
+/// The statement a second reading points at: its path, normalized, else the statement with the
+/// same text. `None` when it is in neither form.
+fn claim_for<'a>(claims: &'a [Claim], path: &str, text: &str) -> Option<&'a Claim> {
+    let path = normalize_path(path);
+    claims.iter().find(|c| c.path == path).or_else(|| (!text.trim().is_empty()).then(|| claims.iter().find(|c| c.text.trim() == text.trim())).flatten())
 }
 
 /// One message to the writer listing every problem, by document and statement.
@@ -462,17 +643,31 @@ fn locate<'a>(doc: &'a mut Value, path: &str) -> Option<(&'a mut Vec<Value>, usi
     (last < array.len()).then_some((array, last))
 }
 
-/// Shows the selected job's documents: renders its CV and letter into page images on a thread.
+/// Whether the job has documents that passed every check: both files and both PDFs. Whatever
+/// status the person gives the job afterwards, these stay.
+pub fn has_documents(dir: &Path) -> bool {
+    ["cv.json", "letter.json", "cv.pdf", "letter.pdf"].iter().all(|f| dir.join(f).is_file())
+}
+
+/// Shows the selected job's documents: renders its CV and letter into page images on a thread,
+/// with the paper and date the PDFs were made with. Not while the job is being prepared, when
+/// its files are not yet checked.
 pub fn show(s: &mut State, job_id: &str) {
+    s.preview_gen += 1;
+    let generation = s.preview_gen;
     if s.preview.as_ref().is_some_and(|p| p.job_id != job_id) {
         s.preview = None;
     }
+    s.preview_error = None;
+    if s.run_for(job_id).is_some() {
+        return;
+    }
     let dir = s.paths.job_dir(job_id);
-    let Some(handle) = s.handle.clone() else { return };
-    if !dir.join("cv.json").exists() || !dir.join("letter.json").exists() {
+    if !has_documents(&dir) {
         s.preview = None;
         return;
     }
+    let Some(handle) = s.handle.clone() else { return };
     let profile = s.paths.load_profile();
     let id = job_id.to_owned();
     std::thread::spawn(move || {
@@ -480,17 +675,27 @@ pub fn show(s: &mut State, job_id: &str) {
         let preview = (|| -> Result<Preview, String> {
             let cv: CvDoc = read_json(&dir.join("cv.json"))?;
             let letter: LetterDoc = read_json(&dir.join("letter.json"))?;
+            // Documents made before `documents.json` was kept: as they would be made today.
+            let made: Made = read_json(&dir.join("documents.json")).unwrap_or_else(|_| Made::now(&profile));
             Ok(Preview {
                 job_id: id.clone(),
-                cv: pages(render_cv(&cv, paper(&profile))?),
-                letter: pages(render_letter(&letter, &cv, &letter_date(), paper(&profile))?),
+                cv: pages(render_cv(&cv, made.paper())?),
+                letter: pages(render_letter(&letter, &cv, &made.date, made.paper())?),
                 left_out: read_json(&dir.join("left_out.json")).unwrap_or_default(),
             })
         })();
-        handle.update(move |s, _| match preview {
-            Ok(p) if s.selected.as_deref() == Some(p.job_id.as_str()) => s.preview = Some(p),
-            Ok(_) => {}
-            Err(e) => s.error = Some(format!("Your documents could not be shown: {e}")),
+        handle.update(move |s, _| {
+            // A later request for this job, or another job selected meanwhile, wins.
+            if s.preview_gen != generation || s.selected.as_deref() != Some(id.as_str()) {
+                return;
+            }
+            match preview {
+                Ok(p) => s.preview = Some(p),
+                Err(e) => {
+                    s.preview = None;
+                    s.preview_error = Some((id, format!("Your documents could not be shown: {e}")));
+                }
+            }
         });
     });
 }
@@ -548,21 +753,197 @@ mod tests {
         );
     }
 
+
+    fn sourced(text: &str, sources: &[&str]) -> Sourced {
+        Sourced { text: text.into(), sources: sources.iter().map(|s| s.to_string()).collect() }
+    }
+
+    fn cv() -> CvDoc {
+        CvDoc {
+            name: sourced("Amara Okafor", &["cv:1"]),
+            summary: vec![sourced("Maths teacher.", &[])],
+            sections: vec![jsa_doc::Section {
+                title: "Experience".into(),
+                entries: vec![jsa_doc::Entry {
+                    title: "Teacher".into(),
+                    org: "Lagos High".into(),
+                    dates: "2018 to 2024".into(),
+                    sources: vec!["cv:2".into()],
+                    bullets: vec![sourced("Built a tracker used by 14 teachers", &["cv:3"])],
+                }],
+                lines: vec![],
+            }],
+            ..CvDoc::default()
+        }
+    }
+
+    fn letter() -> LetterDoc {
+        LetterDoc {
+            greeting: "Dear Acme hiring team,".into(),
+            paragraphs: vec![vec![sourced("I taught maths for six years.", &["cv:2"]), sourced("I built a tracker.", &["cv:3"])]],
+            closing: "Kind regards,".into(),
+            signature: "Amara Okafor".into(),
+        }
+    }
+
+    #[test]
+    fn second_reading_must_have_its_shape() {
+        let parse = |text: &str| serde_json::from_str::<Verify>(text);
+        assert!(parse(r#"{ "cv": [], "letter": [] }"#).is_ok());
+        assert!(parse(r#"{ "cv": [] }"#).is_err(), "a missing list is not an empty one");
+        assert!(parse(r#"{ "cv": [], "cover_letter": [{ "path": "paragraphs[0][0]", "text": "x", "problem": "y" }] }"#).is_err());
+        assert!(parse(r#"{ "cv": [], "letter": [], "findings": [] }"#).is_err(), "an unknown key is not ignored");
+        assert!(parse(r#"{ "findings": [] }"#).is_err());
+    }
+
     #[test]
     fn second_reading_paths() {
-        let cv = CvDoc { summary: vec![jsa_doc::Sourced { text: "Maths teacher.".into(), sources: vec![] }], ..CvDoc::default() };
-        let claims = cv.claims();
-        assert_eq!(claim_path(&claims, "summary[0].text", "whatever").as_deref(), Some("summary[0]"));
-        assert_eq!(claim_path(&claims, "summary[9]", " Maths teacher. ").as_deref(), Some("summary[0]"));
-        assert_eq!(claim_path(&claims, "summary[9]", "Nothing like it"), None);
+        let claims = cv().claims();
+        let at = |path: &str, text: &str| claim_for(&claims, path, text).map(|c| c.path.clone());
+        assert_eq!(at("summary[0].text", "whatever").as_deref(), Some("summary[0]"));
+        assert_eq!(at("cv.summary[0]", "").as_deref(), Some("summary[0]"));
+        assert_eq!(at("sections[0].entries[0].organization", "").as_deref(), Some("sections[0].entries[0]"));
+        assert_eq!(at("sections[0].entries[0].org", "").as_deref(), Some("sections[0].entries[0]"));
+        assert_eq!(at("sections[0].entries[0].dates", "").as_deref(), Some("sections[0].entries[0]"));
+        assert_eq!(at("sections[0].entries[0].sources[0]", "").as_deref(), Some("sections[0].entries[0]"));
+        assert_eq!(at("sections[0].entries[0].bullets[0].sources[1]", "").as_deref(), Some("sections[0].entries[0].bullets[0]"));
+        assert_eq!(at("summary[9]", " Maths teacher. ").as_deref(), Some("summary[0]"));
+        assert_eq!(at("summary[9]", "Nothing like it"), None);
+        assert_eq!(at("summary[9]", "  "), None, "an empty text matches nothing");
+
+        let letter_claims = letter().claims();
+        let at = |path: &str| claim_for(&letter_claims, path, "").map(|c| c.path.clone());
+        assert_eq!(at("letter.paragraphs[0].sentences[1]").as_deref(), Some("paragraphs[0][1]"));
+        assert_eq!(at("paragraphs[0][1].text").as_deref(), Some("paragraphs[0][1]"));
+        assert_eq!(at("paragraph[0][0]").as_deref(), Some("paragraphs[0][0]"));
+    }
+
+    #[test]
+    fn second_reading_fails_closed() {
+        let item = |path: &str, text: &str| VerifyItem { path: path.into(), text: text.into(), problem: "Not in the CV.".into() };
+        let found = second_reading(&cv(), &letter(), Verify { cv: vec![item("cv.sections[0].entries[0].bullets[0].text", "Led 14 teachers")], letter: vec![] }).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].finding.path, "sections[0].entries[0].bullets[0]");
+        assert_eq!(found[0].finding.text, "Built a tracker used by 14 teachers", "the statement as the document has it");
+
+        let unmapped = Verify { cv: vec![item("sections[0].entries[0].bullets[0]", "")], letter: vec![item("paragraphs[4][0]", "Something else")] };
+        assert!(second_reading(&cv(), &letter(), unmapped).is_err(), "a finding that points nowhere is never dropped");
+    }
+
+    #[test]
+    fn empty_documents_are_refused() {
+        assert!(complete(&cv(), &letter()).is_ok());
+        let no_name = CvDoc { name: sourced(" ", &[]), ..cv() };
+        assert!(complete(&no_name, &letter()).is_err());
+        let empty = CvDoc { sections: vec![jsa_doc::Section { title: "Experience".into(), ..Default::default() }], ..cv() };
+        assert!(complete(&empty, &letter()).is_err());
+        let blank = LetterDoc { paragraphs: vec![vec![sourced("  ", &[])], vec![]], ..letter() };
+        assert!(complete(&cv(), &blank).is_err());
+
+        // Taking statements out can empty a document: that is caught too.
+        let mut value = serde_json::to_value(letter()).unwrap();
+        remove_statements(&mut value, &["paragraphs[0][0]", "paragraphs[0][1]"]).unwrap();
+        let emptied: LetterDoc = serde_json::from_value(value).unwrap();
+        assert!(complete(&cv(), &emptied).is_err());
+    }
+
+    #[test]
+    fn hard_wording_is_taken_out_or_blocks() {
+        // `hard` reads check_voice's wording: these hold the two together.
+        let claim = |text: &str| Claim { path: "summary[0]".into(), text: text.into(), sources: vec![], kind: jsa_doc::ClaimKind::Bullet };
+        for text in ["Raised scores by [your metric]", "Raised scores by {{metric}}", "Here is the revised CV", "I hope this helps", "Raised\u{200B} scores"] {
+            let found = check_voice(&[claim(text)], "");
+            assert!(found.iter().any(hard), "{text}: {found:?}");
+        }
+        assert!(!check_voice(&[claim("Spearheaded a project")], "").iter().any(hard), "stock wording is soft");
+
+        let dir = std::env::temp_dir().join(format!("jsa-prepare-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut doc = cv();
+        doc.summary.push(sourced("I hope this helps", &[]));
+        std::fs::write(dir.join("cv.json"), serde_json::to_string(&doc).unwrap()).unwrap();
+        let voice = |path: &str, text: &str, problem: &str| Found { doc: Doc::Cv, claim: false, finding: Finding { path: path.into(), text: text.into(), problem: problem.into() } };
+        let found = [
+            voice("summary[1]", "I hope this helps", "\"i hope this helps\" is chat-assistant wording, not part of a CV or letter. Delete it."),
+            voice("summary[0]", "Maths teacher.", "\"x\" is stock wording the person does not use."),
+        ];
+        let left = take_out(&dir, &found).unwrap();
+        assert_eq!(left.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["I hope this helps"]);
+        let after: CvDoc = read_json(&dir.join("cv.json")).unwrap();
+        assert_eq!(after.summary, vec![sourced("Maths teacher.", &[])], "only the hard one goes");
+
+        let in_name = [voice("name", "Amara [surname]", "\"[surname]\" is a leftover placeholder. Replace it.")];
+        assert!(take_out(&dir, &in_name).is_err(), "a placeholder that cannot be taken out stops the PDFs");
+
+        // The last gate looks again, whatever the rounds before found.
+        let lines = ["Amara Okafor", "Teacher, Lagos High, 2018 to 2024. Taught maths for six years.", "Built a tracker used by 14 teachers"];
+        let sources = Sources { cv_lines: lines.iter().map(|l| l.to_string()).collect(), answers: vec![], job_company: "Acme".into(), job_title: "Analyst".into() };
+        let own = lines.join("\n");
+        let clean = CvDoc { summary: vec![], ..cv() };
+        assert_eq!(final_check(&clean, &letter(), &sources, &own), Ok(()));
+        let mut placeholder = clean.clone();
+        placeholder.sections[0].entries[0].bullets[0].text = "Built a tracker used by 14 teachers \u{200B}".into();
+        let gate = final_check(&placeholder, &letter(), &sources, &own).unwrap_err();
+        assert!(gate.contains("cannot go into a PDF"), "{gate}");
+        let mut chat = letter();
+        chat.paragraphs[0].push(sourced("I hope this helps.", &[]));
+        let gate = final_check(&clean, &chat, &sources, &own).unwrap_err();
+        assert!(gate.contains("cannot go into a PDF") || gate.contains("could not be matched"), "{gate}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn failed_run_puts_the_last_documents_back() {
+        let dir = std::env::temp_dir().join(format!("jsa-prepare-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("job.json"), "{}").unwrap();
+        for f in ["cv.json", "letter.json", "left_out.json", "cv.pdf", "letter.pdf"] {
+            std::fs::write(dir.join(f), format!("checked {f}")).unwrap();
+        }
+        let before = Snapshot::take(&dir);
+        // A redo writes unchecked files, then fails.
+        std::fs::write(dir.join("cv.json"), "unchecked").unwrap();
+        std::fs::write(dir.join("letter.json"), "unchecked").unwrap();
+        std::fs::write(dir.join("documents.json"), "unchecked").unwrap();
+        before.restore(&dir);
+        for f in ["cv.json", "letter.json", "left_out.json", "cv.pdf", "letter.pdf"] {
+            assert_eq!(std::fs::read_to_string(dir.join(f)).unwrap(), format!("checked {f}"));
+        }
+        assert!(!dir.join("documents.json").exists(), "a file the last good run did not leave goes");
+        assert!(has_documents(&dir));
+
+        // A first run that fails leaves nothing to show.
+        let first = dir.join("first");
+        std::fs::create_dir_all(&first).unwrap();
+        std::fs::write(first.join("job.json"), "{}").unwrap();
+        let before = Snapshot::take(&first);
+        std::fs::write(first.join("cv.json"), "unchecked").unwrap();
+        before.restore(&first);
+        assert!(!first.join("cv.json").exists() && !has_documents(&first));
+
+        // A job deleted meanwhile is not made again.
+        let gone = dir.join("gone");
+        std::fs::create_dir_all(&gone).unwrap();
+        let before = Snapshot::take(&gone);
+        std::fs::remove_dir_all(&gone).unwrap();
+        before.restore(&gone);
+        assert!(!gone.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn paper_follows_where_the_person_looks() {
         let profile = |l: &[&str]| Profile { locations: l.iter().map(|s| s.to_string()).collect(), ..Profile::default() };
-        assert!(matches!(paper(&profile(&["Lagos", "London"])), Paper::A4));
-        assert!(matches!(paper(&profile(&["Remote, USA"])), Paper::Letter));
-        assert!(matches!(paper(&profile(&["Toronto, Canada"])), Paper::Letter));
-        assert!(matches!(paper(&profile(&["Jerusalem"])), Paper::A4));
+        let letter = |l: &[&str]| matches!(paper(&profile(l)), Paper::Letter);
+        assert!(!letter(&["Lagos", "London"]));
+        assert!(letter(&["Remote, USA"]));
+        assert!(letter(&["Remote, US"]));
+        assert!(letter(&["Austin, U.S."]));
+        assert!(letter(&["U.S.A."]));
+        assert!(letter(&["New York, United States"]));
+        assert!(letter(&["Toronto, Canada"]));
+        assert!(!letter(&["Jerusalem"]));
+        assert!(!letter(&["Brussels"]), "a word that only holds \"us\" is not the US");
+        assert!(!letter(&["Remote, Australia"]));
     }
 }
