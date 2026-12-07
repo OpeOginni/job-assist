@@ -240,9 +240,20 @@ fn with_chat(s: &mut State) {
 
 /// The models the composer offers, the first one picked.
 fn with_models(s: &mut State) {
-    s.models = [("gpt-6.2-sol", "GPT-6.2 Sol"), ("gpt-6.2-astra", "GPT-6.2 Astra"), ("gpt-6.1-terra", "GPT-6.1 Terra"), ("gpt-6-luna", "GPT-6 Luna"), ("gpt-5.6-luna", "GPT-5.6 Luna")]
+    s.models = crate::chat::newest_models(
+        [
+            ("gpt-6.2-sol", "GPT-6.2 Sol"),
+            ("gpt-6.2-sol-fast", "GPT-6.2 Sol Fast"),
+            ("gpt-6.2-astra", "GPT-6.2 Astra"),
+            ("gpt-6.1-terra", "GPT-6.1 Terra"),
+            ("gpt-6.1-sol", "GPT-6.1 Sol"),
+            ("gpt-6-luna", "GPT-6 Luna"),
+            ("gpt-6-astra", "GPT-6 Astra"),
+            ("gpt-5.6-luna", "GPT-5.6 Luna"),
+        ]
         .map(|(a, b)| (a.to_owned(), b.to_owned()))
-        .to_vec();
+        .to_vec(),
+    );
     s.model = Some("gpt-6.2-sol".into());
 }
 

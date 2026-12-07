@@ -567,6 +567,36 @@ pub fn composer<S: 'static>(
     lift(frame, t, 1.0)
 }
 
+// ---- Menus --------------------------------------------------------------------------------------
+
+/// A small menu that opens from a button: a narrow sheet of [`menu_item`] rows.
+pub fn menu(w: f32, t: &Look) -> El {
+    lift(col().w(w).radius(radius::CONTROL + 4.0).fill(t.c.sheet).border(1.0, t.c.line).padding(space::XS).gap(2.0), t, 1.0)
+}
+
+/// One choice in a [`menu`]: a short row, the well on hover, a cobalt check when picked.
+pub fn menu_item(i: Option<&'static Icon>, label: &str, picked: bool, t: &Look) -> El {
+    let c = &t.c;
+    row()
+        .role("menuitemradio")
+        .label(label.to_owned())
+        .checked(picked)
+        .focusable(true)
+        .w_full()
+        .h(CONTROL_H_SMALL)
+        .px(space::S)
+        .gap(space::S)
+        .center_y()
+        .radius(radius::CONTROL - 2.0)
+        .fill(if picked { c.well } else { c.sheet })
+        .hover_fill(c.well)
+        .press_fill(c.well_press)
+        .focus_ring(2.0, 0.0, c.accent)
+        .children(i.map(|i| glyph(i, ICON_SMALL, c.ink_2)))
+        .child(line(label.to_owned(), ty::LABEL, c.ink).grow(1.0))
+        .children(picked.then(|| glyph(&icons::CHECK, ICON_SMALL, c.accent)))
+}
+
 // ---- Choice -------------------------------------------------------------------------------------
 
 /// An answer option: a pill with a radio ring. At rest it is filled and outlined so it never

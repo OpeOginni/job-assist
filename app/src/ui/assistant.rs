@@ -195,16 +195,18 @@ fn composer(s: &State, t: &Look) -> El {
     col().key("composer").w_full().gap(space::S).children(s.model_menu.then(|| model_menu(s, t))).child(field)
 }
 
-/// The models there are, as answer pills; picking one closes the menu.
+/// The models there are, in a small menu that opens above the model button.
 fn model_menu(s: &State, t: &Look) -> El {
-    let picks = s.models.iter().map(|(id, name)| {
-        let id2 = id.clone();
-        look::choice(name, s.model.as_deref() == Some(id.as_str()), t).key(format!("model-{id}")).on_press(move |s: &mut State| chat::set_model(s, &id2))
+    let items = s.models.iter().map(|(id, name)| {
+        let pick = id.clone();
+        look::menu_item(Some(look::CHATGPT), name, s.model.as_deref() == Some(id.as_str()), t).key(format!("model-{id}")).on_press(move |s: &mut State| chat::set_model(s, &pick))
     });
-    look::sheet(t)
+    look::menu(240.0, t)
         .key("model-menu")
-        .padding(space::L)
-        .gap(space::M)
-        .child(look::meta("The model the assistant uses for chatting, checking jobs and writing your documents.", t))
-        .child(row().w_full().gap(space::S).flex_wrap().children(picks))
+        .role("menu")
+        .label("Model")
+        .self_end()
+        .mr(space::XL + space::L + space::S)
+        .child(look::line("Model", ty::META_STRONG, t.c.hint).px(space::S).pt(space::XS).pb(2.0))
+        .children(items)
 }
