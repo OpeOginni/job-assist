@@ -101,6 +101,8 @@ typing, choosing and attaching.
 
 - `fields` lists every field you filled, with the label as the form shows it and the value as the
   page reads back. `kind` is `text`, `choice`, `file` or `checkbox`.
-- `source` is `cv:<line>`, `profile:<key>`, `answer:<id>` or `file:<name>`. For an answer the
-  person just gave, read `answers.json` again and cite its new id.
+- `source` is `cv:<line>`, `profile:<key>`, `answer:<id>` or `file:<name>`: the place the value
+  came from. A value the person gave you cites their answer: the app saves each reply to
+  `answers.json` before you get it, so read that file again before writing and cite the id whose
+  answer holds the value. A CV line is the source only when that line states the value.
 - `submitted_at` stays `null`: the app records the time.

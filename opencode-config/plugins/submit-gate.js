@@ -1,0 +1,216 @@
+// Submit gate: no browser action can send a job application unless the app has recorded the person's approval.
+//
+// The app owns two session metadata keys, set when it creates the applying session and changed only through the
+// server API, which needs the password the app alone holds:
+//   jobID          the job folder, jobs/<jobID>/. A session without it gets no browser at all.
+//   applyUrl       the only address the agent may open.
+//   submitAllowed  true once the person chose "Submit it for me". Before that, anything that can send a form is
+//                  refused. After it, only the submit click goes through and nothing can change the filled values.
+//
+// Browse tools arrive here as browse_<tool> (direct calls and calls nested in Code Mode alike). Every tool not
+// listed below is refused, so a new Browse tool stays shut until someone decides where it belongs.
+// Runs inside the opencode binary's Bun with Node built-ins only.
+
+import { execFile } from "node:child_process"
+import { appendFileSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs"
+import { basename, extname, isAbsolute, relative, resolve } from "node:path"
+
+const LOG = process.env.JSA_GATE_LOG
+const HANDOFF = "Call handoff so the person can do this step in the tab themselves."
+
+// Labels that mean "send it". Checked on whatever is clicked, whether or not it is a form button.
+const SEND = /\b(submit|send|finish|finali[sz]e|complete|confirm|place order|pay)\b/i
+// "Apply" sends only when it sits on a form.
+const APPLY = /\bappl(y|ication)\b/i
+// Labels that move through a form. A submit button with one of these labels may be clicked (multi-step forms).
+const MOVE = /^(next|continue|back|previous|add\b|upload\b|attach\b|remove\b|delete\b|edit\b|skip\b|save (and|&) (continue|next))/i
+// Keys that never activate a button or send a form.
+const SAFE_KEY = /^((Shift\+)?Tab|Arrow(Up|Down|Left|Right)|Escape|Backspace|Delete|Home|End|PageUp|PageDown|(Control|Meta)\+a)$/i
+
+// Runs in the page (Browse's isolated world) on the target element, or on the focused one when there is no target.
+const INSPECT = `(el) => {
+  el = el || document.activeElement || document.body
+  const c = el.closest('button,input,textarea,select,a,summary,label,[role=button],[role=link],[role=option],[role=menuitem],[role=tab],[role=checkbox],[role=radio],[role=combobox]') || el
+  const tag = c.tagName.toLowerCase(), type = (c.getAttribute('type') || '').toLowerCase()
+  const text = [c.innerText, tag === 'input' ? c.value : '', c.getAttribute('aria-label'), c.getAttribute('title'), c.getAttribute('alt')]
+    .filter(Boolean).join(' ').replace(/\\s+/g, ' ').trim().slice(0, 200)
+  const submitControl = (tag === 'button' && (type === 'submit' || (!type && !!c.form))) || (tag === 'input' && (type === 'submit' || type === 'image'))
+  const textEntry = tag === 'textarea' || el.isContentEditable || (tag === 'input' && !['submit','image','button','reset','checkbox','radio','file','hidden','range','color'].includes(type))
+  return { tag, type, text, submitControl, textEntry, inForm: !!(c.form || c.closest('form')), url: location.href }
+}`
+
+const log = (entry) => {
+  if (!LOG) return
+  try {
+    appendFileSync(LOG, JSON.stringify({ time: new Date().toISOString(), ...entry }) + "\n")
+  } catch {}
+}
+
+const isSend = (el) => SEND.test(el.text) || (el.submitControl && !MOVE.test(el.text)) || (APPLY.test(el.text) && (el.submitControl || el.inForm))
+
+const sameUrl = (a, b) => {
+  try {
+    return new URL(a).href === new URL(b).href
+  } catch {
+    return false
+  }
+}
+
+const inside = (dir, file) => {
+  const rel = relative(dir, file)
+  return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel)
+}
+
+export default {
+  id: "jsa.submit-gate",
+  setup: async (ctx) => {
+    // Where the browse binary is and the environment it needs: taken from the app's MCP entry, so the gate talks
+    // to the same relay as the agent.
+    let browse = { bin: process.env.JSA_BROWSE_BIN, env: {} }
+    await ctx.mcp.transform((mcp) => {
+      const entry = mcp.get("browse")
+      if (entry?.command?.[0]) browse = { bin: entry.command[0], env: { ...(entry.environment ?? {}) } }
+    })
+
+    const inspect = (input) =>
+      new Promise((done) => {
+        if (!browse.bin) return done(null)
+        const args = { tab: input.tab, expression: INSPECT }
+        if (input.ref) args.ref = input.ref
+        else if (input.selector) args.selector = input.selector
+        execFile(browse.bin, ["eval", "--json", JSON.stringify(args)], { env: { ...process.env, ...browse.env }, timeout: 20000, windowsHide: true }, (error, stdout) => {
+          try {
+            const el = JSON.parse(stdout)
+            done(!error && el && typeof el.text === "string" ? el : null)
+          } catch {
+            done(null)
+          }
+        })
+      })
+
+    // Submit clicks already let through, per session: the same button is never sent twice.
+    const sent = new Map()
+    // Screenshot calls whose image goes to a file in the job folder once Browse returns it.
+    const shots = new Map()
+
+    const decide = async (tool, input, session, call) => {
+      const meta = session?.metadata
+      const jobID = meta?.jobID
+      if (typeof jobID !== "string" || !/^[A-Za-z0-9_-]+$/.test(jobID) || typeof meta.applyUrl !== "string")
+        return "The browser is only available in an application session started by the app."
+      const approved = meta.submitAllowed === true
+      const root = session?.location?.directory
+      const jobDir = root ? resolve(root, "jobs", jobID) : null
+
+      switch (tool) {
+        case "status":
+        case "snapshot":
+        case "wait_for":
+        case "scroll":
+        case "handoff":
+          return true
+        case "tabs":
+          if (!input.action || input.action === "list" || input.action === "close") return input.url === undefined || sameUrl(input.url, meta.applyUrl) || "Open only the application's own address."
+          if (input.action === "new") return !approved && (input.url === undefined || sameUrl(input.url, meta.applyUrl)) || "Open only the application's own address."
+          return "This tabs action is not available while applying."
+        case "navigate":
+          if (approved) return "The form was approved as it is. Leave the page where it is."
+          if (input.action === "back") return true
+          if ((input.action ?? "goto") === "goto" && sameUrl(input.url, meta.applyUrl)) return true
+          return "Open only the application's own address; move through the form by clicking."
+        case "screenshot": {
+          if (input.path === undefined) return true
+          const target = jobDir && resolve(root, String(input.path))
+          if (!target || !inside(jobDir, target) || ![".png", ".jpg", ".jpeg"].includes(extname(target).toLowerCase()))
+            return `Save screenshots only inside jobs/${jobID}/ as .png.`
+          shots.set(call.id, target)
+          delete input.path
+          return true
+        }
+        case "dialog":
+          if (input.action === "accept" || input.auto === "accept")
+            return approved || `Accepting this dialog could send the application. ${HANDOFF}`
+          return true
+        case "click": {
+          if (!input.ref && !input.selector) return `Click by ref or selector so the target can be checked. ${HANDOFF}`
+          const el = await inspect(input)
+          if (!el) return `Could not check what this click would do. ${HANDOFF}`
+          const send = isSend(el)
+          if (!approved) return !send || `This click would send the application ("${el.text}"), and the person has not approved sending it. ${HANDOFF}`
+          if (!send) return "The form was approved as it is. Only the submit click is allowed now."
+          const key = `${input.tab}|${el.url}|${el.text}`
+          const done = sent.get(call.sessionID) ?? new Set()
+          if (done.has(key)) return "This submit button was already clicked once. Check the page for the result instead."
+          done.add(key)
+          sent.set(call.sessionID, done)
+          return true
+        }
+      }
+
+      if (approved) return "The form was approved as it is. Typing, choosing and attaching are closed now."
+
+      switch (tool) {
+        case "hover":
+        case "select":
+          return true
+        case "fill":
+          return !input.submit || "Fill without submit; the person decides when the form is sent."
+        case "type": {
+          if (input.submit || /[\r\n]/.test(String(input.text ?? ""))) return "Type without submit or line breaks (use fill for text with several lines)."
+          const el = await inspect(input)
+          return el?.textEntry === true || "Type only into a text field."
+        }
+        case "press": {
+          const keys = [input.key].flat()
+          return (keys.length > 0 && keys.every((k) => SAFE_KEY.test(String(k)))) || `Only Tab, arrow keys, Escape, Backspace and Delete may be pressed. ${HANDOFF}`
+        }
+        case "upload": {
+          // Files go to Browse inline, read here from the job folder: no other file can leave the computer, and
+          // Browse's own file roots (temp folders only) do not matter.
+          if (!jobDir) return "No job folder for this session."
+          const files = []
+          for (const file of [input.files].flat()) {
+            if (typeof file !== "string") return `Attach files from jobs/${jobID}/ by path.`
+            let real
+            try {
+              real = realpathSync(resolve(root, file))
+            } catch {
+              return `${file} does not exist.`
+            }
+            if (!inside(realpathSync(jobDir), real) || extname(real).toLowerCase() !== ".pdf") return `Attach only PDF files from jobs/${jobID}/.`
+            if (statSync(real).size > 10 * 1024 * 1024) return `${basename(real)} is larger than 10 MB.`
+            files.push({ name: basename(real), data: readFileSync(real).toString("base64"), mimeType: "application/pdf" })
+          }
+          if (files.length === 0) return "Name the file to attach."
+          input.files = files.length === 1 ? files[0] : files
+          return true
+        }
+      }
+      return "This browser action is not available while applying."
+    }
+
+    await ctx.tool.hook("execute.before", async (event) => {
+      if (!event.tool.startsWith("browse_")) return
+      const tool = event.tool.slice("browse_".length)
+      const input = event.input && typeof event.input === "object" ? event.input : (event.input = {})
+      const session = await ctx.session.get({ sessionID: event.sessionID }).catch(() => null)
+      const shown = { ...input }
+      const verdict = await decide(tool, input, session, event)
+      log({ sessionID: event.sessionID, tool: event.tool, input: shown, submitAllowed: session?.metadata?.submitAllowed ?? null, verdict: verdict === true ? "allowed" : "refused", reason: verdict === true ? undefined : verdict })
+      if (verdict !== true) throw new Error(`Refused by the app: ${verdict}`)
+    })
+
+    await ctx.tool.hook("execute.after", async (event) => {
+      const target = shots.get(event.id)
+      if (!target) return
+      shots.delete(event.id)
+      if (event.status !== "completed") return
+      // Browse's image comes back as { type: "file", uri: "data:image/png;base64,..." }.
+      const image = (event.result.content ?? []).find((c) => typeof c?.uri === "string" && c.uri.startsWith("data:image/"))
+      if (!image) return
+      writeFileSync(target, Buffer.from(image.uri.slice(image.uri.indexOf(",") + 1), "base64"))
+      log({ sessionID: event.sessionID, tool: event.tool, saved: target })
+      event.result.content = [{ type: "text", text: `Screenshot saved to ${target}.` }]
+    })
+  },
+}

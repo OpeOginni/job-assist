@@ -2,3 +2,4 @@
 /dist
 /sidecars
 .DS_Store
+/tests/gate/out
