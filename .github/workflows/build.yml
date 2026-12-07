@@ -1,9 +1,9 @@
 name: Build
 
-# Windows: every push to main. macOS (ten times the minutes): tags and manual runs only.
+# Runs on version tags and by hand only: a Windows run takes about 20 minutes, and the repository
+# is private, so Windows minutes count double and macOS minutes ten times.
 on:
   push:
-    branches: [main]
     tags: ['v*']
   workflow_dispatch:
     inputs:
