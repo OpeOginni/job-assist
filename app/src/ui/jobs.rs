@@ -4,19 +4,19 @@
 use rune::{El, Icon, Tx, col, row, text};
 
 use super::icons;
-use super::look::{self, Brand, Look, On, Tone, WIDE_W, space, ty};
+use super::look::{self, Brand, IconKind, Look, On, Tone, WIDE_W, space, ty};
 use super::notices;
 use crate::chat;
 use crate::state::{self, Phase, Run, State};
 use crate::store::{Job, Requirement, Score};
 
-const LIST_W: f32 = 296.0;
+const LIST_W: f32 = 272.0;
 
 pub fn page(s: &State, t: &Look) -> El {
     let top = col()
         .w_full()
-        .gap(space::L)
-        .child(look::page_header("Jobs", "Paste a link to a job and the assistant tells you how well it fits you, and why.", Some(find_button(s, t)), t))
+        .gap(space::M)
+        .child(look::page_header("Jobs", "Paste a job link to see how well it fits you, and why.", Some(find_button(s, t)), t))
         .child(add_bar(s, t))
         .children(find_lines(s, t))
         .children(notices(s, t));
@@ -50,9 +50,9 @@ pub fn page(s: &State, t: &Look) -> El {
         .self_center()
         .h_full()
         .min_h(0.0)
-        .pl(space::XL)
-        .pr(space::XL)
-        .pt(space::L + space::S)
+        .pl(space::L + space::S)
+        .pr(space::L + space::S)
+        .pt(space::L + space::XS)
         .gap(space::L)
         .child(top)
         .child(body)
@@ -73,7 +73,7 @@ fn add_bar(s: &State, t: &Look) -> El {
         .center_y()
         .child(
             col().key("job-url").grow(1.0).shrink().min_w(0.0).child(
-                look::input(&s.url, "Paste a job link or ask the assistant", "Paste a job link, or ask like \"Find 10 remote data analyst jobs in London\"", On::Canvas)
+                look::input(&s.url, "Paste a job link or ask the assistant", "Paste a job link, or ask \"Find remote analyst jobs in London\"", On::Canvas)
                     .leading(&icons::LINK)
                     .build(|s: &mut State| &mut s.url, Some(Box::new(|s: &mut State, _: &mut Tx| chat::submit_bar(s))), t),
             ),
@@ -102,16 +102,30 @@ fn list(s: &State, t: &Look) -> El {
     // Pinned jobs in a group of their own above the rest, in the same order inside it.
     let (pinned, rest): (Vec<_>, Vec<_>) = order.into_iter().partition(|(job, _)| job.pinned);
     let any_pinned = !pinned.is_empty();
-    let group = |title: &str| look::line(title.to_owned(), ty::META_STRONG, t.c.ink_2).role("heading").level(2).px(space::M).pt(space::S).pb(space::XS);
+    let group = |title: &str| look::line(title.to_owned(), ty::META_STRONG, t.c.hint).role("heading").level(2).px(space::M).pt(space::S).pb(space::XS);
     let rows = col()
         .w_full()
-        .gap(2.0)
         .pb(space::L)
         .children(any_pinned.then(|| group("Pinned")))
-        .children(pinned.into_iter().map(|(job, score)| list_row(s, job, score.as_ref(), t)))
-        .children((any_pinned && !rest.is_empty()).then(|| group("Other jobs").mt(space::S)))
-        .children(rest.into_iter().map(|(job, score)| list_row(s, job, score.as_ref(), t)));
-    col().key("job-list-panel").role("list").label("Your jobs").w_frac(0.36).max_w(LIST_W).min_w(236.0).h_full().min_h(0.0).child(look::scroll_area("job-list", rows, t))
+        .children(rows_with_rules(s, &pinned, t))
+        .children((any_pinned && !rest.is_empty()).then(|| group("Other jobs").mt(space::M)))
+        .children(rows_with_rules(s, &rest, t));
+    col().key("job-list-panel").role("list").label("Your jobs").w_frac(0.33).max_w(LIST_W).min_w(212.0).h_full().min_h(0.0).child(look::scroll_area("job-list", rows, t))
+}
+
+/// Rows with an inset hairline between two that are not selected; the selected row's fill
+/// separates it on its own.
+fn rows_with_rules(s: &State, jobs: &[&(Job, Option<Score>)], t: &Look) -> Vec<El> {
+    let picked = |job: &Job| s.selected.as_deref() == Some(job.id.as_str());
+    let mut out = Vec::new();
+    for (i, (job, score)) in jobs.iter().map(|j| (&j.0, &j.1)).enumerate() {
+        if i > 0 {
+            let rule = !picked(job) && !picked(&jobs[i - 1].0);
+            out.push(row().w_full().px(space::M).py(2.0).a11y_hidden().children(rule.then(|| look::rule(t))).min_h(5.0));
+        }
+        out.push(list_row(s, job, score.as_ref(), t));
+    }
+    out
 }
 
 pub fn job_name(job: &Job) -> String {
@@ -206,6 +220,11 @@ pub fn source(job: &Job, t: &Look) -> El {
     }
 }
 
+/// Where the job came from, in words: the site's name, or the link's host.
+fn source_name(job: &Job) -> String {
+    Brand::job_site(&job.source).or_else(|| Brand::from_url(&job.url)).map(|b| b.name().to_owned()).unwrap_or_else(|| host(job))
+}
+
 fn list_row(s: &State, job: &Job, score: Option<&Score>, t: &Look) -> El {
     let id = job.id.clone();
     let selected = s.selected.as_deref() == Some(job.id.as_str());
@@ -215,6 +234,7 @@ fn list_row(s: &State, job: &Job, score: Option<&Score>, t: &Look) -> El {
         Some(sc) => row().w_full().gap(space::S).center_y().child(score_chip(sc, t)).child(look::line(words, ty::META_STRONG, tone.tint(t).fg)),
         None => row().w_full().child(look::status(tone, busy(s, job), i, &words, t)),
     };
+    let meta = Some(look::dotted([job.company.clone(), job.location.clone()])).filter(|m| !m.is_empty());
     look::list_row(selected, t)
         .key(format!("job-{}", job.id))
         .role("listitem")
@@ -223,17 +243,16 @@ fn list_row(s: &State, job: &Job, score: Option<&Score>, t: &Look) -> El {
         .py(space::M)
         .gap(space::M)
         .items_start()
-        .child(look::employer_tile(&employer(job), 32.0, t))
+        .child(look::employer_tile(&employer(job), 28.0, t).mt(2.0))
         .child(
             col()
                 .grow(1.0)
                 .shrink()
                 .min_w(0.0)
-                .gap(3.0)
+                .gap(2.0)
                 .child(text(job_name(job)).font(ty::BODY_STRONG).color(t.c.ink).max_lines(2).w_full().min_w(0.0))
-                .children((!job.company.is_empty()).then(|| look::line(job.company.clone(), ty::META, t.c.ink_2)))
-                .children((!job.location.is_empty()).then(|| look::with_icon(&icons::MAP_PIN, job.location.clone(), ty::META, t.c.ink_2, t.c.hint)))
-                .child(foot.mt(6.0)),
+                .children(meta.map(|m| look::line(m, ty::META, t.c.ink_2).w_full()))
+                .child(foot.mt(space::S)),
         )
         .on_press(move |s: &mut State| s.open_job(&id))
 }
@@ -243,11 +262,9 @@ fn list_row(s: &State, job: &Job, score: Option<&Score>, t: &Look) -> El {
 /// The selected job: one sheet. Inside, sections are separated by space and a title.
 fn detail(s: &State, job: &Job, score: Option<&Score>, t: &Look) -> El {
     let run = s.run_for(&job.id);
-    let content = look::sheet(t)
-        .key(format!("detail-body-{}", job.id))
-        .gap(space::XL)
-        .child(detail_header(s, job, score, t))
-        .children(job_tools(s, job, t));
+    // The header, its actions and any open tool, then a hairline before the body.
+    let top = col().w_full().gap(space::L).child(detail_header(s, job, score, t)).children(job_tools(s, job, t)).child(look::rule(t).mt(space::XS));
+    let content = look::sheet(t).key(format!("detail-body-{}", job.id)).gap(space::XL).child(top);
     let asked = super::job_questions(s, &job.id, t);
     if !asked.is_empty() {
         return content.children(asked);
@@ -264,50 +281,50 @@ fn detail(s: &State, job: &Job, score: Option<&Score>, t: &Look) -> El {
     }
 }
 
+/// Who and where with the housekeeping buttons on the right, then the title, where it came
+/// from, and the main actions on one row.
 fn detail_header(s: &State, job: &Job, score: Option<&Score>, t: &Look) -> El {
     let url = job.url.clone();
-    let id = job.id.clone();
-    let can_recheck = s.run_for(&job.id).is_none() && score.is_some_and(|sc| sc.error.is_none()) && job.status == "scored";
-    let meta = row()
+    let who = col()
+        .grow(1.0)
+        .shrink()
+        .min_w(140.0)
+        .gap(1.0)
+        .child(look::line(employer(job), ty::LABEL_STRONG, t.c.ink))
+        .children((!job.location.is_empty()).then(|| look::line(job.location.clone(), ty::META, t.c.ink_2)));
+    let top = row()
         .w_full()
         .gap(space::M)
-        .flex_wrap()
         .center_y()
-        .children((!job.company.is_empty()).then(|| look::with_icon(&icons::BUILDING_2, job.company.clone(), ty::META, t.c.ink_2, t.c.hint)))
-        .children((!job.location.is_empty()).then(|| look::with_icon(&icons::MAP_PIN, job.location.clone(), ty::META, t.c.ink_2, t.c.hint)))
-        .children((!job.added.is_empty()).then(|| look::with_icon(&icons::CALENDAR, format!("Added {}", look::short_date(&job.added)), ty::META, t.c.ink_2, t.c.hint)))
-        .child(source(job, t));
+        .flex_wrap()
+        // Wide enough for the tile and a name; narrower, the buttons wrap under it.
+        .child(row().grow(1.0).shrink().min_w(192.0).gap(space::M).center_y().child(look::employer_tile(&employer(job), 40.0, t)).child(who))
+        .child(row().key("job-utilities").gap(6.0).center_y().children(utilities(s, job, score, t)));
+    // The site it came from, unless it already names the employer above.
+    let site = if job.company.is_empty() { String::new() } else { source_name(job) };
+    let added = if job.added.is_empty() { String::new() } else { format!("Added {}", look::short_date(&job.added)) };
+    let meta = look::dotted([site, added]);
+    let actions = row()
+        .key("job-actions")
+        .gap(space::S)
+        .flex_wrap()
+        .children(super::documents::prepare_button(s, job, score, t))
+        .children(super::apply::apply_button(s, job, t))
+        .child(look::secondary("Open posting", On::Sheet).icon(&icons::EXTERNAL_LINK).small().build(t).key("open-posting").on_press_tx(move |_: &mut State, tx: &mut Tx| {
+            let _ = tx.open_url(&url);
+        }));
     col()
         .w_full()
         .gap(space::L)
+        .child(top)
         .child(
-            row()
+            col()
                 .w_full()
-                .gap(space::L)
-                .items_start()
-                .child(look::employer_tile(&employer(job), 48.0, t))
-                .child(
-                    col()
-                        .grow(1.0)
-                        .shrink()
-                        .min_w(0.0)
-                        .gap(space::S)
-                        .child(look::words(job_name(job), ty::SECTION, t.c.ink).role("heading").level(2))
-                        .child(meta),
-                ),
+                .gap(space::XS)
+                .child(look::words(job_name(job), ty::SECTION, t.c.ink).role("heading").level(2))
+                .children((!meta.is_empty()).then(|| look::words(meta, ty::META, t.c.hint))),
         )
-        .child(
-            row()
-                .gap(space::S)
-                .flex_wrap()
-                .children(super::documents::prepare_button(s, job, score, t))
-                .children(super::apply::apply_button(s, job, t))
-                .child(look::secondary("Open the posting", On::Sheet).icon(&icons::EXTERNAL_LINK).small().build(t).key("open-posting").on_press_tx(move |_: &mut State, tx: &mut Tx| {
-                    let _ = tx.open_url(&url);
-                }))
-                .children(can_recheck.then(|| look::secondary("Check it again", On::Sheet).icon(&icons::REFRESH_CW).small().build(t).key("recheck").on_press(move |s: &mut State| state::score_job(s, &id))))
-                .children(housekeeping(s, job, t)),
-        )
+        .child(actions)
 }
 
 /// While the assistant works on the job: what it is doing now, and that the person can carry on.
@@ -372,7 +389,7 @@ fn unreadable(job: &Job, score: Option<&Score>, t: &Look) -> El {
         .gap(space::S)
         .flex_wrap()
         .child(look::primary("Try again").icon(&icons::REFRESH_CW).small().build(t).on_press(move |s: &mut State| state::score_job(s, &id)))
-        .child(look::secondary("Open the posting", On::Sheet).icon(&icons::EXTERNAL_LINK).small().build(t).on_press_tx(move |_: &mut State, tx: &mut Tx| {
+        .child(look::secondary("Open posting", On::Sheet).icon(&icons::EXTERNAL_LINK).small().build(t).on_press_tx(move |_: &mut State, tx: &mut Tx| {
             let _ = tx.open_url(&url);
         }));
     look::notice(&icons::TRIANGLE_ALERT, Tone::Caution, "The assistant could not read this posting", Some(about), Some(actions), t)
@@ -575,18 +592,25 @@ fn find_lines(s: &State, t: &Look) -> Vec<El> {
     vec![col().key("find-lines").w_full().gap(6.0).children(out)]
 }
 
-/// Pin, open the folder, say where it stands, delete: secondary buttons beside the posting link.
-fn housekeeping(s: &State, job: &Job, t: &Look) -> Vec<El> {
-    let (pin, folder, menu, delete) = (job.id.clone(), job.id.clone(), job.id.clone(), job.id.clone());
+/// Pin, where it stands, check again, open the folder, delete: square icon buttons, each with
+/// a tooltip and an accessible name.
+fn utilities(s: &State, job: &Job, score: Option<&Score>, t: &Look) -> Vec<El> {
+    let (pin, folder, menu, delete, check) = (job.id.clone(), job.id.clone(), job.id.clone(), job.id.clone(), job.id.clone());
     let menu_open = s.status_menu.as_deref() == Some(job.id.as_str());
-    vec![
-        look::secondary(if job.pinned { "Unpin" } else { "Pin" }, On::Sheet).icon(&icons::PIN).small().build(t).key("pin").on_press(move |s: &mut State| state::toggle_pin(s, &pin)),
-        look::secondary("Where it stands", On::Sheet).icon(&icons::FLAG).small().build(t).key("status").on_press(move |s: &mut State| {
+    let can_recheck = s.run_for(&job.id).is_none() && score.is_some_and(|sc| sc.error.is_none()) && job.status == "scored";
+    let on = |yes: bool| if yes { IconKind::On } else { IconKind::Plain };
+    let mut out = vec![
+        look::icon_button(&icons::PIN, if job.pinned { "Unpin" } else { "Pin" }, on(job.pinned), t).key("pin").on_press(move |s: &mut State| state::toggle_pin(s, &pin)),
+        look::icon_button(&icons::FLAG, "Where it stands", on(menu_open), t).key("status").on_press(move |s: &mut State| {
             s.status_menu = if menu_open { None } else { Some(menu.clone()) };
         }),
-        look::secondary("Open folder", On::Sheet).icon(&icons::FOLDER_OPEN).small().build(t).key("folder").on_press(move |s: &mut State| state::reveal_job(s, &folder)),
-        look::secondary("Delete this application", On::Sheet).icon(&icons::TRASH_2).small().build(t).key("delete").on_press(move |s: &mut State| s.confirm_delete = Some(delete.clone())),
-    ]
+    ];
+    if can_recheck {
+        out.push(look::icon_button(&icons::REFRESH_CW, "Check it again", IconKind::Plain, t).key("recheck").on_press(move |s: &mut State| state::score_job(s, &check)));
+    }
+    out.push(look::icon_button(&icons::FOLDER_OPEN, "Open folder", IconKind::Plain, t).key("folder").on_press(move |s: &mut State| state::reveal_job(s, &folder)));
+    out.push(look::icon_button(&icons::TRASH_2, "Delete this application", IconKind::Danger, t).key("delete").on_press(move |s: &mut State| s.confirm_delete = Some(delete.clone())));
+    out
 }
 
 /// Under the header: the status menu when open, and the confirm sheet before deleting.

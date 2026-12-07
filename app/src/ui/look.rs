@@ -816,6 +816,43 @@ pub fn rail_icon_button(i: &'static Icon, label: impl Into<String>, t: &Look) ->
         .child(glyph(i, ICON_SMALL, c.ink_2))
 }
 
+/// How an [`icon_button`] reads.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum IconKind {
+    Plain,
+    /// On: pinned, or its menu is open. Cobalt tint and edge.
+    On,
+    /// Removes something: the bad tint on hover.
+    Danger,
+}
+
+/// A 30-pt square icon button on a sheet: the well with a hairline at rest, a tooltip and an
+/// accessible name from `label`. For a job's housekeeping beside its main actions.
+pub fn icon_button(i: &'static Icon, label: impl Into<String>, kind: IconKind, t: &Look) -> El {
+    let c = &t.c;
+    let label = label.into();
+    let b = row()
+        .role("button")
+        .label(label.clone())
+        .help(label)
+        .size(CONTROL_H_SMALL, CONTROL_H_SMALL)
+        .center()
+        .radius(radius::CONTROL)
+        .press_fill(c.well_press)
+        .focusable(true)
+        .focus_ring(2.0, 2.0, c.accent);
+    match kind {
+        IconKind::On => b.fill(c.accent_tint).border(1.0, c.accent.alpha(0.55)).hover_border(c.accent).child(glyph(i, ICON_SMALL, c.accent)),
+        IconKind::Danger => b.fill(c.well).border(1.0, c.line).hover_fill(c.bad.bg).hover_border(c.bad.fg.alpha(0.5)).child(glyph(i, ICON_SMALL, c.ink_2)),
+        IconKind::Plain => b.fill(c.well).border(1.0, c.line).hover_fill(c.well_hover).hover_border(c.line_strong).child(glyph(i, ICON_SMALL, c.ink_2)),
+    }
+}
+
+/// A few facts on one line, split by quiet middots: "Moniepoint · Lagos, hybrid".
+pub fn dotted(parts: impl IntoIterator<Item = String>) -> String {
+    parts.into_iter().filter(|p| !p.trim().is_empty()).collect::<Vec<_>>().join("  \u{00B7}  ")
+}
+
 /// An icon in a tinted circle.
 pub fn icon_dot(i: &'static Icon, tone: Tone, t: &Look) -> El {
     let tint = tone.tint(t);
