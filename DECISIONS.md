@@ -152,6 +152,19 @@ The name "Job Search Assistant" is a working name until the owner picks one.
   code signing, interview prep, salary research, follow-up emails, more than one profile, Firefox,
   Workday job search, Intel Macs and Windows on ARM (first builds are Apple silicon and Windows x64).
 
+## 10. Models and providers (planned by the owner on 2026-12-07)
+
+- **Today the app uses ChatGPT only.** The person signs in with ChatGPT and picks one of its models
+  in the Assistant's composer. The pick is used for everything the assistant does and is kept in
+  `settings.json`.
+- **Planned: more providers through OpenCode.** OpenRouter, for cheap OpenAI models and frontier
+  open-source ones such as DeepSeek, and possibly the OpenCode Go subscription. The model picker
+  would then list models from every connected provider, grouped by provider, and setup would offer
+  each provider's sign-in or key.
+- **What assumes ChatGPT now:** `opencode::PROVIDER` (`"openai"`). Sign-in, the default model, the
+  model list, new sessions and switching a session's model all use it. A model will need to be
+  stored as provider plus id (in `settings.json` and `State::model`) instead of an id alone.
+
 ## Build order
 
 1. Window starts OpenCode, scores one pasted job URL, shows the result. Packaged for both systems.

@@ -348,18 +348,19 @@ pub struct Button {
     kind: Kind,
     on: On,
     icon: Option<&'static Icon>,
-    trailing: bool,
+    /// An icon after the label (a forward arrow, a menu's chevron); a leading icon may sit too.
+    end: Option<&'static Icon>,
     small: bool,
     busy: bool,
     disabled: bool,
 }
 
 pub fn primary(label: impl Into<String>) -> Button {
-    Button { label: label.into(), kind: Kind::Primary, on: On::Sheet, icon: None, trailing: false, small: false, busy: false, disabled: false }
+    Button { label: label.into(), kind: Kind::Primary, on: On::Sheet, icon: None, end: None, small: false, busy: false, disabled: false }
 }
 
 pub fn secondary(label: impl Into<String>, on: On) -> Button {
-    Button { label: label.into(), kind: Kind::Secondary, on, icon: None, trailing: false, small: false, busy: false, disabled: false }
+    Button { label: label.into(), kind: Kind::Secondary, on, icon: None, end: None, small: false, busy: false, disabled: false }
 }
 
 impl Button {
@@ -370,8 +371,7 @@ impl Button {
     }
     /// An icon after the label (a forward arrow).
     pub fn icon_end(mut self, i: &'static Icon) -> Self {
-        self.icon = Some(i);
-        self.trailing = true;
+        self.end = Some(i);
         self
     }
     pub fn small(mut self) -> Self {
@@ -414,7 +414,12 @@ impl Button {
             .self_start()
             .radius(radius::CONTROL)
             .fill(fill);
-        b = if self.trailing { b.child(label).children(mark) } else { b.children(mark).child(label) };
+        // While busy, the spinner takes the trailing icon's place when there is no leading one.
+        let (mark, end) = match (self.icon, self.busy) {
+            (None, true) => (None, mark),
+            _ => (mark, self.end.map(|i| glyph(i, icon_size, fg))),
+        };
+        b = b.children(mark).child(label).children(end);
         if self.kind == Kind::Secondary {
             b = match self.on {
                 On::Canvas => lift(b.border(1.0, c.line), t, 0.8).hover_border(c.line_strong),

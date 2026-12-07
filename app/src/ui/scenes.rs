@@ -225,7 +225,10 @@ fn with_chat(s: &mut State) {
         ChatMessage::assistant("Looking for up to 3 data analyst jobs at Stripe, Monzo and Acme Analytics, and on LinkedIn and Indeed."),
         ChatMessage {
             job_ids: vec!["g1".into(), "m1".into(), "1c818c07a6".into()],
-            notes: vec!["We can't search Acme Analytics's jobs yet. You can still paste links to them.".into()],
+            notes: vec![
+                "We can't search Acme Analytics's jobs yet. You can still paste links to them.".into(),
+                "LinkedIn asked for a check we can't do for you: the page asked you to sign in. Open LinkedIn in your browser, then try again.".into(),
+            ],
             ..ChatMessage::assistant("Here are the best 3 I found, best fit first.")
         },
         ChatMessage::user("Also look for remote SQL roles in London"),
