@@ -54,16 +54,28 @@ The name "Job Search Assistant" is a working name until the owner picks one.
 - **Skills, agents and the submit-gate plugin are compiled into the app** and written to the app's
   OpenCode config folder on every launch, so an app update always brings matching skills.
 
-## 3. Where data lives
+## 3. Where data lives (changed by the owner on 2026-12-07)
 
-- **Plain files in one app folder** (`~/Library/Application Support/JobSearchAssistant`,
-  `%APPDATA%\JobSearchAssistant`). Skills read them directly and the UI hides them. No database:
-  a person applies to tens of jobs, not thousands.
-- `profile.json` (targets, locations, seniority, companies, things to avoid, contact details),
-  `cv.md` (base CV with numbered lines), `answers.json` (every question the person answered),
-  `jobs/<id>/job.json` (posting, status, history), and beside it `score.json`, `cv.json`,
-  `letter.json`, the PDFs and previews, and `application.json` (what was filled and what was sent).
-- **The tracker is the `jobs` folder.** Each `job.json` carries its status and a dated history.
+- **The person's data is ordinary files in a folder they can see:** `Job Search Assistant` in their
+  home folder, on macOS and Windows alike. No database of our own. The home folder, not Documents,
+  because Documents brings a permission prompt for unsigned apps on macOS, can be blocked by
+  Windows' controlled folder access, and is often synced to a cloud drive.
+- In it: `cv.txt` (their CV as they gave it), `cv.md` (the same with numbered lines, for the
+  checks), `profile.json`, `answers.json`, and `jobs/`, one folder per job named after the employer
+  and role, such as `jobs/Stripe-Data-Analyst-3f2a/`.
+- A job folder holds `job.json` (posting, status, history), `Job posting.txt`, `score.json`,
+  `cv.json` and `cv.pdf`, `letter.json` and `letter.pdf`, and after applying `application.json`,
+  `application.png` and `What was sent.txt` (every field and value, with the date).
+- **The tracker is the `jobs` folder.** The app lists what is there. Deleting a folder by hand
+  removes the job from the app.
+- **Deleting an application removes everything about it:** the folder and the assistant's
+  conversations for that job. OpenCode keeps conversations in its own small database (we cannot
+  change that), so each job records its conversation ids, the app deletes them with the job, and on
+  every start it deletes conversations that no job folder refers to.
+- **Search** reads the files: employer, role, posting, CV, letter and what was sent. It is how a
+  person finds what they told an employer when a reply arrives.
+- OpenCode's own files (sign-in, settings, logs) stay in the system's app-data folder, out of the way.
+- `seen.json` lists every posting the app has ever added, so a deleted job is not found again.
 
 ## 4. PDF rendering and preview
 
