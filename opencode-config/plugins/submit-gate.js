@@ -1,5 +1,8 @@
 // Submit gate: no browser action can send a job application unless the app has recorded the person's approval.
 //
+// A second, read-only mode is for looking at job sites: a session whose metadata has `kind: "find"` and a `hosts` list
+// and no jobID may read pages on those hosts and click through results, and nothing else (DECISIONS.md, section 1a).
+//
 // The app owns two session metadata keys, set when it creates the applying session and changed only through the
 // server API, which needs the password the app alone holds:
 //   jobID          the job folder, jobs/<jobID>/. A session without it gets no browser at all.
@@ -38,6 +41,21 @@ const INSPECT = `(el) => {
   const textEntry = tag === 'textarea' || el.isContentEditable || (tag === 'input' && !['submit','image','button','reset','checkbox','radio','file','hidden','range','color'].includes(type))
   return { tag, type, text, submitControl, textEntry, inForm: !!(c.form || c.closest('form')), url: location.href }
 }`
+
+// Labels of buttons that change the person's account on a job site. A click on one is refused while looking.
+const ACCOUNT = /^(dismiss|save|unsave|follow|unfollow|apply|easy apply|message|connect|sign in|log in|join|report|hide|share|like|subscribe|set alert|create alert)\b/i
+
+// The address is on one of the hosts or a subdomain of one. `secure`: https only.
+const onHosts = (url, hosts, secure) => {
+  try {
+    const u = new URL(url)
+    if (secure ? u.protocol !== "https:" : !["https:", "http:"].includes(u.protocol)) return false
+    const host = u.hostname.toLowerCase()
+    return hosts.some((h) => typeof h === "string" && h !== "" && (host === h.toLowerCase() || host.endsWith("." + h.toLowerCase())))
+  } catch {
+    return false
+  }
+}
 
 const log = (entry) => {
   if (!LOG) return
@@ -93,9 +111,43 @@ export default {
     // Screenshot calls whose image goes to a file in the job folder once Browse returns it.
     const shots = new Map()
 
+    // Looking at job sites: reading and clicking through results on the session's hosts only.
+    const decideFind = async (tool, input, hosts) => {
+      const where = `Stay on ${hosts.join(" and ")}.`
+      switch (tool) {
+        case "status":
+        case "snapshot":
+        case "wait_for":
+        case "scroll":
+          return true
+        case "tabs":
+          if (!input.action || input.action === "list" || input.action === "close") return true
+          if (input.action === "new") return input.url === undefined || onHosts(input.url, hosts, true) || `Open only https addresses on the job sites. ${where}`
+          return "This tabs action is not available while looking for jobs."
+        case "navigate": {
+          const action = input.action ?? "goto"
+          if (action === "back") return true
+          if (action === "goto" && onHosts(input.url, hosts, true)) return true
+          return `Open only https addresses on the job sites. ${where}`
+        }
+        case "click": {
+          if (!input.ref && !input.selector) return "Click by ref or selector so the target can be checked."
+          const el = await inspect(input)
+          if (!el) return "Could not check what this click would do."
+          if (!onHosts(el.url, hosts, false)) return `This page is not on a job site you may use. ${where}`
+          if (isSend(el)) return `This click could send something ("${el.text}"). Looking for jobs only reads.`
+          if (el.inForm) return "Forms stay untouched while looking for jobs. Open search results by their address."
+          if (ACCOUNT.test(el.text.replace(/^[^\p{L}]+/u, ""))) return `This click would change the person's account ("${el.text}"). Leave it unclicked.`
+          return true
+        }
+      }
+      return "Looking for jobs only reads pages: this browser action is not available."
+    }
+
     const decide = async (tool, input, session, call) => {
       const meta = session?.metadata
       const jobID = meta?.jobID
+      if (jobID === undefined && meta?.kind === "find" && Array.isArray(meta.hosts) && meta.hosts.length > 0) return decideFind(tool, input, meta.hosts)
       if (typeof jobID !== "string" || !/^[A-Za-z0-9_-]+$/.test(jobID) || typeof meta.applyUrl !== "string")
         return "The browser is only available in an application session started by the app."
       const approved = meta.submitAllowed === true

@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::paths::Paths;
 
-#[derive(Serialize, Deserialize, Clone, Default, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(default)]
 pub struct Profile {
     pub target_roles: Vec<String>,
@@ -16,6 +16,22 @@ pub struct Profile {
     pub seniority: String,
     pub companies: Vec<String>,
     pub avoid: Vec<String>,
+    /// Job sites searched through the person's browser: "linkedin", "indeed".
+    pub sites: Vec<String>,
+}
+
+impl Default for Profile {
+    /// A new profile looks on both job sites; the person can untick them.
+    fn default() -> Profile {
+        Profile {
+            target_roles: Vec::new(),
+            locations: Vec::new(),
+            seniority: String::new(),
+            companies: Vec::new(),
+            avoid: Vec::new(),
+            sites: vec!["linkedin".into(), "indeed".into()],
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Default, Debug)]
@@ -34,6 +50,10 @@ pub struct Job {
     pub history: Vec<HistoryEntry>,
     /// The assistant's conversations about this job, deleted with it.
     pub sessions: Vec<String>,
+    /// Where the application form is, when the feed says.
+    pub apply_url: String,
+    /// Kept at the top of the Jobs list.
+    pub pinned: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Default, Debug)]
@@ -234,7 +254,6 @@ impl Paths {
     }
 
     /// Whether this posting was ever added, even if its job was deleted since.
-    #[allow(dead_code, reason = "for the interface, not wired yet")]
     pub fn seen(&self, url: &str) -> bool {
         let key = jsa_feeds::dedupe_key(url);
         self.load_seen().contains(&key)

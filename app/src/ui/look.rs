@@ -548,6 +548,32 @@ pub fn choice(label: &str, picked: bool, t: &Look) -> El {
     }
 }
 
+/// A tick-box and its label, for a setting that is on or off. The box is outlined at rest and
+/// cobalt with a check when ticked; the whole line is the target.
+pub fn tick_box(label: &str, ticked: bool, t: &Look) -> El {
+    let c = &t.c;
+    let mark = if ticked {
+        el().size(18.0, 18.0).radius(5.0).center().fill(c.accent).child(glyph(&icons::CHECK, ICON_SMALL - 2.0, c.sheet).icon_stroke_scale(1.4))
+    } else {
+        el().size(18.0, 18.0).radius(5.0).fill(c.sheet).border(1.5, c.line_strong)
+    };
+    row()
+        .role("checkbox")
+        .label(label.to_owned())
+        .checked(ticked)
+        .focusable(true)
+        .min_h(CONTROL_H_SMALL)
+        .px(space::XS)
+        .gap(10.0)
+        .center_y()
+        .self_start()
+        .radius(radius::CONTROL)
+        .child(mark)
+        .child(text(label.to_owned()).font(ty::BODY_STRONG).color(c.ink).single_line())
+        .focus_ring(2.0, 2.0, c.accent)
+        .hover_fill(c.well)
+}
+
 // ---- Chips, rows, notices -----------------------------------------------------------------------
 
 /// A status chip: tinted, fully round, 24 high. Says something; never pressable.

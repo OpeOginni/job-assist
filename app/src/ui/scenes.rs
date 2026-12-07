@@ -121,7 +121,82 @@ pub const SCENES: &[Scene] = &[
         base(s);
         s.screen = Screen::Applications;
     }),
+    // ---- Finding jobs, CV import, tracker housekeeping ----
+    ("find-results", |s| {
+        base(s);
+        with_jobs(s);
+        with_found(s);
+        s.selected = Some("w1".into());
+        s.find_found = Some(3);
+        s.find_notes = vec![
+            "We can't follow Acme Analytics yet. You can still paste links to its jobs.".into(),
+            "LinkedIn asked for a check we can't do for you: the page asked you to sign in. Open LinkedIn in your browser, then try again.".into(),
+        ];
+        s.status_menu = Some("w1".into());
+    }),
+    ("find-running", |s| {
+        base(s);
+        with_jobs(s);
+        with_found(s);
+        s.selected = Some("g1".into());
+        s.finding = true;
+        s.find_progress = "Looking at Wise's jobs".into();
+    }),
+    ("confirm-delete", |s| {
+        base(s);
+        with_jobs(s);
+        s.selected = Some("g1".into());
+        s.confirm_delete = Some("g1".into());
+    }),
+    ("profile-find", |s| {
+        base(s);
+        s.screen = Screen::Profile;
+        s.companies = TextEdit::new("Monzo, Wise");
+        s.saved[4] = s.companies.text.clone();
+        s.sites = vec!["indeed".into()];
+        s.suggestions = vec![
+            ("Moniepoint".into(), "Hires reporting and data analysts in Lagos.".into()),
+            ("Paystack".into(), "Has junior analyst roles in Lagos and remote across Africa.".into()),
+        ];
+    }),
+    ("profile-importing", |s| {
+        base(s);
+        s.screen = Screen::Profile;
+        s.importing = true;
+    }),
+    ("first-run-extension", |s| {
+        base(s);
+        s.signed_in = true;
+        set_cv(s, "", true);
+        s.setup_open = true;
+        s.extension = Some(false);
+    }),
+    ("applications-search", |s| {
+        base(s);
+        with_jobs(s);
+        s.jobs.push((job("s1", "Junior BI Analyst", "Paystack", "Lagos", "applied", "https://paystack.com/careers/1"), None));
+        s.jobs.push((job("x1", "Operations Analyst", "Kuda", "Remote", "interview", "https://kuda.com/careers/2"), None));
+        s.screen = Screen::Applications;
+        s.search_query = TextEdit::new("salary");
+        let snippet = "…Notice period: one month · Salary expectation: 4,500,000 NGN a year · Right to work in Nigeria: Yes…".to_owned();
+        let at = snippet.find("Salary").unwrap_or(0);
+        s.search_hits = vec![crate::store::SearchHit { job_id: "s1".into(), file: "what was sent", snippet, matches: std::iter::once(at..at + 6).collect() }];
+    }),
 ];
+
+/// Jobs "Find jobs" brought in: one pinned, one on LinkedIn, one waiting to be checked.
+fn with_found(s: &mut State) {
+    let mut wise = job("w1", "Data Analyst, Payments", "Wise", "London", "found", "https://job-boards.eu.greenhouse.io/wise/jobs/4401");
+    wise.source = "Greenhouse".into();
+    let mut monzo = job("z1", "Data Analyst", "Monzo", "Remote (UK)", "found", "https://job-boards.greenhouse.io/monzo/jobs/88");
+    monzo.source = "Greenhouse".into();
+    monzo.pinned = true;
+    let mut linked = job("l1", "Junior Data Analyst", "Flutterwave", "Lagos, Nigeria (Hybrid)", "found", "https://www.linkedin.com/jobs/view/4012345678/");
+    linked.source = "LinkedIn".into();
+    s.jobs.insert(0, (linked, None));
+    s.jobs.insert(0, (monzo, None));
+    s.jobs.insert(0, (wise, None));
+}
 
 /// Signed in, CV saved, nothing else: the state everything else starts from.
 fn base(s: &mut State) {

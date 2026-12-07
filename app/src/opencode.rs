@@ -99,8 +99,13 @@ pub fn start(paths: &Paths) -> Result<Server, String> {
 }
 
 /// Settings that do not live in a file: no self-update, and nothing the agents were not given.
+/// The browser helper is added as an MCP server when this install has it.
 fn config_json() -> Value {
-    json!({ "update": "disable", "default_agent": AGENT })
+    let mut config = json!({ "update": "disable", "default_agent": AGENT });
+    if let Some(browse) = crate::browse::mcp_entry() {
+        config["mcp"] = json!({ "servers": { "browse": browse } });
+    }
+    config
 }
 
 fn write_config(paths: &Paths) -> Result<(), String> {
@@ -139,6 +144,7 @@ impl Client {
         self.call("POST", path, Some(&body), false)
     }
 
+    #[allow(dead_code, reason = "for approving a submit (DECISIONS.md, section 6)")]
     pub fn patch(&self, path: &str, body: Value) -> Result<Value, String> {
         self.call("PATCH", path, Some(&body), false)
     }
@@ -182,10 +188,10 @@ impl Client {
             return Ok(model);
         }
         let default = self.get("/api/model/default")?;
-        if default["providerID"] == PROVIDER {
-            if let Some(id) = default["id"].as_str() {
-                return Ok(id.to_owned());
-            }
+        if default["providerID"] == PROVIDER
+            && let Some(id) = default["id"].as_str()
+        {
+            return Ok(id.to_owned());
         }
         let models = self.get("/api/model")?;
         models
@@ -211,11 +217,16 @@ impl Client {
     }
 
     pub fn create_session(&self, title: &str, model: &str, metadata: Value) -> Result<String, String> {
+        self.create_session_as(AGENT, title, model, metadata)
+    }
+
+    /// A conversation with one of the app's agents (`assistant`, `finder`, `applier`).
+    pub fn create_session_as(&self, agent: &str, title: &str, model: &str, metadata: Value) -> Result<String, String> {
         let v = self.post(
             "/api/session",
             json!({
                 "title": title,
-                "agent": AGENT,
+                "agent": agent,
                 "model": { "providerID": PROVIDER, "id": model, "variant": std::env::var("JSA_VARIANT").unwrap_or_else(|_| "medium".into()) },
                 "location": { "directory": self.dir },
                 "metadata": metadata,

@@ -1,6 +1,9 @@
 // No console window on Windows.
 #![cfg_attr(all(target_os = "windows", not(debug_assertions)), windows_subsystem = "windows")]
 
+mod browse;
+mod find;
+mod import;
 mod opencode;
 mod paths;
 mod selftest;

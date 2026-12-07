@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 
 use crate::opencode::{self, Client, Server};
 use crate::paths::Paths;
+use crate::{find, import};
 use crate::store::{self, HistoryEntry, Job, Profile, Score, SearchHit};
 
 pub enum Phase {
@@ -84,10 +85,26 @@ pub struct State {
     pub questions: Vec<Question>,
     pub error: Option<String>,
     /// What the person is searching their applications for, and the jobs found.
-    #[allow(dead_code, reason = "for the interface, not wired yet")]
     pub search_query: TextEdit,
-    #[allow(dead_code, reason = "for the interface, not wired yet")]
     pub search_hits: Vec<SearchHit>,
+    // ---- Finding jobs, CV import, tracker housekeeping ----
+    /// "Find jobs" is running; what it is doing now; one plain line per thing it could not do;
+    /// how many new jobs the last run found.
+    pub finding: bool,
+    pub find_progress: String,
+    pub find_notes: Vec<String>,
+    pub find_found: Option<usize>,
+    /// Employers the assistant suggests following, with the reason, and whether it is thinking.
+    pub suggestions: Vec<(String, String)>,
+    pub suggesting: bool,
+    /// A CV file is being read; why the last one could not be.
+    pub importing: bool,
+    pub import_note: Option<String>,
+    /// The job sites ticked on the Profile screen.
+    pub sites: Vec<String>,
+    /// The job whose status menu is open, and the job waiting for the person to confirm deleting.
+    pub status_menu: Option<String>,
+    pub confirm_delete: Option<String>,
 }
 
 impl State {
@@ -123,6 +140,17 @@ impl State {
             error: None,
             search_query: TextEdit::default(),
             search_hits: Vec::new(),
+            finding: false,
+            find_progress: String::new(),
+            find_notes: Vec::new(),
+            find_found: None,
+            suggestions: Vec::new(),
+            suggesting: false,
+            importing: false,
+            import_note: None,
+            sites: profile.sites.clone(),
+            status_menu: None,
+            confirm_delete: None,
             paths,
         };
         s.saved = s.profile_texts();
@@ -202,6 +230,8 @@ pub fn boot(handle: AppHandle<State>) {
                 s.phase = Phase::Ready;
             });
             refresh_sign_in(&client, &handle);
+            watch_extension(handle.clone());
+            daily_find(&handle, &client, &paths);
             follow_events(client, handle);
         }
     });
@@ -344,6 +374,7 @@ pub fn save_profile(s: &mut State) {
         seniority: s.seniority.text.trim().to_owned(),
         companies: store::split_list(&s.companies.text),
         avoid: store::split_list(&s.avoid.text),
+        sites: s.sites.clone(),
     };
     match s.paths.save_cv(&s.cv.text).and_then(|_| s.paths.save_profile(&profile)) {
         Ok(()) => {
@@ -378,7 +409,7 @@ pub fn add_job(s: &mut State) {
     s.error = None;
     s.reload_jobs();
     s.selected = Some(id.clone());
-    score_job(s, &id);
+    read_and_score(s, &id);
 }
 
 pub fn score_job(s: &mut State, job_id: &str) {
@@ -392,23 +423,33 @@ pub fn score_job(s: &mut State, job_id: &str) {
     s.runs.push(Run { job_id: job_id.to_owned(), session: String::new(), status: "Starting".into() });
     let paths = s.paths.clone();
     let job_id = job_id.to_owned();
-    std::thread::spawn(move || {
-        let created = std::cell::RefCell::new(None);
-        let result = run_score(&client, &paths, &model, &job_id, |session| {
-            *created.borrow_mut() = Some(session.to_owned());
-            let (id, sid) = (job_id.clone(), session.to_owned());
-            handle.update(move |s, _| {
-                if let Some(run) = s.runs.iter_mut().find(|r| r.job_id == id) {
-                    run.session = sid;
-                }
-            });
-        });
-        // The job was deleted while the assistant worked: its conversation goes too.
-        if let Some(session) = created.into_inner().filter(|_| paths.load_job(&job_id).is_err()) {
-            let _ = client.delete_session(&session);
+    std::thread::spawn(move || score_now(&handle, &client, &paths, &model, &job_id));
+}
+
+/// Scores one job on the calling thread, showing it as being checked meanwhile.
+pub(crate) fn score_now(handle: &AppHandle<State>, client: &Client, paths: &Paths, model: &str, job_id: &str) {
+    let id = job_id.to_owned();
+    handle.update(move |s, _| {
+        if s.run_for(&id).is_none() {
+            s.runs.push(Run { job_id: id, session: String::new(), status: "Starting".into() });
         }
-        handle.update(move |s, _| s.finish_score(&job_id, result));
     });
+    let created = std::cell::RefCell::new(None);
+    let result = run_score(client, paths, model, job_id, |session| {
+        *created.borrow_mut() = Some(session.to_owned());
+        let (id, sid) = (job_id.to_owned(), session.to_owned());
+        handle.update(move |s, _| {
+            if let Some(run) = s.runs.iter_mut().find(|r| r.job_id == id) {
+                run.session = sid;
+            }
+        });
+    });
+    // The job was deleted while the assistant worked: its conversation goes too.
+    if let Some(session) = created.into_inner().filter(|_| paths.load_job(job_id).is_err()) {
+        let _ = client.delete_session(&session);
+    }
+    let job_id = job_id.to_owned();
+    handle.update(move |s, _| s.finish_score(&job_id, result));
 }
 
 /// Runs the scoring skill and checks what it wrote. The file is the result, so a file that does
@@ -491,7 +532,6 @@ impl State {
 
 /// Removes a job completely: stops the assistant's work on it, deletes its conversations, then
 /// its folder. A conversation that cannot be deleted now is cleared on the next start.
-#[allow(dead_code, reason = "for the interface, not wired yet")]
 pub fn delete_job(s: &mut State, job_id: &str) {
     let mut sessions = s.paths.load_job(job_id).map(|job| job.sessions).unwrap_or_default();
     for run in s.runs.iter().filter(|r| r.job_id == job_id && !r.session.is_empty()) {
@@ -524,19 +564,16 @@ pub fn delete_job(s: &mut State, job_id: &str) {
 }
 
 /// Finds the jobs whose files hold every word of `search_query`.
-#[allow(dead_code, reason = "for the interface, not wired yet")]
 pub fn search(s: &mut State) {
     s.search_hits = s.paths.search(&s.search_query.text);
 }
 
 /// Shows the job's folder in Finder or Explorer.
-#[allow(dead_code, reason = "for the interface, not wired yet")]
 pub fn reveal_job(s: &mut State, job_id: &str) {
     reveal(s, &s.paths.job_dir(job_id));
 }
 
 /// Shows the folder holding all of the person's data in Finder or Explorer.
-#[allow(dead_code, reason = "for the interface, not wired yet")]
 pub fn reveal_data(s: &mut State) {
     reveal(s, &s.paths.data.clone());
 }
@@ -669,5 +706,296 @@ mod real_run {
         let survived = other.iter().filter(|id| exists(&client, id)).count();
         println!("sessions of other folders still there: {survived} of {}", other.len());
         assert_eq!(survived, other.len());
+    }
+}
+
+// ---- Finding jobs, CV import, tracker housekeeping ---------------------------------------------
+
+impl State {
+    /// The jobs as the folder holds them now, for work that saved new ones.
+    pub fn reload_found(&mut self) {
+        self.reload_jobs();
+        if self.selected.is_none() {
+            self.selected = self.jobs.first().map(|(job, _)| job.id.clone());
+        }
+    }
+}
+
+/// Asks the UI thread a question from a background thread and waits for the answer.
+fn ask<T: Send + 'static>(handle: &AppHandle<State>, question: impl FnOnce(&mut State) -> T + Send + 'static) -> Option<T> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    handle.update(move |s, _| {
+        let _ = tx.send(question(s));
+    });
+    rx.recv_timeout(Duration::from_secs(30)).ok()
+}
+
+/// While the first-run steps are open, checks the browser extension every few seconds so its
+/// step ticks itself off.
+fn watch_extension(handle: AppHandle<State>) {
+    std::thread::spawn(move || {
+        loop {
+            if ask(&handle, |s| s.setup_open || s.extension.is_none()) == Some(true) {
+                let connected = crate::browse::status() == crate::browse::BrowseStatus::Connected;
+                handle.update(move |s, _| s.extension = Some(connected));
+            }
+            std::thread::sleep(Duration::from_secs(3));
+        }
+    });
+}
+
+/// Runs "Find jobs" by itself once a day, when the person is signed in and has said what to look for.
+fn daily_find(handle: &AppHandle<State>, client: &Client, paths: &Paths) {
+    if !find::due(paths) || !client.signed_in().unwrap_or(false) {
+        return;
+    }
+    let Ok(model) = client.model() else { return };
+    // Claims the run on the UI thread, so a press of "Find jobs" meanwhile does not start another.
+    if ask(handle, |s| std::mem::replace(&mut s.finding, true)) != Some(false) {
+        return;
+    }
+    let (handle, client, paths) = (handle.clone(), client.clone(), paths.clone());
+    std::thread::spawn(move || find::run(handle, client, model, paths, String::new()));
+}
+
+/// "Find jobs": new postings from the employers the person follows and the job sites they ticked.
+pub fn find_jobs(s: &mut State) {
+    let (Some(client), Some(handle), Some(model)) = (s.client(), s.handle.clone(), s.model.clone()) else {
+        s.error = Some("The assistant is not ready yet. Sign in with ChatGPT first.".into());
+        return;
+    };
+    if s.finding {
+        return;
+    }
+    let profile = s.paths.load_profile();
+    if profile.target_roles.is_empty() {
+        s.find_notes = vec!["Add the roles you want on your Profile first, so we know what to look for.".into()];
+        return;
+    }
+    if profile.companies.is_empty() && profile.sites.is_empty() {
+        s.find_notes = vec!["Add companies you would like to work for on your Profile, or tick a job site there.".into()];
+        return;
+    }
+    s.finding = true;
+    s.find_found = None;
+    s.find_notes.clear();
+    let paths = s.paths.clone();
+    std::thread::spawn(move || find::run(handle, client, model, paths, String::new()));
+}
+
+/// A pasted link: read the posting (from the applicant system, or the job site in the browser),
+/// then score it.
+fn read_and_score(s: &mut State, job_id: &str) {
+    let (Some(client), Some(handle), Some(model)) = (s.client(), s.handle.clone(), s.model.clone()) else {
+        score_job(s, job_id);
+        return;
+    };
+    s.runs.push(Run { job_id: job_id.to_owned(), session: String::new(), status: "Reading the job posting".into() });
+    let paths = s.paths.clone();
+    let job_id = job_id.to_owned();
+    std::thread::spawn(move || {
+        if let Err(e) = find::read_pasted(&client, &model, &paths, &job_id) {
+            eprintln!("Could not read {job_id} first: {e}");
+        }
+        handle.update(|s, _| s.reload_jobs());
+        score_now(&handle, &client, &paths, &model, &job_id);
+    });
+}
+
+/// "Choose a file": reads the CV out of a PDF, Word or text file and imports it.
+pub fn import_file(s: &mut State, path: &Path) {
+    match import::extract(path) {
+        Ok(text) => import_text(s, text),
+        Err(e) => s.import_note = Some(e),
+    }
+}
+
+/// Imports CV text: tidied by the assistant when its words check out, saved, and the profile's
+/// empty fields filled. The text then shows in the CV box for the person to correct.
+pub fn import_text(s: &mut State, raw: String) {
+    if raw.trim().is_empty() || s.importing {
+        return;
+    }
+    s.importing = true;
+    s.import_note = None;
+    let (client, model, paths) = (s.client(), s.model.clone(), s.paths.clone());
+    let Some(handle) = s.handle.clone() else {
+        let result = import::import_cv(None, None, &paths, &raw);
+        s.finish_import(result);
+        return;
+    };
+    std::thread::spawn(move || {
+        let result = import::import_cv(client.as_ref(), model.as_deref(), &paths, &raw);
+        handle.update(move |s, _| s.finish_import(result));
+    });
+}
+
+impl State {
+    fn finish_import(&mut self, result: Result<import::Imported, String>) {
+        self.importing = false;
+        match result {
+            Ok(done) => {
+                self.cv = TextEdit::new(&done.cv);
+                self.roles = TextEdit::new(done.profile.target_roles.join(", "));
+                self.locations = TextEdit::new(done.profile.locations.join(", "));
+                self.seniority = TextEdit::new(&done.profile.seniority);
+                self.saved = self.profile_texts();
+                self.profile_note = None;
+            }
+            Err(e) => self.import_note = Some(e),
+        }
+    }
+}
+
+/// "Suggest employers": the assistant's list, kept to employers the app can follow.
+pub fn suggest_employers(s: &mut State) {
+    let (Some(client), Some(handle), Some(model)) = (s.client(), s.handle.clone(), s.model.clone()) else {
+        s.error = Some("The assistant is not ready yet. Sign in with ChatGPT first.".into());
+        return;
+    };
+    if s.suggesting {
+        return;
+    }
+    s.suggesting = true;
+    let paths = s.paths.clone();
+    std::thread::spawn(move || {
+        let result = find::suggest(&client, &model, &paths);
+        handle.update(move |s, _| {
+            s.suggesting = false;
+            match result {
+                Ok(list) if list.is_empty() => s.profile_note = Some("The assistant found no new employers the app can follow. Try again after changing the roles or places you want.".into()),
+                Ok(list) => s.suggestions = list,
+                Err(e) => s.profile_note = Some(e),
+            }
+        });
+    });
+}
+
+/// Follows a suggested employer: added to the companies and saved.
+pub fn add_employer(s: &mut State, name: &str) {
+    let mut companies = store::split_list(&s.companies.text);
+    if !companies.iter().any(|c| c.eq_ignore_ascii_case(name)) {
+        companies.push(name.to_owned());
+    }
+    let mut profile = s.paths.load_profile();
+    profile.companies = companies.clone();
+    match s.paths.save_profile(&profile) {
+        Ok(()) => {
+            s.companies = TextEdit::new(companies.join(", "));
+            s.saved[4] = s.companies.text.clone();
+            s.suggestions.retain(|(n, _)| n != name);
+        }
+        Err(e) => s.profile_note = Some(format!("Your changes could not be saved: {e}")),
+    }
+}
+
+/// Ticks or unticks a job site, saved straight away.
+pub fn toggle_site(s: &mut State, site: &str) {
+    if let Some(at) = s.sites.iter().position(|x| x == site) {
+        s.sites.remove(at);
+    } else {
+        s.sites.push(site.to_owned());
+    }
+    let mut profile = s.paths.load_profile();
+    profile.sites = s.sites.clone();
+    if let Err(e) = s.paths.save_profile(&profile) {
+        s.profile_note = Some(format!("Your changes could not be saved: {e}"));
+    }
+}
+
+/// Pins a job to the top of the list, or unpins it.
+pub fn toggle_pin(s: &mut State, job_id: &str) {
+    let result = s.paths.load_job(job_id).and_then(|mut job| {
+        job.pinned = !job.pinned;
+        s.paths.save_job(&job)
+    });
+    match result {
+        Ok(()) => s.reload_jobs(),
+        Err(e) => s.error = Some(e),
+    }
+}
+
+/// Statuses a person sets by hand, with their words.
+pub const HAND_STATUSES: &[(&str, &str)] = &[("applied", "Applied"), ("interview", "Interview"), ("offer", "Offer"), ("rejected", "Rejected"), ("not_for_me", "Not for me")];
+
+/// The person says where an application stands. Kept in the job's history.
+pub fn set_status(s: &mut State, job_id: &str, status: &str) {
+    s.status_menu = None;
+    let words = HAND_STATUSES.iter().find(|(id, _)| *id == status).map_or(status, |(_, w)| w);
+    let result = s.paths.load_job(job_id).and_then(|mut job| {
+        job.status = status.to_owned();
+        job.history.push(HistoryEntry { date: store::today(), status: status.to_owned(), note: format!("Marked as {words}") });
+        s.paths.save_job(&job)
+    });
+    match result {
+        Ok(()) => s.reload_jobs(),
+        Err(e) => s.error = Some(e),
+    }
+}
+
+/// Real runs of finding and importing. The job-site one is gentle: one search and at most two
+/// postings on the site named in `JSA_SITE`, through the app's own function. Run by hand:
+/// `JSA_DATA_DIR=<scratch> JSA_MODEL=<cheap model> JSA_VARIANT=low JSA_SHARED_LOGIN=1
+/// JSA_SITE=indeed cargo test -p job-search-assistant real_sites -- --ignored --nocapture`
+#[cfg(test)]
+mod real_find {
+    use super::*;
+
+    fn setup() -> (Server, Client, String, Paths) {
+        assert!(std::env::var_os("JSA_DATA_DIR").is_some(), "set JSA_DATA_DIR to a scratch folder");
+        let paths = Paths::new();
+        paths.ensure().unwrap();
+        let server = opencode::start(&paths).unwrap();
+        let client = server.client.clone();
+        let model = client.model().unwrap();
+        (server, client, model, paths)
+    }
+
+    #[test]
+    #[ignore = "searches a real job site in the developer's browser and spends model tokens"]
+    fn real_sites() {
+        let site = std::env::var("JSA_SITE").expect("JSA_SITE=indeed or linkedin");
+        let (_server, client, model, paths) = setup();
+        let mut profile = paths.load_profile();
+        profile.sites = vec![site.clone()];
+        paths.save_profile(&profile).unwrap();
+        let (jobs, notes) = find::from_sites(&client, &model, &paths, &profile, "Run one search only and open at most two postings.", &|p| println!("{p}"));
+        println!("notes: {notes:?}");
+        for job in &jobs {
+            println!("found {} | {} | {} | {} | {} chars", job.id, job.source, job.title, job.url, job.description.len());
+        }
+        assert!(!jobs.is_empty() || !notes.is_empty(), "nothing found and nothing said");
+        assert!(jobs.iter().all(|j| j.status == "found" && paths.load_job(&j.id).is_ok()));
+    }
+
+    #[test]
+    #[ignore = "starts the engine and spends model tokens"]
+    fn real_import() {
+        let (_server, client, model, paths) = setup();
+        for name in ["cv.pdf", "cv.docx"] {
+            let raw = import::extract(Path::new(&format!("{}/../tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR")))).unwrap();
+            let done = import::import_cv(Some(&client), Some(&model), &paths, &raw).unwrap();
+            let md = std::fs::read_to_string(paths.data.join("cv.md")).unwrap();
+            println!("{name}: profile {:?}\n{md}", done.profile);
+            let squash = |t: &str| format!(" {} ", t.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" "));
+            let all = squash(&md.lines().map(|l| l.split_once("] ").map_or("", |(_, t)| t)).collect::<Vec<_>>().join("\n"));
+            for line in include_str!("../../tests/fixtures/cv.md").lines().filter_map(|l| l.split_once("] ").map(|(_, t)| t)).filter(|t| !t.trim().is_empty() && *t != "SUMMARY") {
+                assert!(all.contains(&squash(line)), "{name}: cv.md is missing {line:?}");
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "reads a live posting"]
+    fn real_pasted() {
+        let (_server, client, model, paths) = setup();
+        let url = std::env::var("JSA_POSTING").unwrap_or_else(|_| "https://job-boards.greenhouse.io/discord/jobs/8945798002".into());
+        let id = paths.new_job_id("", "");
+        let job = Job { id: id.clone(), url, source: "pasted".into(), status: "new".into(), added: store::today(), ..Job::default() };
+        paths.save_job(&job).unwrap();
+        find::read_pasted(&client, &model, &paths, &id).unwrap();
+        let job = paths.load_job(&id).unwrap();
+        println!("{} | {} | {} | apply {} | {} chars", job.company, job.title, job.location, job.apply_url, job.description.len());
+        assert!(!job.company.is_empty() && !job.title.is_empty() && job.description.len() > 200);
     }
 }

@@ -14,6 +14,7 @@ Local application forms that are safe to submit, and a script that proves the su
 | `/multi` | A custom dropdown, a "Next" that is a real submit button (its handler only shows step 2), "Add another", "Back", then "Submit application" |
 | `/enter` | One field and no button: Enter sends it |
 | `/confirm` | A "Review" button that asks with `confirm()` and sends the form when the dialog is accepted |
+| `/results` | A job site's results list: postings that open beside it, a "Dismiss" and an "Easy Apply" button, a search form |
 
 Run them alone with `BUN_BE_BUN=1 ~/.opencode/bin/opencode tests/gate/server.js 8080`.
 
@@ -24,7 +25,7 @@ extension connected.
 
 ```sh
 BUN_BE_BUN=1 ~/.opencode/bin/opencode tests/gate/verify.js        # all parts
-BUN_BE_BUN=1 ~/.opencode/bin/opencode tests/gate/verify.js a b    # some parts
+BUN_BE_BUN=1 ~/.opencode/bin/opencode tests/gate/verify.js a e    # some parts
 ```
 
 It starts the forms and `opencode serve --stdio --port 0` as `app/src/opencode.rs` does, with the
@@ -37,6 +38,10 @@ Override the binaries with `JSA_OPENCODE_BIN` and `JSA_BROWSE_BIN`.
 - **b**: the app turns approval on with `PATCH /api/session/{id}`; the submit then goes through
   once and typing, choosing and attaching are refused.
 - **c**: `cv.pdf` from the data folder ends up in the form's file input.
+- **e**: a session with `kind: "find"` and `hosts: ["127.0.0.1"]` (the read-only mode for job
+  sites) may list tabs, snapshot, scroll, wait and click a posting or "Show more" on `/results`;
+  "Dismiss", "Easy Apply", the search form, clicks by position, typing, filling, keys, choosing,
+  screenshots to a file, accepting dialogs and leaving the hosts or https are refused.
 - **d**: the agent runs the `ja-apply` fill step on `/single` and writes `application.json` and
   the screenshot. The script answers the agent's questions and saves them to `answers.json`, as
   the app does.

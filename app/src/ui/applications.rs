@@ -1,26 +1,26 @@
-//! Applications: every job, grouped by where it stands, from the status and history each job
-//! already carries.
+//! Applications: the jobs the person is applying to (CV and letter ready, or later), grouped by
+//! where each stands, and a search through everything the app keeps about every job.
 
-use rune::{El, col, row, text};
+use rune::{El, Tx, col, row, text};
 
 use super::icons;
-use super::jobs::{busy, job_name, score_chip, source, standing, status_words};
-use super::look::{self, Look, READ_W, space, ty};
+use super::jobs::{busy, job_name, score_chip, source, standing};
+use super::look::{self, Look, On, READ_W, space, ty};
 use super::notices;
-use crate::state::{Screen, State};
-use crate::store::{Job, Score};
+use crate::state::{self, Screen, State};
+use crate::store::{Job, Score, SearchHit};
 
-/// The groups, in the order a job moves through them. A status no group names lands in a
-/// group of its own, titled from the status.
+/// The groups, in the order an application moves through them. Only jobs with one of these
+/// statuses are applications; the rest stay in Jobs.
 const GROUPS: &[(&str, &[&str])] = &[
-    ("Needs your attention", &["unreadable", "failed"]),
-    ("Being checked", &[]),
-    ("Not checked yet", &["new", ""]),
-    ("Checked", &["scored"]),
     ("CV and letter ready", &["documents", "documents_ready", "ready"]),
     ("Waiting for you to review", &["filled"]),
     ("Sent", &["sent", "submitted", "applied"]),
     ("Heard back", &["replied"]),
+    ("Interview", &["interview"]),
+    ("Offer", &["offer"]),
+    ("Rejected", &["rejected"]),
+    ("Not for me", &["not_for_me"]),
 ];
 
 pub fn page(s: &State, t: &Look) -> El {
@@ -34,19 +34,24 @@ pub fn page(s: &State, t: &Look) -> El {
         .pt(space::L + space::S)
         .pb(space::XL)
         .gap(space::XL)
-        .child(look::page_header("Applications", "Every job you have added, grouped by where it stands.", None, t))
+        .child(look::page_header("Applications", "The jobs you are applying to, grouped by where each stands.", None, t))
+        .child(search_box(s, t))
         .children(notices(s, t));
 
-    if s.jobs.is_empty() {
+    if !s.search_query.text.trim().is_empty() {
+        content = content.child(results(s, t));
+    }
+    let groups = groups(s);
+    if groups.is_empty() {
         content = content.child(look::empty_state(
             &icons::LIST_CHECKS,
             "Nothing here yet",
-            "Jobs you check show up here, so you can see at a glance which ones to apply for and where each application stands.",
+            "A job shows up here once its CV and letter are ready, or when you mark it as applied in Jobs.",
             Some(look::primary("Go to jobs").icon_end(&icons::ARROW_RIGHT).build(t).on_press(|s: &mut State| s.screen = Screen::Jobs)),
             t,
         ));
     } else {
-        for (title, jobs) in groups(s) {
+        for (title, jobs) in groups {
             content = content.child(group(&title, &jobs, s, t));
         }
     }
@@ -58,26 +63,9 @@ type Entry<'a> = (&'a Job, Option<&'a Score>);
 fn groups(s: &State) -> Vec<(String, Vec<Entry<'_>>)> {
     let mut out: Vec<(String, Vec<Entry>)> = GROUPS.iter().map(|(title, _)| (title.to_string(), Vec::new())).collect();
     for (job, score) in &s.jobs {
-        let entry = (job, score.as_ref());
-        let at = if s.run_for(&job.id).is_some() {
-            Some(1)
-        } else {
-            GROUPS.iter().position(|(_, statuses)| statuses.contains(&job.status.as_str()))
-        };
-        match at {
-            Some(i) => out[i].1.push(entry),
-            None => {
-                let title = status_words(&job.status);
-                match out.iter_mut().find(|(t, _)| *t == title) {
-                    Some((_, list)) => list.push(entry),
-                    None => out.push((title, vec![entry])),
-                }
-            }
+        if let Some(i) = GROUPS.iter().position(|(_, statuses)| statuses.contains(&job.status.as_str())) {
+            out[i].1.push((job, score.as_ref()));
         }
-    }
-    // Best fits first among checked jobs.
-    if let Some((_, checked)) = out.iter_mut().find(|(t, _)| t == "Checked") {
-        checked.sort_by(|a, b| b.1.map_or(0.0, |s| s.score).total_cmp(&a.1.map_or(0.0, |s| s.score)));
     }
     out.retain(|(_, jobs)| !jobs.is_empty());
     out
@@ -142,4 +130,94 @@ fn entry(job: &Job, score: Option<&Score>, s: &State, t: &Look) -> El {
         .child(look::status(tone, busy(s, job), i, &words, t).max_w(200.0))
         .children(scored.map(|sc| score_chip(sc, t)))
         .on_press(move |s: &mut State| s.open_job(&id))
+}
+
+/// Search through every job's files: what was sent, the letter, the CV, the posting.
+fn search_box(s: &State, t: &Look) -> El {
+    col().key("search").w_full().child(
+        look::input(&s.search_query, "Search your applications", "Search what you sent, your letters and the postings", On::Canvas)
+            .leading(&icons::SEARCH)
+            .build(
+                |s: &mut State| {
+                    // Searches as the person types: the files are small and few.
+                    s.search_hits = s.paths.search(&s.search_query.text);
+                    &mut s.search_query
+                },
+                Some(Box::new(|s: &mut State, _: &mut Tx| state::search(s))),
+                t,
+            ),
+    )
+}
+
+/// The jobs whose files hold every word: the job, which file matched, and the words around it.
+fn results(s: &State, t: &Look) -> El {
+    let title = match s.search_hits.len() {
+        0 => "Nothing matches".to_owned(),
+        1 => "1 job matches".to_owned(),
+        n => format!("{n} jobs match"),
+    };
+    let mut rows = col().w_full();
+    for (i, hit) in s.search_hits.iter().enumerate() {
+        let Some((job, _)) = s.jobs.iter().find(|(job, _)| job.id == hit.job_id) else { continue };
+        if i > 0 {
+            rows = rows.child(look::rule(t).mx(space::M));
+        }
+        rows = rows.child(hit_row(job, hit, t));
+    }
+    col()
+        .key("search-results")
+        .w_full()
+        .gap(space::S)
+        .child(row().px(space::M).child(look::line(title, ty::SECTION, t.c.ink).role("heading").level(2)))
+        .child(rows)
+}
+
+fn hit_row(job: &Job, hit: &SearchHit, t: &Look) -> El {
+    let id = job.id.clone();
+    let employer = if job.company.is_empty() { job_name(job) } else { job.company.clone() };
+    // The snippet in plain ink with the matched words in cobalt and bold.
+    let mut spans = row().w_full().flex_wrap();
+    let mut at = 0;
+    for range in &hit.matches {
+        if range.start < at || range.end > hit.snippet.len() {
+            continue;
+        }
+        spans = spans.children(plain_words(&hit.snippet[at..range.start], t));
+        spans = spans.child(text(hit.snippet[range.clone()].to_owned()).font(ty::META_STRONG).color(t.c.accent));
+        at = range.end;
+    }
+    spans = spans.children(plain_words(&hit.snippet[at..], t));
+    look::list_row(false, t)
+        .key(format!("hit-{}", job.id))
+        .role("button")
+        .label(format!("{}, found in {}. Open it in Jobs.", job_name(job), hit.file))
+        .px(space::M)
+        .py(space::M)
+        .gap(space::M)
+        .items_start()
+        .child(look::employer_tile(&employer, 32.0, t))
+        .child(
+            col()
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .gap(4.0)
+                .child(look::line(job_name(job), ty::BODY_STRONG, t.c.ink).w_full())
+                .child(look::line(format!("{} · found in {}", employer, hit.file), ty::META, t.c.ink_2))
+                .child(spans),
+        )
+        .on_press(move |s: &mut State| s.open_job(&id))
+}
+
+/// Text between matches, one element per word so the line can wrap.
+fn plain_words(part: &str, t: &Look) -> Vec<El> {
+    let mut out = Vec::new();
+    let mut rest = part;
+    while !rest.is_empty() {
+        // Keep each word with the space after it, so spacing survives wrapping.
+        let end = rest.find(' ').map_or(rest.len(), |i| i + 1);
+        out.push(text(rest[..end].to_owned()).font(ty::META).color(t.c.ink_2));
+        rest = &rest[end..];
+    }
+    out
 }
