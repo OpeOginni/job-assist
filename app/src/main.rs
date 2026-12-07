@@ -3,6 +3,7 @@
 
 mod opencode;
 mod paths;
+mod selftest;
 mod state;
 mod store;
 mod ui;
@@ -11,6 +12,9 @@ use rune::{App, AppSpec};
 use state::State;
 
 fn main() {
+    if std::env::args().any(|a| a == "--self-test") {
+        std::process::exit(selftest::run());
+    }
     let mut spec = AppSpec::new(paths::APP_NAME, (1080.0, 760.0), || State::new(None), ui::view);
     spec.min_size = Some((860.0, 560.0));
     let app = App::new(spec);
