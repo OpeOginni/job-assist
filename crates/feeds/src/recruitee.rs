@@ -3,7 +3,7 @@
 
 use serde_json::Value;
 
-use crate::{Board, JobRef, Posting, complete, date, http, s, text::html_to_text};
+use crate::{Board, JobRef, Posting, complete, date, http, s, slug_ok, text::html_to_text};
 
 pub fn board(board: &Board) -> Result<Vec<Posting>, String> {
     let json = http::get_json(
@@ -100,7 +100,7 @@ pub fn job_ref(host: &str, path: &[&str]) -> Option<JobRef> {
         _ => path,
     };
     match path {
-        ["o", slug] | ["o", slug, "c", "new"] => Some(JobRef {
+        ["o", slug] | ["o", slug, "c", "new"] if slug_ok(slug, "-_") => Some(JobRef {
             ats: "recruitee",
             board: company.to_string(),
             region: None,

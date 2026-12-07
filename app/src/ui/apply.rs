@@ -7,7 +7,7 @@ use super::icons;
 use super::look::{self, Look, On, Tone, space, ty};
 use crate::apply::{self, Step};
 use crate::state::{self, State};
-use crate::store::{Application, Job, LeftField, SentField};
+use crate::store::{Application, Job, LeftField, SentField, Status};
 
 /// "Fill application form" once the documents are ready; "Fill form again" after a fill.
 pub fn apply_button(s: &State, job: &Job, t: &Look) -> Option<El> {
@@ -15,7 +15,7 @@ pub fn apply_button(s: &State, job: &Job, t: &Look) -> Option<El> {
         return None;
     }
     let id = job.id.clone();
-    let again = job.status == "filled" || apply::shown(s, &job.id).is_some();
+    let again = job.status == Status::Filled || apply::shown(s, &job.id).is_some();
     let button = if again {
         look::secondary("Fill form again", On::Sheet)
             .icon(&icons::REFRESH_CW)
@@ -39,42 +39,52 @@ pub fn sections(s: &State, job: &Job, t: &Look) -> Vec<El> {
     if s.run_for(&job.id).is_some() {
         return out;
     }
-    if let Some(failed) = s.apply_failed.iter().find(|f| f.job_id == job.id) {
+    if let Some(failed) = s.per_job.get(&job.id).and_then(|p| p.apply_failed.as_ref()) {
         let id = job.id.clone();
-        let again = |label| {
-            look::primary(label)
-                .icon(&icons::REFRESH_CW)
-                .small()
-                .build(t)
-        };
         // A submit that stopped may have sent the form: the person checks Chrome, never a refill.
-        let action = match failed.step {
-            _ if failed.setup => Some(
-                look::primary("Open Setup")
-                    .icon(&icons::ARROW_RIGHT)
+        let again = match failed.step {
+            Step::Fill => Some(
+                look::primary("Try again")
+                    .icon(&icons::REFRESH_CW)
                     .small()
                     .build(t)
-                    .on_press(|s: &mut State| s.setup_open = true),
+                    .on_press(move |s: &mut State| apply::start_fill(s, &id)),
             ),
-            Step::Fill => {
-                Some(again("Try again").on_press(move |s: &mut State| apply::start_fill(s, &id)))
-            }
-            Step::HandOver => {
-                Some(again("Try again").on_press(move |s: &mut State| apply::hand_over(s, &id)))
-            }
+            Step::HandOver => Some(
+                look::primary("Try again")
+                    .icon(&icons::REFRESH_CW)
+                    .small()
+                    .build(t)
+                    .on_press(move |s: &mut State| apply::hand_over(s, &id)),
+            ),
             Step::Submit => None,
         };
-        out.push(
-            look::notice(
-                &icons::CIRCLE_ALERT,
-                Tone::Bad,
-                failed.title(),
-                Some(failed.problem.clone()),
-                action,
+        if failed.extension {
+            let help = super::setup::extension_help(
+                "The assistant fills in forms in your own Chrome, so the app needs its extension there. Nothing is sent without your say.",
                 t,
-            )
-            .key("apply-failed"),
-        );
+            );
+            out.push(
+                col()
+                    .key("apply-failed")
+                    .w_full()
+                    .gap(space::M)
+                    .child(help)
+                    .children(again.map(|b| row().pl(40.0 + space::L).child(b))),
+            );
+        } else {
+            out.push(
+                look::notice(
+                    &icons::CIRCLE_ALERT,
+                    Tone::Bad,
+                    failed.title(),
+                    Some(failed.problem.clone()),
+                    again,
+                    t,
+                )
+                .key("apply-failed"),
+            );
+        }
     }
     let Some(shown) = s.application.as_ref().filter(|a| a.job_id == job.id) else {
         return out;

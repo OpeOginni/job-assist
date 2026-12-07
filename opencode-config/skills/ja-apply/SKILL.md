@@ -38,8 +38,9 @@ The task gives the application address. Read `cv.md`, `profile.json`, `answers.j
    Use `browse_fill` for text and `browse_select` for native dropdowns (by label, never by
    position). For custom dropdowns, click to open, then click the option. For a long text field,
    check its character limit on the page and stay inside it.
-5. **Attach files** with `browse_upload`: `jobs/<id>/cv.pdf` where the form asks for a CV or
-   resume, `jobs/<id>/letter.pdf` where it asks for a cover letter.
+5. **Attach files** with `browse_upload`: the CV file the message names where the form asks for
+   a CV or resume, the cover letter file where it asks for a cover letter. Use the paths exactly as
+   given; they are named after the person, such as `jobs/<id>/Amara Okafor CV.pdf`.
 6. **Leave for the person**: CAPTCHAs and "I am human" checks, tick-boxes that accept terms, a
    privacy policy or a legal statement, and any field you cannot fill from a source. Each goes in
    `left_for_you` with a short reason.
@@ -57,7 +58,8 @@ The task gives the application address. Read `cv.md`, `profile.json`, `answers.j
 
 Form quirks: re-snapshot after every selection in a search-as-you-type field, because it rebuilds
 itself; a field that looks filled can still be empty to the site, so trust the read-back; when
-**Apply** leads to another site, the form there is the one to fill.
+**Apply** leads to another site, the app does not let you work there: stop filling, say in `left_for_you`
+that the form is on another site, and finish with step 9 and 10.
 
 ## Step: hand over
 
@@ -89,7 +91,7 @@ typing, choosing and attaching.
   "fields": [
     { "label": "Email", "value": "amara.okafor@example.com", "kind": "text", "source": "cv:2" },
     { "label": "Right to work in the UK", "value": "No", "kind": "choice", "source": "answer:a7" },
-    { "label": "CV / Resume", "value": "cv.pdf", "kind": "file", "source": "file:cv.pdf" }
+    { "label": "CV / Resume", "value": "Amara Okafor CV.pdf", "kind": "file", "source": "file:Amara Okafor CV.pdf" }
   ],
   "left_for_you": [{ "label": "I agree to the privacy policy", "reason": "Legal tick-box: yours to tick." }],
   "screenshot": "jobs/123/application.png",

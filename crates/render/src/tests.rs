@@ -166,6 +166,32 @@ fn thirty_bullets_take_two_pages() {
     };
     let out = render_cv(&cv, Paper::A4).unwrap();
     assert_eq!(out.pages.len(), 2);
+    // Each page of a longer CV names the person and its page.
+    let text = pdf_text(&out.pdf);
+    assert!(
+        text.contains("Amara Okafor | 1 / 2") && text.contains("Amara Okafor | 2 / 2"),
+        "{text}"
+    );
+    // A one-page CV has no footer.
+    assert!(!pdf_text(&render_cv(&sample_cv(), Paper::A4).unwrap().pdf).contains("1 / 1"));
+}
+
+#[test]
+fn other_scripts_use_installed_fonts_and_lang_is_set() {
+    let cv = CvDoc {
+        name: s("أمارا أوكافور"),
+        summary: vec![s("ממשיכה ללמד. 数学教师。 गणित शिक्षक")],
+        lang: "ar".into(),
+        ..Default::default()
+    };
+    let out = render_cv(&cv, Paper::A4).unwrap();
+    assert_eq!(lang_code("fr-CA"), "fr");
+    assert_eq!(lang_code("English"), "en");
+    assert_eq!(lang_code(""), "en");
+    // Machines without fonts for these scripts get a warning instead of a failed render.
+    if !FONTS.system.is_empty() {
+        assert!(out.warnings.is_empty(), "{:?}", out.warnings);
+    }
 }
 
 #[test]
@@ -193,6 +219,7 @@ fn hostile_text_renders_literally() {
             }],
             lines: vec![s("[link](x) \\#")],
         }],
+        ..Default::default()
     };
     let out = render_cv(&cv, Paper::Letter).unwrap();
     let text = pdf_text(&out.pdf);
@@ -304,4 +331,23 @@ fn write_samples() {
             .write_image_data(&page.rgba)
             .unwrap();
     }
+}
+
+#[test]
+fn a_character_no_font_has_is_a_warning() {
+    let cv = CvDoc {
+        name: s("Amara \u{10FFFD} Okafor"),
+        ..Default::default()
+    };
+    let warnings = render_cv(&cv, Paper::A4).unwrap().warnings;
+    assert_eq!(
+        warnings,
+        ["no font has \"\u{10FFFD}\", so it prints as an empty box"]
+    );
+    assert!(
+        render_cv(&sample_cv(), Paper::A4)
+            .unwrap()
+            .warnings
+            .is_empty()
+    );
 }

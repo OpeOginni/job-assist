@@ -40,6 +40,17 @@ pub fn html_to_text(html: &str) -> String {
     };
 
     let mut out = Lines::default();
+    // Plain text keeps its own line breaks.
+    if !html
+        .match_indices('<')
+        .any(|(i, _)| starts_tag(&html[i + 1..]))
+    {
+        for line in html.lines() {
+            out.text(line);
+            out.break_line();
+        }
+        return out.lines.join("\n");
+    }
     let mut rest = html;
     let mut skipping: Option<String> = None;
     while !rest.is_empty() {
@@ -50,10 +61,7 @@ pub fn html_to_text(html: &str) -> String {
             break;
         };
         let tag_and_rest = &rest[open + 1..];
-        // A tag starts with a letter, `/`, `!` or `?`; any other `<` is text ("Salary < $100k").
-        if !tag_and_rest
-            .starts_with(|c: char| c.is_ascii_alphabetic() || matches!(c, '/' | '!' | '?'))
-        {
+        if !starts_tag(tag_and_rest) {
             if skipping.is_none() {
                 out.text(&rest[..open + 1]);
             }
@@ -91,9 +99,10 @@ pub fn html_to_text(html: &str) -> String {
             continue;
         }
         // Browsers ignore the `/` in `<script/>`: skip to its closing tag when there is one.
-        let self_closed =
-            tag.ends_with('/') && !rest.to_ascii_lowercase().contains(&format!("</{name}"));
-        if !closing && SKIPPED.contains(&name.as_str()) && !self_closed {
+        if !closing
+            && SKIPPED.contains(&name.as_str())
+            && !(tag.ends_with('/') && !rest.to_ascii_lowercase().contains(&format!("</{name}")))
+        {
             skipping = Some(name);
         } else if name == "li" {
             // An empty item leaves no dash behind.
@@ -113,6 +122,11 @@ pub fn html_to_text(html: &str) -> String {
     }
     out.break_line();
     out.lines.join("\n")
+}
+
+/// A tag starts with a letter, `/`, `!` or `?`; any other `<` is text ("Salary < $100k").
+fn starts_tag(after_lt: &str) -> bool {
+    after_lt.starts_with(|c: char| c.is_ascii_alphabetic() || matches!(c, '/' | '!' | '?'))
 }
 
 #[derive(Default)]
@@ -171,6 +185,10 @@ mod tests {
     #[test]
     fn plain_text_passes_through() {
         assert_eq!(html_to_text("Just text, 5 < 6."), "Just text, 5 < 6.");
+        assert_eq!(
+            html_to_text("About us\r\n\n  We  care.\n- Nights &amp; weekends"),
+            "About us\nWe care.\n- Nights & weekends"
+        );
     }
 
     #[test]
@@ -190,6 +208,18 @@ mod tests {
             "- Child"
         );
         assert_eq!(html_to_text("<ul><li></li></ul><p>After</p>"), "After");
+    }
+
+    #[test]
+    fn many_self_closed_tags_stay_fast() {
+        let html = "<p>line<br/></p>".repeat(50_000);
+        let start = std::time::Instant::now();
+        assert_eq!(html_to_text(&html).lines().count(), 50_000);
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(2),
+            "{:?}",
+            start.elapsed()
+        );
     }
 
     #[test]

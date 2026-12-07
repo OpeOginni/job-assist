@@ -4,7 +4,8 @@
 use serde_json::Value;
 
 use crate::{
-    Board, JobRef, Posting, complete, date, http, lever::is_uuid, non_empty, s, text::html_to_text,
+    Board, JobRef, Posting, complete, date, http, lever::is_uuid, non_empty, s, slug_ok,
+    text::html_to_text,
 };
 
 fn fetch(board: &Board, gone: &str) -> Result<Value, String> {
@@ -97,12 +98,14 @@ pub fn job_ref(host: &str, path: &[&str]) -> Option<JobRef> {
         return None;
     }
     match path {
-        [board, id] | [board, id, "application"] if is_uuid(id) => Some(JobRef {
-            ats: "ashby",
-            board: board.to_string(),
-            region: None,
-            id: id.to_lowercase(),
-        }),
+        [board, id] | [board, id, "application"] if slug_ok(board, "-_.") && is_uuid(id) => {
+            Some(JobRef {
+                ats: "ashby",
+                board: board.to_string(),
+                region: None,
+                id: id.to_lowercase(),
+            })
+        }
         _ => None,
     }
 }

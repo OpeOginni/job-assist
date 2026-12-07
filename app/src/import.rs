@@ -291,11 +291,20 @@ pub fn same_words(tidy: &str, raw: &str) -> bool {
 }
 
 /// What a CV import produced: the CV text to show, the profile with empty fields filled, and
-/// which of roles, locations and level the import filled.
+/// which of roles, their other names, locations and level the import filled.
 pub struct Imported {
     pub cv: String,
     pub profile: Profile,
-    pub filled: [bool; 3],
+    pub filled: Filled,
+}
+
+/// The profile fields an import filled.
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+pub struct Filled {
+    pub roles: bool,
+    pub other_titles: bool,
+    pub locations: bool,
+    pub seniority: bool,
 }
 
 /// Saves the raw text, has the assistant tidy it (`ja-profile`), keeps the tidy version only when
@@ -308,8 +317,8 @@ pub fn import_cv(
     paths: &Paths,
     raw: &str,
 ) -> Result<Imported, String> {
-    std::fs::write(paths.data.join("cv.raw.txt"), raw).map_err(|e| e.to_string())?;
-    let _ = std::fs::remove_file(paths.data.join("profile.suggested.json"));
+    crate::store::write_text(&paths.app_file("cv.raw.txt"), raw)?;
+    let _ = std::fs::remove_file(paths.app_file("profile.suggested.json"));
     let tidy = match (client, model) {
         (Some(client), Some(model)) => tidy(client, model, paths).unwrap_or_else(|e| {
             eprintln!("The CV could not be tidied: {e}");
@@ -322,7 +331,7 @@ pub fn import_cv(
 
 /// What [`import_cv`] does once the assistant is done: `tidy` is its `cv.tidy.txt`, when it wrote one.
 fn finish_cv(paths: &Paths, raw: &str, tidy: Option<String>) -> Result<Imported, String> {
-    let suggested = read_json::<serde_json::Value>(&paths.data.join("profile.suggested.json")).ok();
+    let suggested = read_json::<serde_json::Value>(&paths.app_file("profile.suggested.json")).ok();
     if let Some(error) = suggested.as_ref().and_then(|v| v["error"].as_str()) {
         return Err(format!("That doesn't look like a CV: {}", error.trim()));
     }
@@ -338,21 +347,26 @@ fn finish_cv(paths: &Paths, raw: &str, tidy: Option<String>) -> Result<Imported,
     paths.save_cv(&cv)?;
 
     let mut profile = paths.load_profile();
-    let mut filled = [false; 3];
+    let mut filled = Filled::default();
     if let Some(suggested) = suggested.and_then(|v| serde_json::from_value::<Profile>(v).ok()) {
         if profile.target_roles.is_empty() && !suggested.target_roles.is_empty() {
             profile.target_roles = suggested.target_roles;
-            filled[0] = true;
+            filled.roles = true;
+            // Other names only for the roles they go with.
+            if profile.other_titles.is_empty() && !suggested.other_titles.is_empty() {
+                profile.other_titles = suggested.other_titles;
+                filled.other_titles = true;
+            }
         }
         if profile.locations.is_empty() && !suggested.locations.is_empty() {
             profile.locations = suggested.locations;
-            filled[1] = true;
+            filled.locations = true;
         }
         if profile.seniority.trim().is_empty() && !suggested.seniority.trim().is_empty() {
             profile.seniority = suggested.seniority;
-            filled[2] = true;
+            filled.seniority = true;
         }
-        if filled.contains(&true) {
+        if filled != Filled::default() {
             paths.save_profile(&profile)?;
         }
     }
@@ -371,7 +385,7 @@ fn finish_cv(paths: &Paths, raw: &str, tidy: Option<String>) -> Result<Imported,
 /// Runs `ja-profile` and returns the `cv.tidy.txt` it wrote. `cv.txt` stays as it is until the
 /// result is checked and saved.
 fn tidy(client: &Client, model: &ModelRef, paths: &Paths) -> Result<Option<String>, String> {
-    let out = paths.data.join("cv.tidy.txt");
+    let out = paths.app_file("cv.tidy.txt");
     let _ = std::fs::remove_file(&out);
     let session =
         client.create_session_as(AGENT, "Read a new CV", model, json!({ "kind": "import" }))?;
@@ -545,7 +559,7 @@ mod tests {
         let paths = temp_paths();
         paths.save_cv("Amara Okafor\nTeacher").unwrap();
         std::fs::write(
-            paths.data.join("profile.suggested.json"),
+            paths.app_file("profile.suggested.json"),
             r#"{"error": "This is a shopping list."}"#,
         )
         .unwrap();
@@ -562,19 +576,26 @@ mod tests {
             ..Profile::default()
         };
         paths.save_profile(&profile).unwrap();
-        std::fs::write(
-            paths.data.join("profile.suggested.json"),
-            r#"{"target_roles": ["Data Analyst"], "locations": ["Abuja"], "seniority": ""}"#,
-        )
-        .unwrap();
+        std::fs::write(paths.app_file("profile.suggested.json"), r#"{"target_roles": ["Staff Nurse"], "other_titles": ["Registered Nurse", "Ward Nurse"], "locations": ["Abuja"], "seniority": ""}"#).unwrap();
         let done = finish_cv(
             &paths,
             "Amara Okafor\nTeacher",
             Some("Amara Okafor\nTeacher".into()),
         )
         .unwrap();
-        assert_eq!(done.filled, [true, false, false]);
-        profile.target_roles = vec!["Data Analyst".into()];
+        assert_eq!(
+            done.filled,
+            Filled {
+                roles: true,
+                other_titles: true,
+                ..Filled::default()
+            }
+        );
+        assert_eq!(
+            paths.load_profile().all_titles(),
+            ["Staff Nurse", "Registered Nurse", "Ward Nurse"]
+        );
+        profile.target_roles = vec!["Staff Nurse".into()];
         assert_eq!(
             (done.profile.target_roles, done.profile.locations),
             (profile.target_roles, profile.locations)

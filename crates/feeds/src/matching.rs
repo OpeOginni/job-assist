@@ -1,5 +1,6 @@
 //! The cheap title and location filter, and the same-posting key.
 
+use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 use url::Url;
 
 use crate::Posting;
@@ -47,7 +48,7 @@ fn location_fits(posting: &Posting, place: &str) -> bool {
         // The location text only decides when the feed gives no flag: "London (No Remote)".
         let is_remote = posting
             .remote
-            .unwrap_or_else(|| has_words(&posting.location, "remote"));
+            .unwrap_or_else(|| says_remote(&posting.location));
         let rest: Vec<String> = wanted.into_iter().filter(|w| w != "remote").collect();
         return is_remote
             && (rest.is_empty()
@@ -60,19 +61,41 @@ fn location_fits(posting: &Posting, place: &str) -> bool {
     contains_all(&posting.location, &wanted)
 }
 
-/// Every significant word of `needle` appears as a whole word in `haystack`, ignoring case.
-/// A plural in the haystack still counts ("Analysts" has "Analyst").
-/// A two-letter word matches only itself ("LA" is not in "Las Vegas").
-pub(crate) fn has_words(haystack: &str, needle: &str) -> bool {
+/// Every significant word of `needle` appears as a whole word in `haystack`, ignoring case,
+/// accents and punctuation. Plurals count both ways ("Nurses" has "Nurse", "Secretary" has
+/// "Secretaries"). A two-letter word matches only itself ("LA" is not in "Las Vegas").
+fn has_words(haystack: &str, needle: &str) -> bool {
     contains_all(haystack, &words(needle))
 }
 
-fn contains_all(haystack: &str, wanted: &[String]) -> bool {
-    let hay = tokens(haystack);
-    wanted.iter().all(|w| {
-        hay.iter()
-            .any(|h| h == w || (w.len() > 2 && h.strip_suffix('s') == Some(w.as_str())))
+/// Whether a location says remote: "Remote - US" does, "London (No Remote)" does not.
+pub(crate) fn says_remote(location: &str) -> bool {
+    let words = split(location);
+    words.iter().enumerate().any(|(i, w)| {
+        w == "remote" && (i == 0 || !matches!(words[i - 1].as_str(), "no" | "not" | "non"))
     })
+}
+
+fn contains_all(haystack: &str, wanted: &[String]) -> bool {
+    // "Co-ordinator", "Co ordinator" and "Coordinator" are the same word.
+    let parts = split(haystack);
+    let mut hay: Vec<String> = parts.windows(2).map(|p| p.concat()).collect();
+    hay.extend(tokens(haystack));
+    hay.extend(parts);
+    wanted.iter().all(|w| hay.iter().any(|h| same_word(h, w)))
+}
+
+fn same_word(a: &str, b: &str) -> bool {
+    let (short, long) = if a.len() <= b.len() { (a, b) } else { (b, a) };
+    if short.len() <= 2 || short == long {
+        return short == long;
+    }
+    let Some(end) = long.strip_prefix(short) else {
+        return short
+            .strip_suffix('y')
+            .is_some_and(|stem| long.strip_prefix(stem) == Some("ies"));
+    };
+    matches!(end, "s" | "es")
 }
 
 fn words(text: &str) -> Vec<String> {
@@ -82,11 +105,30 @@ fn words(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// Words as typed: a hyphenated word stays one ("co-ordinator" is "coordinator").
 fn tokens(text: &str) -> Vec<String> {
-    text.split(|c: char| !c.is_alphanumeric())
+    fold(text)
+        .split(|c: char| !c.is_alphanumeric() && c != '-')
+        .map(|w| w.replace('-', ""))
         .filter(|w| !w.is_empty())
-        .map(str::to_lowercase)
         .collect()
+}
+
+/// Words split at every mark: "Entry-Level" is "entry", "level".
+fn split(text: &str) -> Vec<String> {
+    fold(text)
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// Lowercase, without accents or apostrophes: "Zürich" is "zurich", "Children's" is "childrens".
+pub(crate) fn fold(text: &str) -> String {
+    text.nfd()
+        .filter(|c| !is_combining_mark(*c) && !matches!(c, '\'' | '\u{2019}'))
+        .collect::<String>()
+        .to_lowercase()
 }
 
 /// Same posting, same key, whatever tracking parameters the link carries.
@@ -140,11 +182,13 @@ pub fn dedupe_key(url: &str) -> String {
     parsed.to_string()
 }
 
-/// Whether a job title can be at the person's level. Only a clear mismatch says no: a junior
-/// looking person skips "Senior", "Lead" or "Head of" titles, a senior one skips "Intern" or
-/// "Graduate" titles, and a title that names no level always fits. An empty or unknown level
-/// takes every title.
+/// Whether a job title can be at the person's level. Only a title that states another level says
+/// no: a junior person skips "Senior", "Principal", "Director" or "Head of" titles, a senior one skips
+/// "Intern", "Junior" or "Apprentice" titles. Words that only sometimes mean a level ("Staff Nurse",
+/// "Account Manager", "Lead Generation", "Graduate Teaching Assistant", "Trainee Solicitor") pass
+/// and are left to the AI scorer. An empty or unknown level takes every title.
 pub fn seniority_fits(title: &str, seniority: &str) -> bool {
+    // The person's own level, in their words.
     const EARLY: &[&str] = &[
         "intern",
         "internship",
@@ -156,7 +200,7 @@ pub fn seniority_fits(title: &str, seniority: &str) -> bool {
         "trainee",
         "apprentice",
         "apprenticeship",
-        "placement",
+        "student",
     ];
     const LATE: &[&str] = &[
         "senior",
@@ -167,42 +211,66 @@ pub fn seniority_fits(title: &str, seniority: &str) -> bool {
         "lead",
         "director",
         "vp",
-        "svp",
-        "evp",
         "head",
         "manager",
         "chief",
+        "executive",
     ];
-    const TOP: &[&str] = &["director", "vp", "svp", "evp", "head", "chief"];
-    let want = tokens(seniority);
-    let title = tokens(title);
+    // Words that set a title's level in any line of work.
+    const JUNIOR_TITLE: &[&str] = &[
+        "intern",
+        "internship",
+        "junior",
+        "jr",
+        "entry level",
+        "apprentice",
+        "apprenticeship",
+    ];
+    const SENIOR_TITLE: &[&str] = &[
+        "senior",
+        "sr",
+        "snr",
+        "principal",
+        "director",
+        "vp",
+        "svp",
+        "evp",
+        "vice president",
+        "chief",
+        "head of",
+    ];
+    const TOP_TITLE: &[&str] = &[
+        "director",
+        "vp",
+        "svp",
+        "evp",
+        "vice president",
+        "chief",
+        "head of",
+    ];
+    let want = split(seniority);
+    let title = split(title);
     let has = |list: &[&str]| {
-        title.iter().enumerate().any(|(i, w)| {
-            list.contains(&w.as_str())
-                && (w != "head" || title.get(i + 1).is_some_and(|n| n == "of"))
-        }) || title
-            .windows(2)
-            .any(|p| p[0] == "vice" && p[1] == "president" && list.contains(&"vp"))
+        list.iter().any(|phrase| {
+            let phrase: Vec<&str> = phrase.split(' ').collect();
+            title
+                .windows(phrase.len())
+                .any(|w| w.iter().zip(&phrase).all(|(a, b)| a == b))
+        })
     };
     let wants = |list: &[&str]| want.iter().any(|w| list.contains(&w.as_str()));
     if wants(EARLY) {
         // "Junior Product Manager" names its level: it fits.
-        return has(EARLY) || !has(LATE);
+        return has(JUNIOR_TITLE) || !has(SENIOR_TITLE);
     }
     if wants(LATE) {
-        return has(LATE) || !has(EARLY);
+        return has(SENIOR_TITLE) || !has(JUNIOR_TITLE);
     }
     if want
         .iter()
         .any(|w| matches!(w.as_str(), "mid" | "intermediate"))
     {
-        return !has(&[
-            "intern",
-            "internship",
-            "trainee",
-            "apprentice",
-            "apprenticeship",
-        ]) && !has(TOP);
+        return !has(&["intern", "internship", "apprentice", "apprenticeship"]) && !has(TOP_TITLE);
     }
     true
 }
@@ -238,14 +306,13 @@ mod tests {
         for title in [
             "Senior Data Analyst",
             "Sr. Data Analyst",
-            "Staff Engineer",
+            "Snr Staff Nurse",
             "Principal Analyst",
-            "Lead Analyst",
-            "Director of Data",
+            "Director of Nursing",
             "VP, Analytics",
             "Vice President Data",
-            "Head of Data",
-            "Analytics Manager",
+            "Head of Finance",
+            "Chief Engineer",
         ] {
             assert!(!seniority_fits(title, "junior"), "{title}");
             assert!(!seniority_fits(title, "Entry level"), "{title}");
@@ -253,24 +320,34 @@ mod tests {
         }
         for title in [
             "Data Analyst Intern",
-            "Graduate Data Analyst",
             "Junior Data Analyst",
             "Jr Analyst",
-            "Data Analyst (Entry Level)",
+            "Data Analyst (Entry-Level)",
+            "Apprentice Electrician",
         ] {
             assert!(!seniority_fits(title, "senior"), "{title}");
             assert!(!seniority_fits(title, "Staff"), "{title}");
             assert!(seniority_fits(title, "junior"), "{title}");
         }
-        // No level in the title, or both: kept.
-        for title in [
-            "Data Analyst",
-            "Analyst II",
-            "Junior Product Manager",
-            "Forehead Designer",
-            "Leader Board Analyst",
+        // Words that only sometimes name a level, no level, or both: kept.
+        for (title, level) in [
+            ("Staff Nurse", "junior"),
+            ("Account Manager", "junior"),
+            ("Office Manager", "junior"),
+            ("Case Manager", "entry level"),
+            ("Social Media Manager", "junior"),
+            ("Lead Generation Specialist", "junior"),
+            ("Assistant Store Manager", "junior"),
+            ("Graduate Teaching Assistant", "senior"),
+            ("Trainee Solicitor", "senior"),
+            ("Data Entry Clerk", "senior"),
+            ("Data Analyst", "junior"),
+            ("Analyst II", "junior"),
+            ("Junior Product Manager", "junior"),
+            ("Forehead Designer", "junior"),
+            ("Head Chef", "junior"),
         ] {
-            assert!(seniority_fits(title, "junior"), "{title}");
+            assert!(seniority_fits(title, level), "{title} / {level}");
         }
         assert!(seniority_fits("Data Analyst", "senior"));
         assert!(seniority_fits("Senior Data Analyst", ""));
@@ -356,6 +433,67 @@ mod tests {
         assert!(!matches(
             &posting("Product Designer", "", None),
             &v(&["Product Manager"]),
+            &none,
+            &none
+        ));
+        // Plurals both ways, case, accents and punctuation.
+        assert!(matches(
+            &posting("Registered Nurses", "", None),
+            &v(&["registered nurse"]),
+            &none,
+            &none
+        ));
+        assert!(matches(
+            &posting("Nurse", "", None),
+            &v(&["Nurses"]),
+            &none,
+            &none
+        ));
+        assert!(matches(
+            &posting("Medical Secretaries", "", None),
+            &v(&["Medical Secretary"]),
+            &none,
+            &none
+        ));
+        assert!(matches(
+            &posting("Children's Nurse", "", None),
+            &v(&["Childrens Nurse"]),
+            &none,
+            &none
+        ));
+        assert!(matches(
+            &posting("Care Co-ordinator", "", None),
+            &v(&["Care Coordinator"]),
+            &none,
+            &none
+        ));
+        assert!(matches(
+            &posting("Care Coordinator", "", None),
+            &v(&["Care Co-ordinator"]),
+            &none,
+            &none
+        ));
+        assert!(matches(
+            &posting("Front End Developer", "", None),
+            &v(&["Front-End Developer"]),
+            &none,
+            &none
+        ));
+        assert!(matches(
+            &posting("Pâtissier", "", None),
+            &v(&["Patissier"]),
+            &none,
+            &none
+        ));
+        assert!(matches(
+            &posting("SALES ASSISTANT - Part Time", "", None),
+            &v(&["Sales Assistant"]),
+            &none,
+            &none
+        ));
+        assert!(!matches(
+            &posting("Sales Associate", "", None),
+            &v(&["Sales Assistant"]),
             &none,
             &none
         ));
@@ -552,6 +690,43 @@ mod tests {
             &posting("x", "London (No Remote)", Some(false)),
             &none,
             &v(&["Remote"]),
+            &none
+        ));
+        assert!(!matches(
+            &posting("x", "London (No Remote)", None),
+            &none,
+            &v(&["Remote"]),
+            &none
+        ));
+        assert!(!matches(
+            &posting("x", "Leeds, non-remote", None),
+            &none,
+            &v(&["Remote"]),
+            &none
+        ));
+        assert_eq!(crate::remote_from_location("London (No Remote)"), None);
+        assert_eq!(crate::remote_from_location("Remote - UK"), Some(true));
+    }
+
+    #[test]
+    fn accents_in_places() {
+        let none: Vec<String> = vec![];
+        assert!(matches(
+            &posting("x", "Zürich, Switzerland", None),
+            &none,
+            &v(&["Zurich"]),
+            &none
+        ));
+        assert!(matches(
+            &posting("x", "Zurich", None),
+            &none,
+            &v(&["Zürich"]),
+            &none
+        ));
+        assert!(matches(
+            &posting("x", "São Paulo", None),
+            &none,
+            &v(&["Sao Paulo"]),
             &none
         ));
     }

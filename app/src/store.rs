@@ -14,13 +14,28 @@ use crate::paths::Paths;
 #[serde(default)]
 pub struct Profile {
     pub target_roles: Vec<String>,
+    /// Other names employers use for the same roles ("Registered Nurse" for "Staff Nurse").
+    /// Postings are matched against these too.
+    pub other_titles: Vec<String>,
     pub locations: Vec<String>,
     pub seniority: String,
     pub companies: Vec<String>,
     pub avoid: Vec<String>,
-    /// Job sites searched through the person's browser: "linkedin", "indeed". None until the
-    /// person ticks one on the Profile screen, beside the warning (DECISIONS.md, section 1a).
+    /// Job sites searched through the person's browser: "linkedin", "indeed", or the https link
+    /// of any site's search results page. None until the person ticks or adds one on the Profile
+    /// screen (DECISIONS.md, section 1a).
     pub sites: Vec<String>,
+}
+
+impl Profile {
+    /// The roles and their other names, for matching postings.
+    pub fn all_titles(&self) -> Vec<String> {
+        self.target_roles
+            .iter()
+            .chain(&self.other_titles)
+            .cloned()
+            .collect()
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Default, Debug)]
@@ -34,11 +49,9 @@ pub struct Job {
     pub description: String,
     /// `pasted`, or the feed it came from.
     pub source: String,
-    pub status: String,
+    pub status: Status,
     pub added: String,
     pub history: Vec<HistoryEntry>,
-    /// The assistant's conversations about this job, deleted with it.
-    pub sessions: Vec<String>,
     /// Where the application form is, when the feed says.
     pub apply_url: String,
     /// Kept at the top of the Jobs list.
@@ -46,19 +59,93 @@ pub struct Job {
     /// The conversation that filled the application form, so handing it over or submitting it
     /// happens in the same conversation and browser tab.
     pub apply_session: String,
+    /// Conversations about the job that older versions kept, deleted with it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sessions: Vec<String>,
     /// Optional employer logo image URL, supplied by the assistant when reading the posting.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub logo_url: String,
 }
 
-impl Job {
-    /// Every conversation about this job, the applying one included, without repeats.
-    pub fn all_sessions(&self) -> Vec<String> {
-        let mut all = self.sessions.clone();
-        if !self.apply_session.is_empty() && !all.contains(&self.apply_session) {
-            all.push(self.apply_session.clone());
+/// Where a job stands, kept in `job.json` as the snake_case name.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Status {
+    Found,
+    Scored,
+    Unreadable,
+    Failed,
+    /// CV and letter ready.
+    Ready,
+    /// The form is filled and waits for the person.
+    Filled,
+    Sent,
+    // Set by the person.
+    Applied,
+    Interview,
+    Offer,
+    Rejected,
+    NotForMe,
+    /// Pasted, not checked yet. A status this version does not know reads as this too.
+    #[default]
+    #[serde(other)]
+    New,
+}
+
+impl Status {
+    /// Statuses a person sets by hand, with the menu's words.
+    pub const HAND: [(Status, &str); 5] = [
+        (Status::Applied, "Applied"),
+        (Status::Interview, "Interview"),
+        (Status::Offer, "Offer"),
+        (Status::Rejected, "Rejected"),
+        (Status::NotForMe, "Not for me"),
+    ];
+
+    /// Says where an application stands, set by the person or by applying, rather than where
+    /// checking the job got to.
+    pub fn hand_set(self) -> bool {
+        !matches!(
+            self,
+            Status::New | Status::Found | Status::Scored | Status::Unreadable | Status::Failed
+        )
+    }
+
+    /// The name `job.json` and the history use.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Status::New => "new",
+            Status::Found => "found",
+            Status::Scored => "scored",
+            Status::Unreadable => "unreadable",
+            Status::Failed => "failed",
+            Status::Ready => "ready",
+            Status::Filled => "filled",
+            Status::Sent => "sent",
+            Status::Applied => "applied",
+            Status::Interview => "interview",
+            Status::Offer => "offer",
+            Status::Rejected => "rejected",
+            Status::NotForMe => "not_for_me",
         }
-        all
+    }
+
+    /// In words, for lists.
+    pub fn words(self) -> &'static str {
+        match self {
+            Status::New => "Not checked yet",
+            Status::Found => "Found, not checked yet",
+            Status::Scored => "Checked",
+            Status::Unreadable => "Could not read the posting",
+            Status::Failed => "Check did not finish",
+            Status::Ready => "CV and letter ready",
+            Status::Filled => "Form filled, waiting for you",
+            Status::Sent | Status::Applied => "Sent",
+            Status::Interview => "Interview",
+            Status::Offer => "Offer",
+            Status::Rejected => "Rejected",
+            Status::NotForMe => "Not for me",
+        }
     }
 }
 
@@ -193,10 +280,22 @@ fn temp_name(path: &Path) -> PathBuf {
     PathBuf::from(tmp)
 }
 
+/// A list file (`answers.json`, `seen.json`), empty when there is none yet. A file that cannot be
+/// read is an error, never an empty list, so a bad read cannot wipe it on the next write.
+fn read_list<T: DeserializeOwned>(path: &Path) -> Result<Vec<T>, String> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
 /// Held around every read-change-write of a `job.json`, so two changes never undo each other.
 static JOB_LOCK: Mutex<()> = Mutex::new(());
 /// The same for `answers.json`.
 static ANSWERS_LOCK: Mutex<()> = Mutex::new(());
+/// The same for `seen.json`: a find, a chat search and a pasted link can all mark postings at once.
+static SEEN_LOCK: Mutex<()> = Mutex::new(());
 
 fn lock(m: &Mutex<()>) -> MutexGuard<'_, ()> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -243,13 +342,7 @@ impl Paths {
     ) -> Result<(), String> {
         let _guard = lock(&ANSWERS_LOCK);
         let path = self.data.join("answers.json");
-        let mut answers: Vec<Answer> = match std::fs::read_to_string(&path) {
-            Ok(text) => {
-                serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-            Err(e) => return Err(format!("{}: {e}", path.display())),
-        };
+        let mut answers: Vec<Answer> = read_list(&path)?;
         if answers
             .iter()
             .any(|a| a.question == question && a.answer == answer && a.job_id == job_id)
@@ -269,6 +362,22 @@ impl Paths {
             date: today(),
             job_id,
         });
+        write_json(&path, &answers)
+    }
+
+    /// Changes a saved answer's words, or removes it with `None`. A file that cannot be read is
+    /// an error, as in [`Self::add_answer`].
+    pub fn change_answer(&self, id: &str, words: Option<&str>) -> Result<(), String> {
+        let _guard = lock(&ANSWERS_LOCK);
+        let path = self.data.join("answers.json");
+        let mut answers: Vec<Answer> = read_list(&path)?;
+        match words {
+            Some(words) => answers
+                .iter_mut()
+                .filter(|a| a.id == id)
+                .for_each(|a| a.answer = words.to_owned()),
+            None => answers.retain(|a| a.id != id),
+        }
         write_json(&path, &answers)
     }
 
@@ -309,13 +418,6 @@ impl Paths {
                 return id;
             }
         }
-    }
-
-    /// Records a conversation as this job's. Fails when the job is gone, so a conversation started
-    /// for a job deleted meanwhile is not kept, and its folder is not made again.
-    pub fn add_session(&self, job_id: &str, session: &str) -> Result<(), String> {
-        self.update_job(job_id, |job| job.sessions.push(session.to_owned()))
-            .map(drop)
     }
 
     /// A job added before its employer and role were known gets a readable name once they are.
@@ -371,31 +473,23 @@ impl Paths {
     }
 
     pub fn load_seen(&self) -> Vec<String> {
-        read_json(&self.data.join("seen.json")).unwrap_or_default()
+        read_json(&self.app_file("seen.json")).unwrap_or_default()
     }
 
-    /// Whether this posting was ever added, even if its job was deleted since.
-    pub fn seen(&self, url: &str) -> bool {
-        let key = jsa_feeds::dedupe_key(url);
-        self.load_seen().contains(&key)
-    }
-
-    pub fn mark_seen(&self, url: &str) -> Result<(), String> {
-        let key = jsa_feeds::dedupe_key(url);
-        let mut seen = self.load_seen();
-        if seen.contains(&key) {
+    /// Adds these postings to `seen.json`, so a deleted job is not found again.
+    pub fn mark_seen<'a>(&self, urls: impl IntoIterator<Item = &'a str>) -> Result<(), String> {
+        let _guard = lock(&SEEN_LOCK);
+        let mut seen: Vec<String> = read_list(&self.app_file("seen.json"))?;
+        let before = seen.len();
+        for key in urls.into_iter().map(jsa_feeds::dedupe_key) {
+            if !seen.contains(&key) {
+                seen.push(key);
+            }
+        }
+        if seen.len() == before {
             return Ok(());
         }
-        seen.push(key);
-        write_json(&self.data.join("seen.json"), &seen)
-    }
-
-    /// Every conversation some job folder still refers to.
-    pub fn job_sessions(&self) -> std::collections::HashSet<String> {
-        self.load_jobs()
-            .into_iter()
-            .flat_map(|(job, _)| job.all_sessions())
-            .collect()
+        write_json(&self.app_file("seen.json"), &seen)
     }
 
     /// Jobs whose files hold every word of the query, ignoring case, newest first.
@@ -886,15 +980,43 @@ mod tests {
     fn seen_list() {
         let paths = temp_paths();
         let url = "https://boards.greenhouse.io/acme/jobs/12345";
-        assert!(!paths.seen(url));
-        paths.mark_seen(url).unwrap();
-        paths.mark_seen(url).unwrap();
-        assert!(paths.seen(url));
-        assert!(
-            paths.seen("https://job-boards.greenhouse.io/acme/jobs/12345?utm_source=x"),
+        paths.mark_seen([url]).unwrap();
+        paths
+            .mark_seen([
+                url,
+                "https://job-boards.greenhouse.io/acme/jobs/12345?utm_source=x",
+            ])
+            .unwrap();
+        assert_eq!(
+            paths.load_seen(),
+            [jsa_feeds::dedupe_key(url)],
             "same posting, other link"
         );
-        assert_eq!(paths.load_seen().len(), 1);
+    }
+
+    #[test]
+    fn old_job_files_still_load() {
+        let paths = temp_paths();
+        let dir = paths.job_dir("Acme-Analyst-0001");
+        std::fs::create_dir_all(&dir).unwrap();
+        for (written, status) in [
+            ("not_for_me", Status::NotForMe),
+            ("scored", Status::Scored),
+            ("", Status::New),
+            ("replied", Status::New),
+        ] {
+            let text = format!(
+                r#"{{"id":"x","status":"{written}","sessions":["ses_1"],"apply_session":"ses_2"}}"#
+            );
+            std::fs::write(dir.join("job.json"), text).unwrap();
+            let job = paths.load_job("Acme-Analyst-0001").unwrap();
+            assert_eq!((job.status, job.apply_session.as_str()), (status, "ses_2"));
+            assert_eq!(job.sessions, ["ses_1"]);
+        }
+        assert_eq!(
+            serde_json::to_value(Status::NotForMe).unwrap(),
+            "not_for_me"
+        );
     }
 
     #[test]
@@ -1021,9 +1143,21 @@ mod tests {
             ["a2", "a3", "a4"]
         );
 
+        paths.change_answer("a3", Some("Yes, daily")).unwrap();
+        paths.change_answer("a2", None).unwrap();
+        assert_eq!(
+            paths
+                .load_answers()
+                .iter()
+                .map(|a| (a.id.as_str(), a.answer.as_str()))
+                .collect::<Vec<_>>(),
+            [("a3", "Yes, daily"), ("a4", "No")]
+        );
+
         // A file that cannot be read is an error and stays as it is.
         std::fs::write(&file, "[{ broken").unwrap();
         assert!(paths.add_answer("Again?", "Yes", None).is_err());
+        assert!(paths.change_answer("a3", None).is_err());
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "[{ broken");
     }
 
@@ -1032,7 +1166,6 @@ mod tests {
         let paths = temp_paths();
         let job = Job {
             id: "Acme-Analyst-1a2b".into(),
-            status: "new".into(),
             ..Job::default()
         };
         paths.save_job(&job).unwrap();
@@ -1044,10 +1177,19 @@ mod tests {
             for i in 0..16 {
                 let paths = &paths;
                 let id = job.id.clone();
-                scope.spawn(move || paths.add_session(&id, &format!("ses{i}")).unwrap());
+                scope.spawn(move || {
+                    paths
+                        .update_job(&id, |j| {
+                            j.history.push(HistoryEntry {
+                                note: format!("change {i}"),
+                                ..HistoryEntry::default()
+                            })
+                        })
+                        .unwrap()
+                });
             }
         });
-        assert_eq!(paths.load_job(&job.id).unwrap().sessions.len(), 16);
+        assert_eq!(paths.load_job(&job.id).unwrap().history.len(), 16);
         let names: Vec<String> = std::fs::read_dir(paths.job_dir(&job.id))
             .unwrap()
             .flatten()
@@ -1057,7 +1199,6 @@ mod tests {
 
         // A job deleted meanwhile is not made again.
         std::fs::remove_dir_all(paths.job_dir(&job.id)).unwrap();
-        assert!(paths.add_session(&job.id, "late").is_err());
         assert!(paths.update_job(&job.id, |j| j.pinned = true).is_err());
         assert!(write_json_in_place(&paths.job_dir(&job.id).join("cv.json"), &1).is_err());
         assert!(!paths.job_dir(&job.id).exists());

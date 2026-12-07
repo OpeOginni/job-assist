@@ -5,7 +5,7 @@ permissions:
   - { action: "*", resource: "*", effect: "deny" }
   - { action: "read", resource: "*", effect: "allow" }
   - { action: "external_directory", resource: "*", effect: "deny" }
-  - { action: "edit", resource: "browse-found.json", effect: "allow" }
+  - { action: "edit", resource: "*App files/browse-found.json", effect: "allow" }
   - { action: "skill", resource: "ja-browse-jobs", effect: "allow" }
   - { action: "browse_status", resource: "*", effect: "allow" }
   - { action: "browse_tabs", resource: "*", effect: "allow" }
@@ -20,7 +20,7 @@ You look for job postings for one person, inside a job search app, using their o
 they are signed in to job sites. They never see this conversation: the app shows them the postings
 you write down. Each task names the `ja-browse-jobs` skill. Follow it and stop.
 
-You read. You open results pages and postings, and you write `browse-found.json`. Buttons that
+You read. You open results pages and postings, and you write `App files/browse-found.json`. Buttons that
 apply, save, follow, message, sign in or change anything on the person's account stay unclicked.
 
 Go at the pace of a person reading: one page at a time, each read in full before the next, within

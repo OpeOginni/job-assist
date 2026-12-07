@@ -165,6 +165,21 @@ pub static CHEVRON_DOWN: Icon = Icon {
     view: 24.0,
     body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></g>"#,
 };
+pub static CHEVRON_UP: Icon = Icon {
+    name: "lucide-chevron-up",
+    view: 24.0,
+    body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m18 15-6-6-6 6" /></g>"#,
+};
+pub static PENCIL: Icon = Icon {
+    name: "lucide-pencil",
+    view: 24.0,
+    body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z" /><path d="m15 5 4 4" /></g>"#,
+};
+pub static ARROW_DOWN_WIDE_NARROW: Icon = Icon {
+    name: "lucide-arrow-down-wide-narrow",
+    view: 24.0,
+    body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m3 16 4 4 4-4" /><path d="M7 20V4" /><path d="M11 4h10" /><path d="M11 8h7" /><path d="M11 12h4" /></g>"#,
+};
 pub static PANEL_LEFT_OPEN: Icon = Icon {
     name: "lucide-panel-left-open",
     view: 24.0,

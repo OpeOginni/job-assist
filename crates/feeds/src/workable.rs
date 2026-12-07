@@ -4,7 +4,9 @@
 
 use serde_json::Value;
 
-use crate::{Board, JobRef, Posting, complete, date, http, non_empty, s, text::html_to_text};
+use crate::{
+    Board, JobRef, Posting, complete, date, http, non_empty, s, slug_ok, text::html_to_text,
+};
 
 pub fn board(board: &Board) -> Result<Vec<Posting>, String> {
     let url = format!(
@@ -37,7 +39,11 @@ pub fn account_for(shortcode: &str) -> Result<String, String> {
         .collect();
     std::thread::sleep(http::PAUSE);
     match path.as_slice() {
-        [account, "j", _, ..] => Ok(account.to_string()),
+        [account, "j", _, ..]
+            if target.host_str() == Some("apply.workable.com") && slug_ok(account, "-_") =>
+        {
+            Ok(account.to_string())
+        }
         _ => Err(http::POSTING_GONE.into()),
     }
 }
@@ -145,7 +151,7 @@ pub fn job_ref(host: &str, path: &[&str]) -> Option<JobRef> {
         [account, "j", code] | [account, "j", code, "apply"] => (account.to_string(), code),
         _ => return None,
     };
-    let valid = !code.is_empty() && code.chars().all(|c| c.is_ascii_alphanumeric());
+    let valid = slug_ok(code, "") && (board.is_empty() || slug_ok(&board, "-_"));
     valid.then(|| JobRef {
         ats: "workable",
         board,

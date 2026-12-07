@@ -11,7 +11,7 @@ use crate::opencode::{Client, ModelRef};
 use crate::paths::Paths;
 use crate::prepare;
 use crate::state::{self, State};
-use crate::store::{self, read_json, write_json};
+use crate::store::{self, Status, read_json, write_json};
 
 /// One message in the chat.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -52,7 +52,7 @@ pub struct ChatFile {
 }
 
 fn chat_path(paths: &Paths) -> std::path::PathBuf {
-    paths.data.join("chat.json")
+    paths.app_file("chat.json")
 }
 
 pub fn load(paths: &Paths) -> ChatFile {
@@ -61,11 +61,6 @@ pub fn load(paths: &Paths) -> ChatFile {
 
 pub fn save(paths: &Paths, chat: &ChatFile) -> Result<(), String> {
     write_json(&chat_path(paths), chat)
-}
-
-/// The chat's session, so starting the app does not sweep it away.
-pub fn session(paths: &Paths) -> Option<String> {
-    load(paths).session_id
 }
 
 /// `settings.json`: the model the person picked in the composer. Settings written before there
@@ -78,7 +73,7 @@ struct Settings {
 }
 
 fn saved_model(paths: &Paths) -> Option<ModelRef> {
-    let settings = read_json::<Settings>(&paths.data.join("settings.json")).ok()?;
+    let settings = read_json::<Settings>(&paths.app_file("settings.json")).ok()?;
     let id = settings.model?;
     Some(ModelRef::new(
         settings.provider.as_deref().unwrap_or("openai"),
@@ -144,22 +139,44 @@ pub fn set_model(s: &mut State, model: &ModelRef) {
     s.model_menu = false;
     s.model = Some(model.clone());
     if let Err(e) = write_json(
-        &s.paths.data.join("settings.json"),
+        &s.paths.app_file("settings.json"),
         &json!({ "provider": model.provider, "model": model.id }),
     ) {
         eprintln!("Could not save the model: {e}");
     }
 }
 
-/// A model's name for the person.
+/// A model's name for the person: as its provider names it, else made readable from its id.
 pub fn model_name(s: &State) -> String {
     let Some(model) = &s.model else {
-        return "No model".into();
+        return "Pick a model".into();
     };
     s.models
         .iter()
         .find(|(m, _)| m == model)
-        .map_or_else(|| model.id.clone(), |(_, name)| name.clone())
+        .map_or_else(|| readable(&model.id), |(_, name)| name.clone())
+}
+
+/// "gpt-6.1-terra" as "GPT-6.1 Terra", "deepseek/deepseek-v4-pro" as "DeepSeek V4 Pro".
+fn readable(id: &str) -> String {
+    let id = id.rsplit('/').next().unwrap_or(id);
+    let (head, rest) = match id.split_once('-') {
+        Some((maker, rest)) if maker.eq_ignore_ascii_case("gpt") => match rest.split_once('-') {
+            Some((version, rest)) => (format!("GPT-{version}"), rest),
+            None => (format!("GPT-{rest}"), ""),
+        },
+        _ => (String::new(), id),
+    };
+    let words = rest.split('-').filter(|w| !w.is_empty()).map(|w| match w {
+        "deepseek" => "DeepSeek".to_owned(),
+        w => w[..1].to_uppercase() + &w[1..],
+    });
+    head.split(' ')
+        .filter(|w| !w.is_empty())
+        .map(str::to_owned)
+        .chain(words)
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// What `ja-chat` asked the app to do.
@@ -335,7 +352,7 @@ fn write_context(paths: &Paths) -> Result<(), String> {
         })
         .collect();
     write_json(
-        &paths.data.join("chat-context.json"),
+        &paths.app_file("chat-context.json"),
         &json!({ "jobs": jobs }),
     )
 }
@@ -397,9 +414,15 @@ pub fn send(s: &mut State, text: String) {
     }
     s.chat_busy = true;
     s.chat_progress = "Thinking…".into();
+    s.chat_stream.clear();
     let (paths, session) = (s.paths.clone(), s.chat_session.clone());
     std::thread::spawn(move || {
-        let result = converse(&client, &model, &paths, session, &text);
+        // Known at once, so the reply can show as it is written.
+        let on_session = |id: &str| {
+            let id = id.to_owned();
+            handle.update(move |s, _| s.chat_session = Some(id));
+        };
+        let result = converse(&client, &model, &paths, session, &text, on_session);
         match result {
             Err(e) => handle.update(move |s, _| {
                 s.chat_say(ChatMessage {
@@ -411,6 +434,8 @@ pub fn send(s: &mut State, text: String) {
             Ok((session, reply, action)) => {
                 handle.update(move |s, _| {
                     s.chat_session = Some(session);
+                    // The reply replaces what streamed in while it was written.
+                    s.chat_stream.clear();
                     if !reply.is_empty() {
                         s.chat_say(ChatMessage::assistant(reply));
                     } else {
@@ -426,17 +451,20 @@ pub fn send(s: &mut State, text: String) {
 fn finish(s: &mut State) {
     s.chat_busy = false;
     s.chat_progress.clear();
+    s.chat_stream.clear();
 }
 
-/// One turn with `ja-chat`: the session it ran in, the reply, and the action.
+/// One turn with `ja-chat`: the session it ran in, the reply, and the action. `on_session`
+/// hears the session before the turn starts.
 fn converse(
     client: &Client,
     model: &ModelRef,
     paths: &Paths,
     session: Option<String>,
     text: &str,
+    on_session: impl Fn(&str),
 ) -> Result<(String, String, Action), String> {
-    let out = paths.data.join("chat-action.json");
+    let out = paths.app_file("chat-action.json");
     let _ = std::fs::remove_file(&out);
     let mut session = match session {
         // The model may have changed since the chat began.
@@ -446,15 +474,15 @@ fn converse(
         }
         None => client.create_session("Assistant chat", model, json!({ "kind": "chat" }))?,
     };
+    on_session(&session);
     // A session gone from the engine (deleted by hand) is started again once.
     if client.prompt(&session, text, "ja-chat").is_err() {
         session = client.create_session("Assistant chat", model, json!({ "kind": "chat" }))?;
+        on_session(&session);
         client.prompt(&session, text, "ja-chat")?;
     }
     client.wait(&session)?;
-    if client.outcome(&session)? != "succeeded" {
-        return Err("The assistant stopped before it finished. Please try again.".into());
-    }
+    client.finished(&session)?;
     let file = std::fs::read_to_string(&out).ok();
     let said = if usable_action(file.as_deref()) {
         String::new()
@@ -522,13 +550,25 @@ fn act(
             let q = with_profile(q, &paths.load_profile());
             if q.companies.is_empty() && !(q.use_sites && !paths.load_profile().sites.is_empty()) {
                 handle.update(|s, _| {
-                    s.chat_say(ChatMessage::assistant("Name a few companies, or tick LinkedIn or Indeed on your Profile, so I know where to look."));
+                    s.chat_say(ChatMessage::assistant("Name a few companies, or add a job site on your Profile, so I know where to look."));
+                    finish(s);
+                });
+                return;
+            }
+            // One search at a time: "Find jobs" running too would add the same postings twice.
+            let claimed = state::ask(handle, |s| !std::mem::replace(&mut s.finding, true));
+            if claimed != Some(true) {
+                handle.update(|s, _| {
+                    s.chat_say(ChatMessage::assistant(
+                        "I am already looking for jobs. Ask again once that search has finished.",
+                    ));
                     finish(s);
                 });
                 return;
             }
             let outcome = find::run_query(handle, client, model, paths, &q);
             handle.update(move |s, _| {
+                s.finding = false;
                 let text = match (outcome.job_ids.len(), outcome.found) {
                     (0, 0) => "I found no new jobs that fit, and none of your saved jobs match.".to_owned(),
                     (0, _) => "I found some jobs, but none could be checked against your CV. Try again in a moment.".to_owned(),
@@ -577,7 +617,7 @@ fn act(
 /// Fills what the search left open from the profile: the level and things to avoid.
 fn with_profile(mut q: SearchQuery, profile: &store::Profile) -> SearchQuery {
     if q.roles.is_empty() && q.keywords.is_empty() {
-        q.roles = profile.target_roles.clone();
+        q.roles = profile.all_titles();
     }
     if q.companies.is_empty() {
         q.companies = profile.companies.clone();
@@ -644,8 +684,8 @@ fn run_prepare(s: &mut State, job_id: &str, direction: Option<String>) {
         );
     }
     let scored = !matches!(
-        job.status.as_str(),
-        "new" | "found" | "unreadable" | "failed"
+        job.status,
+        Status::New | Status::Found | Status::Unreadable | Status::Failed
     ) && score
         .as_ref()
         .is_some_and(|sc| sc.error.is_none() && sc.check().is_ok());
@@ -699,43 +739,58 @@ pub fn update_profile(
     avoid: &[String],
     seniority: Option<&str>,
 ) -> Result<(), String> {
-    let mut profile = s.paths.load_profile();
-    let changed = [
-        merge(&mut profile.target_roles, roles),
-        merge(&mut profile.locations, locations),
-        match seniority
-            .map(str::trim)
-            .filter(|l| !l.is_empty() && *l != profile.seniority)
-        {
-            Some(level) => {
-                profile.seniority = level.to_owned();
-                true
-            }
-            None => false,
-        },
-        merge(&mut profile.companies, companies),
-        merge(&mut profile.avoid, avoid),
-    ];
-    s.paths.save_profile(&profile)?;
-    // In the order of `State::profile_texts`, after the CV.
-    let texts = [
-        profile.target_roles.join(", "),
-        profile.locations.join(", "),
-        profile.seniority.clone(),
-        profile.companies.join(", "),
-        profile.avoid.join(", "),
-    ];
-    for (i, text) in texts.into_iter().enumerate().filter(|(i, _)| changed[*i]) {
-        let field = match i {
-            0 => &mut s.roles,
-            1 => &mut s.locations,
-            2 => &mut s.seniority,
-            3 => &mut s.companies,
-            _ => &mut s.avoid,
-        };
-        *field = TextEdit::new(&text);
-        s.saved[i + 1] = text;
+    let mut p = s.paths.load_profile();
+    let level = seniority
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && *l != p.seniority);
+    let changed = (
+        merge(&mut p.target_roles, roles),
+        merge(&mut p.locations, locations),
+        level.is_some(),
+        merge(&mut p.companies, companies),
+        merge(&mut p.avoid, avoid),
+    );
+    if let Some(level) = level {
+        p.seniority = level.to_owned();
     }
+    s.paths.save_profile(&p)?;
+    for (changed, edit, saved, text) in [
+        (
+            changed.0,
+            &mut s.roles,
+            &mut s.saved.roles,
+            p.target_roles.join(", "),
+        ),
+        (
+            changed.1,
+            &mut s.locations,
+            &mut s.saved.locations,
+            p.locations.join(", "),
+        ),
+        (
+            changed.2,
+            &mut s.seniority,
+            &mut s.saved.seniority,
+            p.seniority.clone(),
+        ),
+        (
+            changed.3,
+            &mut s.companies,
+            &mut s.saved.companies,
+            p.companies.join(", "),
+        ),
+        (
+            changed.4,
+            &mut s.avoid,
+            &mut s.saved.avoid,
+            p.avoid.join(", "),
+        ),
+    ] {
+        if changed {
+            state::set_saved(edit, saved, text);
+        }
+    }
+    s.check_companies();
     Ok(())
 }
 
@@ -753,7 +808,7 @@ pub fn clear(s: &mut State) {
     s.chat_messages.clear();
     s.chat_input = TextEdit::default();
     let _ = std::fs::remove_file(chat_path(&s.paths));
-    let _ = std::fs::remove_file(s.paths.data.join("chat-action.json"));
+    let _ = std::fs::remove_file(s.paths.app_file("chat-action.json"));
 }
 
 /// Where the Jobs bar sends what was typed.
@@ -817,6 +872,17 @@ mod tests {
         };
         paths.ensure().unwrap();
         paths
+    }
+
+    #[test]
+    fn a_search_without_roles_uses_every_title() {
+        let profile = store::Profile {
+            target_roles: vec!["Staff Nurse".into()],
+            other_titles: vec!["Registered Nurse".into()],
+            ..store::Profile::default()
+        };
+        let q = with_profile(SearchQuery::default(), &profile);
+        assert_eq!(q.roles, ["Staff Nurse", "Registered Nurse"]);
     }
 
     #[test]
@@ -952,16 +1018,15 @@ mod tests {
         };
         save(&paths, &chat).unwrap();
         assert_eq!(load(&paths), chat);
-        assert_eq!(session(&paths).as_deref(), Some("ses_1"));
 
         let mut s = State::open(paths.clone(), None);
         s.chat_session = chat.session_id.clone();
         s.chat_messages = chat.messages.clone();
-        std::fs::write(paths.data.join("chat-action.json"), "{}").unwrap();
+        std::fs::write(paths.app_file("chat-action.json"), "{}").unwrap();
         clear(&mut s);
         assert!(s.chat_messages.is_empty() && s.chat_session.is_none());
         assert!(
-            !paths.data.join("chat.json").exists() && !paths.data.join("chat-action.json").exists()
+            !paths.app_file("chat.json").exists() && !paths.app_file("chat-action.json").exists()
         );
         assert_eq!(load(&paths), ChatFile::default());
     }
@@ -1008,7 +1073,7 @@ mod tests {
         assert_eq!(s.screen, state::Screen::Assistant);
         assert!(s.url.text.is_empty());
         assert_eq!(s.chat_input.text, "Find remote roles in London");
-        assert!(s.chat_messages.is_empty() && !paths.data.join("chat.json").exists());
+        assert!(s.chat_messages.is_empty() && !paths.app_file("chat.json").exists());
 
         // Busy, with a draft in the composer: the words stay in the bar.
         s.phase = state::Phase::Ready;
@@ -1107,7 +1172,7 @@ mod tests {
         let mut s = State::open(paths.clone(), None);
         let job = store::Job {
             id: "Acme-Analyst-1a2b".into(),
-            status: "found".into(),
+            status: Status::Found,
             ..store::Job::default()
         };
         paths.save_job(&job).unwrap();
@@ -1117,7 +1182,7 @@ mod tests {
             "{:?}",
             s.chat_messages
         );
-        s.saved[0] = "My CV".into();
+        s.saved.cv = "My CV".into();
         run_prepare(&mut s, &job.id, None);
         assert!(
             s.chat_messages
@@ -1127,7 +1192,7 @@ mod tests {
                 .contains("not been checked")
         );
         paths
-            .update_job(&job.id, |j| j.status = "scored".into())
+            .update_job(&job.id, |j| j.status = Status::Scored)
             .unwrap();
         let score = store::Score {
             title: "Analyst".into(),
@@ -1136,11 +1201,7 @@ mod tests {
             ..store::Score::default()
         };
         write_json(&paths.job_dir(&job.id).join("score.json"), &score).unwrap();
-        s.runs.push(state::Run {
-            job_id: job.id.clone(),
-            session: String::new(),
-            status: "Working".into(),
-        });
+        s.per_job_mut(&job.id).run = Some(state::Run::new("Working"));
         run_prepare(&mut s, &job.id, None);
         assert!(
             s.chat_messages
@@ -1149,7 +1210,7 @@ mod tests {
                 .text
                 .contains("already working")
         );
-        s.runs.clear();
+        s.per_job.clear();
         // No engine in tests: it says it could not start, with why.
         run_prepare(&mut s, &job.id, None);
         let last = s.chat_messages.last().unwrap();
@@ -1169,7 +1230,7 @@ mod tests {
         let models = vec![(a.clone(), "A".to_owned()), (b.clone(), "B".to_owned())];
         assert_eq!(pick_model(&paths, &models, a.clone()), a);
         write_json(
-            &paths.data.join("settings.json"),
+            &paths.app_file("settings.json"),
             &json!({ "provider": "openrouter", "model": "deepseek/deepseek-v4-pro" }),
         )
         .unwrap();
@@ -1192,7 +1253,7 @@ mod tests {
     fn settings_from_before_providers_mean_chatgpt() {
         let paths = temp_paths();
         write_json(
-            &paths.data.join("settings.json"),
+            &paths.app_file("settings.json"),
             &json!({ "model": "gpt-b" }),
         )
         .unwrap();
@@ -1264,6 +1325,14 @@ mod tests {
     }
 
     #[test]
+    fn model_ids_read_as_names() {
+        assert_eq!(readable("gpt-6.1-terra"), "GPT-6.1 Terra");
+        assert_eq!(readable("gpt-6.2-sol-fast"), "GPT-6.2 Sol Fast");
+        assert_eq!(readable("deepseek/deepseek-v4-pro"), "DeepSeek V4 Pro");
+        assert_eq!(readable("kimi-k3.1-pro"), "Kimi K3.1 Pro");
+    }
+
+    #[test]
     fn picking_a_model_sticks() {
         let paths = temp_paths();
         let mut s = State::open(paths.clone(), None);
@@ -1281,7 +1350,7 @@ mod tests {
             (Some(&b), false, "Kimi K2")
         );
         let saved: Value = serde_json::from_str(
-            &std::fs::read_to_string(paths.data.join("settings.json")).unwrap(),
+            &std::fs::read_to_string(paths.app_file("settings.json")).unwrap(),
         )
         .unwrap();
         assert_eq!(
@@ -1347,14 +1416,14 @@ mod tests {
             vec!["Monzo", "Wise", "Stripe"]
         );
         assert_eq!(s.companies.text, "Monzo, Wise, Stripe");
-        assert_eq!(s.saved[4], "Monzo, Wise, Stripe");
+        assert_eq!(s.saved.companies, "Monzo, Wise, Stripe");
         // Untouched fields keep the person's unsaved edits, still unsaved.
         assert_eq!(
-            (s.roles.text.as_str(), s.saved[1].as_str()),
+            (s.roles.text.as_str(), s.saved.roles.as_str()),
             ("Data Analyst, BI Analyst", "Data Analyst")
         );
         assert_eq!(
-            (s.locations.text.as_str(), s.saved[2].as_str()),
+            (s.locations.text.as_str(), s.saved.locations.as_str()),
             ("Lagos", "")
         );
         assert!(s.profile_changed());
@@ -1395,7 +1464,8 @@ mod real_chat {
         let model = client.model().unwrap();
         let ask = std::env::var("JSA_ASK")
             .unwrap_or_else(|_| "Find the best 3 data analyst jobs at Stripe or Monzo".into());
-        let (session, reply, action) = converse(&client, &model, &paths, None, &ask).unwrap();
+        let (session, reply, action) =
+            converse(&client, &model, &paths, None, &ask, |_| {}).unwrap();
         println!("session {session}\nreply: {reply}\naction: {action:?}");
         println!("last words: {}", last_reply(&client, &session));
         let Action::Search(q) = action else {

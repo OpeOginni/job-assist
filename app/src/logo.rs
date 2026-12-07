@@ -80,37 +80,33 @@ static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
 /// Loads any cached `logo.png` already on disk for current jobs, and queues background fetches for
 /// jobs that have a logo URL (or employer domain) not yet cached or tried.
 pub fn sync(s: &mut State) {
-    // 1. Fast local disk loads (already normalized 96×96 PNGs).
-    for (job, _) in &s.jobs {
-        if s.logos.contains_key(&job.id) {
-            continue;
-        }
-        if let Some(px) = load_cached(&s.paths, &job.id) {
-            s.logos.insert(job.id.clone(), px);
-        }
-    }
-
-    // 2. Background fetch for anything still missing a cached logo.
-    let Some(handle) = s.handle.clone() else {
-        return;
-    };
     let mut todo: Vec<(String, String, PathBuf)> = Vec::new();
     for (job, _) in &s.jobs {
-        if s.logos.contains_key(&job.id) {
+        if s.per_job.get(&job.id).is_some_and(|p| p.logo.is_some()) {
             continue;
         }
-        let Some(url) = candidate_url(job) else {
+        // Fast local disk loads (already normalized 96×96 PNGs).
+        if let Some(px) = load_cached(&s.paths, &job.id) {
+            s.per_job.entry(job.id.clone()).or_default().logo = Some(px);
+            continue;
+        }
+        let Some(url) = candidate_url(job).filter(|_| s.handle.is_some()) else {
             continue;
         };
-        if !s.logos_tried.insert((job.id.clone(), url.clone())) {
+        let held = s.per_job.entry(job.id.clone()).or_default();
+        if held.logo_tried.as_deref() == Some(url.as_str()) {
             continue;
         }
-        let dest = s.paths.job_dir(&job.id).join(LOGO_FILE);
-        todo.push((job.id.clone(), url, dest));
+        held.logo_tried = Some(url.clone());
+        todo.push((
+            job.id.clone(),
+            url,
+            s.paths.job_dir(&job.id).join(LOGO_FILE),
+        ));
     }
-    if todo.is_empty() {
+    let Some(handle) = s.handle.clone().filter(|_| !todo.is_empty()) else {
         return;
-    }
+    };
 
     std::thread::spawn(move || {
         for (job_id, url, dest) in todo {
@@ -121,7 +117,7 @@ pub fn sync(s: &mut State) {
             if let Some(px) = fetch_and_cache(&url, &dest) {
                 handle.update(move |s, _| {
                     if s.jobs.iter().any(|(j, _)| j.id == job_id) {
-                        s.logos.insert(job_id, px);
+                        s.per_job_mut(&job_id).logo = Some(px);
                     }
                 });
             }

@@ -5,9 +5,17 @@ use rune::{El, FileDialogOptions, TextEdit, Tx, col, row};
 use super::icons;
 use super::look::{self, Brand, Look, On, READ_W, Tone, space, ty};
 use super::notices;
-use crate::find::SITES;
+use crate::find::{self, SITES};
 use crate::opencode;
 use crate::state::{self, State};
+
+/// The level choices and what each keeps in `profile.json` for the title filter.
+const LEVELS: [(&str, &str); 4] = [
+    ("Starting out", "junior"),
+    ("Some experience", "mid"),
+    ("Experienced", "senior"),
+    ("Any level", ""),
+];
 
 pub fn page(s: &State, t: &Look) -> El {
     let cv = look::sheet(t).key("cv").child(look::section(
@@ -28,41 +36,58 @@ pub fn page(s: &State, t: &Look) -> El {
         .child(field(
             "Roles you want",
             "Jobs with titles like these score higher.",
-            "Data analyst, Reporting analyst",
+            "Staff nurse, Primary school teacher",
             &s.roles,
             |s| &mut s.roles,
+            None,
+            t,
+        ))
+        .child(field(
+            "Other names for these roles",
+            "Employers call the same job different things. Jobs with these titles are found too.",
+            "Registered nurse, Class teacher",
+            &s.other_titles,
+            |s| &mut s.other_titles,
+            None,
             t,
         ))
         .child(field(
             "Where you can work",
             "Cities, countries, or Remote.",
-            "Remote, Lagos, London",
+            "Manchester, Lagos, Remote",
             &s.locations,
             |s| &mut s.locations,
+            None,
             t,
         ))
-        .child(field(
-            "Level",
-            "How senior a role you are after.",
-            "Junior, mid or senior",
-            &s.seniority,
-            |s| &mut s.seniority,
-            t,
-        ))
-        .child(field(
-            "Companies you would like to work for",
-            "Find jobs looks at their job boards every day.",
-            "Monzo, Wise",
-            &s.companies,
-            |s| &mut s.companies,
-            t,
-        ))
+        .child(level(s, t))
+        .child(
+            col()
+                .w_full()
+                .gap(space::S)
+                .child(field(
+                    "Companies you would like to work for",
+                    "Find jobs looks at their job boards every day.",
+                    "Bupa, Ocado, Moniepoint",
+                    &s.companies,
+                    |s| &mut s.companies,
+                    Some(Box::new(|s: &mut State, _: &mut Tx| s.check_companies())),
+                    t,
+                ))
+                .children(
+                    s.company_checks
+                        .iter()
+                        .enumerate()
+                        .map(|(i, (name, known))| company_check(i, name, *known, t)),
+                ),
+        )
         .child(field(
             "Things to avoid",
             "The assistant warns you when a job involves these.",
-            "Sales roles, night shifts",
+            "Night shifts, Sales roles",
             &s.avoid,
             |s| &mut s.avoid,
+            None,
             t,
         ));
     let targets = look::sheet(t).key("targets").child(look::section(
@@ -90,6 +115,7 @@ pub fn page(s: &State, t: &Look) -> El {
         .child(targets)
         .child(employers(s, t))
         .child(sites(s, t))
+        .child(super::answers::sheet(s, t))
         .child(accounts(s, t))
         .child(row().w_full().child(look::secondary("Open my folder", On::Canvas).icon(&icons::FOLDER_OPEN).small().build(t).on_press(|s: &mut State| state::reveal_data(s))));
     col()
@@ -137,6 +163,64 @@ pub fn choose_file(s: &State, on: On, t: &Look) -> El {
             .shrink(),
             None => look::hint("PDF, Word (.docx) or text.", t).w_fit().shrink(),
         })
+}
+
+/// How much experience the jobs should ask for, as a choice. A level typed before there was a
+/// choice still counts until another is picked.
+fn level(s: &State, t: &Look) -> El {
+    let now = s.seniority.text.trim();
+    let picked = LEVELS
+        .iter()
+        .position(|(_, value)| now.eq_ignore_ascii_case(value));
+    let choices = row()
+        .w_full()
+        .gap(space::S)
+        .flex_wrap()
+        .mt(space::S - 4.0)
+        .children(LEVELS.iter().enumerate().map(|(i, (label, value))| {
+            look::choice(label, picked == Some(i), t)
+                .key(format!("level-{value}"))
+                .on_press(move |s: &mut State| s.seniority = TextEdit::new(*value))
+        }));
+    col()
+        .key("field-Level")
+        .w_full()
+        .gap(4.0)
+        .child(look::words("Level", ty::BODY_STRONG, t.c.ink))
+        .child(look::meta(
+            "Jobs whose titles ask for another level are left out.",
+            t,
+        ))
+        .child(choices)
+        .children(picked.is_none().then(|| {
+            look::meta(
+                format!("Saved as \u{201c}{now}\u{201d}. Pick one to change it."),
+                t,
+            )
+        }))
+}
+
+/// Whether the app can follow an employer, said plainly under the companies.
+fn company_check(i: usize, name: &str, known: bool, t: &Look) -> El {
+    let (tone, icon, words) = if !known {
+        (
+            Tone::Caution,
+            &icons::CIRCLE_ALERT,
+            format!("{name}: we can't follow them yet. Add their job search page below instead."),
+        )
+    } else {
+        (
+            Tone::Good,
+            &icons::CIRCLE_CHECK,
+            format!("{name}: we'll check their jobs daily."),
+        )
+    };
+    row()
+        .key(format!("company-{i}"))
+        .w_full()
+        .gap(6.0)
+        .child(look::status_mark(tone, false, icon, t).mt(4.0))
+        .child(look::words(words, ty::META, t.c.ink_2).shrink())
 }
 
 /// Employers worth following, suggested by the assistant, each with an Add button.
@@ -194,7 +278,8 @@ fn employers(s: &State, t: &Look) -> El {
     ))
 }
 
-/// The job sites searched in the person's own browser, each a tick-box.
+/// The job sites searched in the person's own browser, each a tick-box, then the results pages
+/// the person saved from any other job site.
 fn sites(s: &State, t: &Look) -> El {
     let boxes = col().w_full().gap(space::M).children(SITES.iter().map(|(id, name, _)| {
         let id = *id;
@@ -215,11 +300,89 @@ fn sites(s: &State, t: &Look) -> El {
                 look::meta("LinkedIn does not allow automated browsing and can restrict accounts that use it. We look once a day, slowly. Tick it only if you are fine with that.", t).pl(32.0)
             }))
     }));
+    let mut pages = col().w_full();
+    for (i, link) in s
+        .sites
+        .iter()
+        .filter(|x| !SITES.iter().any(|(id, _, _)| id == x))
+        .enumerate()
+    {
+        if i > 0 {
+            pages = pages.child(look::rule(t));
+        }
+        let remove = link.clone();
+        pages = pages.child(
+            row()
+                .key(format!("page-{link}"))
+                .w_full()
+                .py(space::S)
+                .gap(space::M)
+                .center_y()
+                .child(look::tile(
+                    look::glyph(&icons::LINK, look::ICON, t.c.ink_2),
+                    32.0,
+                    t.c.well,
+                ))
+                .child(
+                    col()
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0)
+                        .gap(2.0)
+                        .child(look::line(
+                            find::page_host(link).unwrap_or_else(|| link.clone()),
+                            ty::BODY_STRONG,
+                            t.c.ink,
+                        ))
+                        .child(look::line(link.clone(), ty::META, t.c.hint)),
+                )
+                .child(
+                    look::icon_button(
+                        &icons::TRASH_2,
+                        "Stop reading this page",
+                        look::IconKind::Danger,
+                        t,
+                    )
+                    .on_press(move |s: &mut State| state::toggle_site(s, &remove)),
+                ),
+        );
+    }
+    let typed = s.site_link.text.trim();
+    let add = look::secondary("Add", On::Sheet)
+        .icon(&icons::PLUS)
+        .build(t)
+        .on_press(|s: &mut State| state::add_site_page(s));
+    let paste = col()
+        .key("site-link")
+        .w_full()
+        .gap(4.0)
+        .child(look::words("Watch a search page", ty::BODY_STRONG, t.c.ink))
+        .child(look::meta(
+            "Search for your kind of job on any job site, such as NHS Jobs, Reed, Jobberman, MyJobMag or your council's jobs page, then paste the link of the results page. Find jobs reads it every day.",
+            t,
+        ))
+        .child(
+            row()
+                .w_full()
+                .gap(space::S)
+                .center_y()
+                .mt(space::S - 4.0)
+                .child(
+                    look::input(&s.site_link, "Link to a search results page", "https://www.jobs.nhs.uk/candidate/search/results?keyword=nurse", On::Sheet)
+                        .leading(&icons::LINK)
+                        .build(|s: &mut State| &mut s.site_link, Some(Box::new(|s: &mut State, _: &mut Tx| state::add_site_page(s))), t)
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0),
+                )
+                .children((!typed.is_empty() && find::page_host(typed).is_some()).then_some(add)),
+        )
+        .children((!typed.is_empty() && find::page_host(typed).is_none()).then(|| look::status(Tone::Caution, false, &icons::CIRCLE_ALERT, "Paste the whole link, starting with https://", t)));
     look::sheet(t).key("sites").child(look::section(
         "sites-section",
         "Also look on job sites, using your browser",
         Some("Find jobs opens these sites in your browser, where you are signed in, and only reads. It never applies, saves or messages anyone."),
-        boxes,
+        col().w_full().gap(space::L).child(boxes).children((s.sites.iter().any(|x| !SITES.iter().any(|(id, _, _)| id == x))).then_some(pages)).child(paste),
         t,
     ))
 }
@@ -305,17 +468,19 @@ fn field(
     example: &str,
     edit: &TextEdit,
     get: fn(&mut State) -> &mut TextEdit,
+    change: Option<look::Submit<State>>,
     t: &Look,
 ) -> El {
+    let input = look::input(edit, label, example, On::Sheet);
+    let input = match change {
+        Some(change) => input.build_live(get, change, None, t),
+        None => input.build(get, None, t),
+    };
     col()
         .key(format!("field-{label}"))
         .w_full()
         .gap(4.0)
         .child(look::words(label, ty::BODY_STRONG, t.c.ink))
         .child(look::meta(about, t))
-        .child(
-            look::input(edit, label, example, On::Sheet)
-                .build(get, None, t)
-                .mt(space::S - 4.0),
-        )
+        .child(input.mt(space::S - 4.0))
 }

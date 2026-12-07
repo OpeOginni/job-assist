@@ -14,7 +14,12 @@ auditor would and write `jobs/<id>/verify.json`. You change no other file.
    10 of `cv.md`, `answer:a7` is that answer) and compare.
 3. A statement is unsupported when any part of it goes beyond what its cited sources say:
    - a fact, number, date, employer, title, tool or qualification the sources do not contain;
-   - a larger scope: "helped" became "led", one project became several, a class became a school;
+   - more scope, seniority or ownership than the sources give: "helped" became "led",
+     "assisted the store manager with stock counts" became "independently managed stock counts",
+     "covered the ward" became "ran the ward", one project became several, a class became a school.
+     No program checks this before you, so compare each line's verb and role words with its
+     sources. Ordinary words are not claims: "drove a 7.5t van", "12-lead ECGs", "qualified
+     leads", "shift supervisor" when the CV says so;
    - a tool the person used presented as one they built or own;
    - two true facts joined into a claim neither makes;
    - experience claimed from an answer that says "no";

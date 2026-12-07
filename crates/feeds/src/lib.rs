@@ -1,7 +1,7 @@
 //! Job postings from the public feeds of applicant-tracking systems.
 //!
 //! Reads employers' own public boards (Greenhouse, Lever, Ashby, Workable, SmartRecruiters,
-//! Recruitee), one request at a time, with no keys and no scraping. Endpoints and parsing rules
+//! Recruitee), with no keys and no scraping. Endpoints and parsing rules
 //! follow career-ops (MIT, https://github.com/career-ops-hq/career-ops), `providers/*.mjs`.
 
 mod ashby;
@@ -168,6 +168,16 @@ pub(crate) fn date(text: &str) -> Option<String> {
     ok.then(|| d.to_string())
 }
 
+/// A board or posting name taken from a link: letters, digits and the marks in `marks`, so it
+/// cannot change the API path it goes into.
+pub(crate) fn slug_ok(slug: &str, marks: &str) -> bool {
+    !slug.is_empty()
+        && !slug.starts_with('.')
+        && slug
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || marks.contains(c))
+}
+
 pub(crate) fn non_empty(parts: impl IntoIterator<Item = String>, sep: &str) -> String {
     let mut out: Vec<String> = Vec::new();
     for p in parts {
@@ -180,7 +190,7 @@ pub(crate) fn non_empty(parts: impl IntoIterator<Item = String>, sep: &str) -> S
 }
 
 pub(crate) fn remote_from_location(location: &str) -> Option<bool> {
-    matching::has_words(location, "remote").then_some(true)
+    matching::says_remote(location).then_some(true)
 }
 
 #[cfg(test)]

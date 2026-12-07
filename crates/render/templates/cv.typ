@@ -1,10 +1,16 @@
-// CV template. All text arrives as data in `sys.inputs.data` and is only ever
+// CV template. All text arrives as data in `/data.json` and is only ever
 // placed as strings, so nothing in it is read as Typst markup or code.
-#let d = json(bytes(sys.inputs.data))
+#let d = json("/data.json")
 
 #set document(title: d.name.text, author: d.name.text)
-#set page(paper: sys.inputs.paper, margin: (x: 0.8in, y: 0.7in))
-#set text(font: "Source Sans 3", size: 10.5pt, hyphenate: false, lang: "en", fill: luma(25))
+// A CV of two or more pages carries the name and page number at the foot of each page.
+#set page(paper: d.paper, margin: (x: 0.8in, y: 0.7in), footer: context {
+  let total = counter(page).final().first()
+  if total > 1 {
+    align(end, text(size: 9pt, fill: luma(110), d.name.text + "  |  " + str(here().page()) + " / " + str(total)))
+  }
+})
+#set text(font: "Source Sans 3", size: 10.5pt, hyphenate: false, lang: d.lang, fill: luma(25))
 #set par(leading: 0.5em, spacing: 0.6em)
 #set list(indent: 0.3em, body-indent: 0.55em, spacing: 0.45em, marker: [•])
 

@@ -7,8 +7,8 @@ use serde_json::json;
 use crate::apply::Shown;
 use crate::chat::ChatMessage;
 use crate::opencode::ModelRef;
-use crate::state::{Phase, Question, QuestionField, Run, Screen, SignIn, State};
-use crate::store::{Application, HistoryEntry, Job, LeftField, Score};
+use crate::state::{Phase, ProfileTexts, Question, QuestionField, Run, Screen, SignIn, State};
+use crate::store::{Answer, Application, HistoryEntry, Job, LeftField, Score, Status};
 
 pub type Scene = (&'static str, fn(&mut State));
 
@@ -79,8 +79,7 @@ pub const SCENES: &[Scene] = &[
                 None,
             ),
         );
-        s.runs.push(Run {
-            job_id: "n1".into(),
+        s.per_job_mut("n1").run = Some(Run {
             session: "ses1".into(),
             status: "Reading the job posting".into(),
         });
@@ -120,8 +119,7 @@ pub const SCENES: &[Scene] = &[
     ("question", |s| {
         base(s);
         with_jobs(s);
-        s.runs.push(Run {
-            job_id: "m1".into(),
+        s.per_job_mut("m1").run = Some(Run {
             session: "ses2".into(),
             status: "Waiting for your answer".into(),
         });
@@ -178,8 +176,7 @@ pub const SCENES: &[Scene] = &[
             ),
             None,
         ));
-        s.runs.push(Run {
-            job_id: "n1".into(),
+        s.per_job_mut("n1").run = Some(Run {
             session: "ses1".into(),
             status: "Reading your CV and profile".into(),
         });
@@ -223,9 +220,17 @@ pub const SCENES: &[Scene] = &[
     ("profile-find", |s| {
         base(s);
         s.screen = Screen::Profile;
-        s.companies = TextEdit::new("Monzo, Wise");
-        s.saved[4] = s.companies.text.clone();
-        s.sites = vec!["indeed".into()];
+        s.roles = TextEdit::new("Staff Nurse");
+        s.other_titles = TextEdit::new("Registered Nurse, Ward Nurse");
+        s.companies = TextEdit::new("Monzo, Leeds Teaching Hospitals");
+        s.check_companies();
+        s.saved = s.profile_texts();
+        s.sites = vec![
+            "indeed".into(),
+            "https://www.jobs.nhs.uk/candidate/search/results?keyword=staff%20nurse&location=Leeds"
+                .into(),
+        ];
+        s.site_link = TextEdit::new("www.reed.co.uk/jobs/nurse-jobs");
         s.suggestions = vec![
             (
                 "Moniepoint".into(),
@@ -242,12 +247,68 @@ pub const SCENES: &[Scene] = &[
         s.screen = Screen::Profile;
         s.importing = true;
     }),
-    ("first-run-extension", |s| {
+    ("first-run-other-accounts", |s| {
         base(s);
-        s.connected = vec!["openai".into()];
+        s.connected.clear();
         set_cv(s, "", true);
         s.setup_open = true;
+        s.other_accounts = true;
+        s.key_provider = "openrouter";
+    }),
+    ("extension-needed", |s| {
+        base(s);
+        with_jobs(s);
+        s.selected = Some("g1".into());
+        s.sites = vec!["linkedin".into()];
         s.extension = Some(false);
+    }),
+    ("error-account", |s| {
+        base(s);
+        with_jobs(s);
+        s.selected = Some("g1".into());
+        s.error = Some(crate::opencode::NO_ACCOUNT.into());
+    }),
+    ("preparing", |s| {
+        base(s);
+        with_jobs(s);
+        s.selected = Some("g1".into());
+        let job = s.per_job_mut("g1");
+        job.run = Some(Run {
+            session: "ses1".into(),
+            status: "Writing your CV".into(),
+        });
+        job.step = Some(crate::prepare::STEPS[1]);
+    }),
+    ("documents", |s| with_documents(s, false)),
+    ("documents-editing", |s| with_documents(s, true)),
+    ("jobs-newest", |s| {
+        base(s);
+        with_jobs(s);
+        s.jobs[1].0.status = Status::NotForMe;
+        s.job_sort = crate::state::JobSort::Newest;
+        s.selected = Some("g1".into());
+    }),
+    ("profile-answers", |s| {
+        base(s);
+        with_jobs(s);
+        s.screen = Screen::Profile;
+        s.answers = vec![
+            Answer {
+                id: "a1".into(),
+                question: "Do you have the right to work in Nigeria?".into(),
+                answer: "Yes".into(),
+                date: "2026-12-01".into(),
+                job_id: None,
+            },
+            Answer {
+                id: "a2".into(),
+                question: "What salary do you expect?".into(),
+                answer: "4,500,000 NGN a year".into(),
+                date: "2026-12-05".into(),
+                job_id: Some("g1".into()),
+            },
+        ];
+        s.answer_edit = Some(("a2".into(), TextEdit::new("4,500,000 NGN a year")));
     }),
     ("applications-search", |s| {
         base(s);
@@ -337,6 +398,13 @@ pub const SCENES: &[Scene] = &[
         s.model = Some(ModelRef::new("openrouter", "deepseek/deepseek-v4-pro"));
         s.model_menu = true;
     }),
+    ("assistant-streaming", |s| {
+        with_chat(s);
+        s.chat_progress = "Looking at Wise's jobs".into();
+        s.chat_stream =
+            "I'll look for remote SQL roles in London on the boards you follow and on LinkedIn"
+                .into();
+    }),
     ("assistant-chat-collapsed", |s| {
         with_chat(s);
         s.sidebar_collapsed = true;
@@ -345,14 +413,9 @@ pub const SCENES: &[Scene] = &[
         base(s);
         with_jobs(s);
         s.selected = Some("g1".into());
-        s.logos.insert(
-            "g1".into(),
-            sample_logo([24, 90, 219, 255], [56, 152, 255, 255]),
-        );
-        s.logos.insert(
-            "1c818c07a6".into(),
-            sample_logo([99, 91, 255, 255], [148, 138, 255, 255]),
-        );
+        s.per_job_mut("g1").logo = Some(sample_logo([24, 90, 219, 255], [56, 152, 255, 255]));
+        s.per_job_mut("1c818c07a6").logo =
+            Some(sample_logo([99, 91, 255, 255], [148, 138, 255, 255]));
     }),
 ];
 
@@ -428,12 +491,11 @@ fn with_models(s: &mut State) {
 fn with_application(s: &mut State, state: &str, left: bool) {
     base(s);
     with_jobs(s);
-    let status = if state == "submitted" {
-        "sent"
+    s.jobs[0].0.status = if state == "submitted" {
+        Status::Sent
     } else {
-        "filled"
+        Status::Filled
     };
-    s.jobs[0].0.status = status.into();
     s.selected = Some("g1".into());
     let mut app: Application = serde_json::from_value(json!({
         "url": "https://moniepoint.com/careers/1/apply",
@@ -469,6 +531,46 @@ fn with_application(s: &mut State, state: &str, left: bool) {
         app,
         shot,
     });
+}
+
+/// A job whose CV and letter are ready, laid out as they print; `editing` opens a line to change.
+fn with_documents(s: &mut State, editing: bool) {
+    base(s);
+    with_jobs(s);
+    s.jobs[0].0.status = Status::Ready;
+    s.selected = Some("g1".into());
+    let sourced = |text: &str| json!({ "text": text, "sources": ["cv:1"] });
+    let cv: jsa_doc::CvDoc = serde_json::from_value(json!({
+        "name": sourced("Amara Okafor"),
+        "contact": [sourced("Lagos, Nigeria"), sourced("amara.okafor@example.com")],
+        "summary": [sourced("Maths teacher moving into data analysis, with two years of building reports for school leadership.")],
+        "sections": [{ "title": "Experience", "entries": [{ "title": "Mathematics Teacher", "org": "Greenfield College, Lagos", "dates": "2018 - 2024", "sources": ["cv:7"], "bullets": [
+            sourced("Built a termly results tracker in Excel used by 14 teachers to spot students falling behind."),
+            sourced("Wrote SQL queries against the school records database to produce attendance reports for the principal.")
+        ] }] }]
+    }))
+    .expect("fixture parses");
+    let letter: jsa_doc::LetterDoc = serde_json::from_value(json!({
+        "greeting": "Dear Hiring Manager,",
+        "paragraphs": [[sourced("I am applying for the Reporting Analyst role at Moniepoint.")], [sourced("I built a termly results tracker in Excel that 14 teachers used to spot students falling behind.")]],
+        "closing": "Kind regards,", "signature": "Amara Okafor"
+    }))
+    .expect("fixture parses");
+    s.preview = Some(
+        crate::prepare::lay_out("g1", cv, letter, "a4", "7 December 2026", Vec::new())
+            .expect("fixture lays out"),
+    );
+    if editing {
+        let path = "sections[0].entries[0].bullets[1]".to_owned();
+        let text = TextEdit::new(
+            "Wrote SQL queries against the school records database to produce weekly attendance reports.",
+        );
+        s.line_edit = Some(crate::prepare::LineEdit {
+            job_id: "g1".into(),
+            open: Some((false, path, text)),
+            problems: vec!["“weekly” is not in your CV or your answers.".into()],
+        });
+    }
 }
 
 /// Jobs "Find jobs" brought in: one pinned, one on LinkedIn, one waiting to be checked.
@@ -515,7 +617,7 @@ fn base(s: &mut State) {
     s.screen = Screen::Jobs;
     s.jobs.clear();
     s.selected = None;
-    s.runs.clear();
+    s.per_job.clear();
     s.questions.clear();
     s.error = None;
     s.application = None;
@@ -525,6 +627,7 @@ fn base(s: &mut State) {
     s.locations = TextEdit::new("Remote, Lagos, London");
     s.seniority = TextEdit::new("junior");
     s.companies = TextEdit::default();
+    s.check_companies();
     s.avoid = TextEdit::new("sales roles, on-site outside Lagos or London");
     set_cv(s, CV, true);
 }
@@ -535,14 +638,10 @@ fn set_cv(s: &mut State, cv: &str, saved: bool) {
     s.saved = if saved {
         texts
     } else {
-        [
-            String::new(),
-            texts[1].clone(),
-            texts[2].clone(),
-            texts[3].clone(),
-            texts[4].clone(),
-            texts[5].clone(),
-        ]
+        ProfileTexts {
+            cv: String::new(),
+            ..texts
+        }
     };
     s.profile_note = None;
 }
@@ -560,7 +659,7 @@ fn job(id: &str, title: &str, company: &str, location: &str, status: &str, url: 
         title: title.into(),
         location: location.into(),
         source: "pasted".into(),
-        status: status.into(),
+        status: serde_json::from_value(json!(status)).unwrap_or_default(),
         added: "2026-12-07".into(),
         history: if status == "new" {
             Vec::new()

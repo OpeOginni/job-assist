@@ -8,22 +8,18 @@ use super::jobs::{busy, job_name, score_chip, source, standing};
 use super::look::{self, Look, On, READ_W, space, ty};
 use super::notices;
 use crate::state::{self, Screen, State};
-use crate::store::{Job, Score, SearchHit};
+use crate::store::{Job, Score, SearchHit, Status};
 
 /// The groups, in the order an application moves through them. Only jobs with one of these
 /// statuses are applications; the rest stay in Jobs.
-const GROUPS: &[(&str, &[&str])] = &[
-    (
-        "CV and letter ready",
-        &["documents", "documents_ready", "ready"],
-    ),
-    ("Waiting for you to review", &["filled"]),
-    ("Sent", &["sent", "submitted", "applied"]),
-    ("Heard back", &["replied"]),
-    ("Interview", &["interview"]),
-    ("Offer", &["offer"]),
-    ("Rejected", &["rejected"]),
-    ("Not for me", &["not_for_me"]),
+const GROUPS: &[(&str, &[Status])] = &[
+    ("CV and letter ready", &[Status::Ready]),
+    ("Waiting for you to review", &[Status::Filled]),
+    ("Sent", &[Status::Sent, Status::Applied]),
+    ("Interview", &[Status::Interview]),
+    ("Offer", &[Status::Offer]),
+    ("Rejected", &[Status::Rejected]),
+    ("Not for me", &[Status::NotForMe]),
 ];
 
 pub fn page(s: &State, t: &Look) -> El {
@@ -37,12 +33,7 @@ pub fn page(s: &State, t: &Look) -> El {
         .pt(space::L + space::S)
         .pb(space::XL)
         .gap(space::XL)
-        .child(look::page_header(
-            "Applications",
-            "The jobs you are applying to, grouped by where each stands.",
-            None,
-            t,
-        ))
+        .child(look::page_header("Applications", "Only the jobs you have started applying to, grouped by where each stands, so you can follow them up. New jobs wait in Jobs.", None, t))
         .child(search_box(s, t))
         .children(notices(s, t));
 
@@ -81,7 +72,7 @@ fn groups(s: &State) -> Vec<(String, Vec<Entry<'_>>)> {
     for (job, score) in &s.jobs {
         if let Some(i) = GROUPS
             .iter()
-            .position(|(_, statuses)| statuses.contains(&job.status.as_str()))
+            .position(|(_, statuses)| statuses.contains(&job.status))
         {
             out[i].1.push((job, score.as_ref()));
         }
@@ -130,8 +121,9 @@ fn entry(job: &Job, score: Option<&Score>, s: &State, t: &Look) -> El {
         .last()
         .map(|h| look::short_date(&h.date))
         .or_else(|| (!job.added.is_empty()).then(|| look::short_date(&job.added)));
-    let scored = score
-        .filter(|sc| sc.error.is_none() && job.status == "scored" && s.run_for(&job.id).is_none());
+    let scored = score.filter(|sc| {
+        sc.error.is_none() && job.status == Status::Scored && s.run_for(&job.id).is_none()
+    });
     let company = if job.company.is_empty() {
         None
     } else {
@@ -165,12 +157,7 @@ fn entry(job: &Job, score: Option<&Score>, s: &State, t: &Look) -> El {
         .py(space::M)
         .gap(space::M)
         .center_y()
-        .child(look::employer_logo(
-            &employer,
-            s.logos.get(&job.id),
-            32.0,
-            t,
-        ))
+        .child(look::employer_logo(&employer, s.logo(&job.id), 32.0, t))
         .child(
             col()
                 .grow(1.0)
@@ -279,12 +266,7 @@ fn hit_row(s: &State, job: &Job, hit: &SearchHit, t: &Look) -> El {
         .py(space::M)
         .gap(space::M)
         .items_start()
-        .child(look::employer_logo(
-            &employer,
-            s.logos.get(&job.id),
-            32.0,
-            t,
-        ))
+        .child(look::employer_logo(&employer, s.logo(&job.id), 32.0, t))
         .child(
             col()
                 .grow(1.0)

@@ -3,7 +3,7 @@
 
 use serde_json::Value;
 
-use crate::{Board, JobRef, Posting, complete, http, non_empty, s, text::html_to_text};
+use crate::{Board, JobRef, Posting, complete, http, non_empty, s, slug_ok, text::html_to_text};
 
 fn api(board: &Board) -> &'static str {
     if board.region.as_deref() == Some("eu") {
@@ -122,12 +122,14 @@ pub fn job_ref(host: &str, path: &[&str]) -> Option<JobRef> {
         _ => return None,
     };
     match path {
-        [board, id] | [board, id, "apply"] if is_uuid(id) => Some(JobRef {
-            ats: "lever",
-            board: board.to_string(),
-            region: Some(region.into()),
-            id: id.to_lowercase(),
-        }),
+        [board, id] | [board, id, "apply"] if slug_ok(board, "-_.") && is_uuid(id) => {
+            Some(JobRef {
+                ats: "lever",
+                board: board.to_string(),
+                region: Some(region.into()),
+                id: id.to_lowercase(),
+            })
+        }
         _ => None,
     }
 }

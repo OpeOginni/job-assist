@@ -40,14 +40,19 @@ fn clean(p: &Posting) {
 }
 
 #[test]
-fn greenhouse_board() {
-    let postings = greenhouse::parse_board(
-        &fixture("greenhouse_board.json"),
-        &board("greenhouse", "anthropic", ""),
-    );
+fn greenhouse_board_and_job() {
+    let b = board("greenhouse", "anthropic", "");
+    let postings = greenhouse::parse_board(&fixture("greenhouse_board.json"), &b);
     assert_eq!(postings.len(), 2);
-    let p = &postings[0];
+    // The list carries no posting text.
+    assert!(postings[0].description.is_empty());
+
+    let p = &greenhouse::parse_one(&fixture("greenhouse_job.json"), &b).unwrap();
     clean(p);
+    assert_eq!(
+        (&p.id, &p.title, &p.posted),
+        (&postings[0].id, &postings[0].title, &postings[0].posted)
+    );
     assert_eq!(p.id, "5456619008");
     assert_eq!(p.title, "3P Revenue Accounting & Reporting");
     assert_eq!(p.company, "Anthropic");

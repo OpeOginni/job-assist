@@ -20,7 +20,7 @@ static CONFIG: Dir = include_dir!("$CARGO_MANIFEST_DIR/../opencode-config");
 pub const AGENT: &str = "assistant";
 
 /// A model: the provider it runs on (`openai`, `openrouter`, ...) and its id there.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ModelRef {
     pub provider: String,
     pub id: String,
@@ -156,6 +156,8 @@ pub struct Client {
     http: ureq::Agent,
     /// For calls that last as long as the assistant works: never gives up.
     patient: ureq::Agent,
+    /// Whether each model offers the reasoning variant.
+    variants: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<ModelRef, bool>>>,
 }
 
 pub fn start(paths: &Paths) -> Result<Server, String> {
@@ -239,6 +241,7 @@ pub fn start(paths: &Paths) -> Result<Server, String> {
         dir: paths.data.to_string_lossy().into_owned(),
         http,
         patient,
+        variants: Default::default(),
     };
     client.warm_up()?;
     Ok(Server {
@@ -300,19 +303,27 @@ impl Client {
                 .header("x-opencode-directory", &self.dir)
                 .send_json(body.unwrap_or(&empty)),
         };
-        let mut response = result.map_err(|e| e.to_string())?;
+        // What went wrong goes to the log; the person gets plain words.
+        let mut response = result.map_err(|e| {
+            eprintln!("{method} {path}: {e}");
+            ENGINE_GONE.to_owned()
+        })?;
         let status = response.status().as_u16();
-        let text = response
-            .body_mut()
-            .read_to_string()
-            .map_err(|e| e.to_string())?;
+        let text = response.body_mut().read_to_string().map_err(|e| {
+            eprintln!("{method} {path}: {e}");
+            ENGINE_GONE.to_owned()
+        })?;
         let value = if text.trim().is_empty() {
             Value::Null
         } else {
             serde_json::from_str(&text).unwrap_or(Value::String(text))
         };
         if status >= 400 {
-            return Err(format!("{method} {path} failed ({status}): {value}"));
+            eprintln!("{method} {path} failed ({status}): {value}");
+            return Err(match status {
+                401 | 403 => ENGINE_GONE.to_owned(),
+                _ => "The assistant could not do that just now. Please try again.".to_owned(),
+            });
         }
         Ok(value.get("data").cloned().unwrap_or(value))
     }
@@ -334,20 +345,41 @@ impl Client {
         self.call("DELETE", path, None, false)
     }
 
-    /// Skills and agents load in the background after the first request. Wait until ours are there.
+    /// Skills, agents and plugins load in the background after the first request. Wait until ours are there. Without
+    /// the submit gate plugin nothing stops a form being sent, so the app does not start (DECISIONS.md, section 6).
     fn warm_up(&self) -> Result<(), String> {
+        const GATE: &str = "jsa.submit-gate";
         let mut last = String::new();
         for _ in 0..120 {
-            match self.get("/api/agent") {
-                Ok(agents)
-                    if agents.as_array().is_some_and(|a| {
-                        a.iter().any(|x| x["id"] == AGENT || x["name"] == AGENT)
-                    }) =>
-                {
-                    return Ok(());
+            match (self.get("/api/agent"), self.get("/api/plugin")) {
+                (Ok(agents), Ok(plugins)) => {
+                    let gate = plugins
+                        .as_array()
+                        .and_then(|p| p.iter().find(|x| x["id"] == GATE))
+                        .map(|g| &g["state"]);
+                    if let Some(state) = gate
+                        && state["status"] == "failed"
+                    {
+                        return Err(format!(
+                            "The check that stops forms being sent without your approval did not load: {}",
+                            state["error"]
+                                .as_str()
+                                .and_then(|e| e.lines().next())
+                                .unwrap_or("no reason given")
+                        ));
+                    }
+                    if !agents
+                        .as_array()
+                        .is_some_and(|a| a.iter().any(|x| x["id"] == AGENT || x["name"] == AGENT))
+                    {
+                        last = "the assistant's skills did not load".into();
+                    } else if gate.is_none_or(|s| s["status"] != "active") {
+                        last = "the check that stops forms being sent without your approval did not load".into();
+                    } else {
+                        return Ok(());
+                    }
                 }
-                Ok(_) => last = "the assistant's skills did not load".into(),
-                Err(e) => last = e,
+                (Err(e), _) | (_, Err(e)) => last = e,
             }
             std::thread::sleep(Duration::from_millis(250));
         }
@@ -368,11 +400,6 @@ impl Client {
             std::thread::sleep(Duration::from_millis(250));
         }
         Err(last)
-    }
-
-    /// Has the person connected any AI account?
-    pub fn signed_in(&self) -> Result<bool, String> {
-        self.connected_providers().map(|p| !p.is_empty())
     }
 
     /// The model to use: `JSA_MODEL` when set (test runs: a cheaper model, so testing does not
@@ -416,7 +443,10 @@ impl Client {
                 url: url.to_owned(),
                 instructions: v["instructions"].as_str().map(str::to_owned),
             }),
-            _ => Err(format!("Unexpected sign-in reply: {v}")),
+            _ => {
+                eprintln!("Unexpected sign-in reply: {v}");
+                Err("The sign-in could not start. Please try again.".into())
+            }
         }
     }
 
@@ -472,10 +502,10 @@ impl Client {
                 "metadata": metadata,
             }),
         )?;
-        v["id"]
-            .as_str()
-            .map(str::to_owned)
-            .ok_or_else(|| format!("No session id in {v}"))
+        v["id"].as_str().map(str::to_owned).ok_or_else(|| {
+            eprintln!("No session id in {v}");
+            "The assistant could not start on this. Please try again.".to_owned()
+        })
     }
 
     /// Switches a conversation to another model for what comes next.
@@ -492,10 +522,22 @@ impl Client {
     fn model_json(&self, model: &ModelRef) -> Value {
         let wanted = std::env::var("JSA_VARIANT").unwrap_or_else(|_| "medium".into());
         let mut v = json!({ "providerID": model.provider, "id": model.id });
-        if self
-            .get("/api/model")
-            .is_ok_and(|list| offers_variant(&list, model, &wanted))
-        {
+        // Asked once per model: its variants do not change while the app runs.
+        let known = self
+            .variants
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(model)
+            .copied();
+        let offers = known.or_else(|| {
+            let offers = offers_variant(&self.get("/api/model").ok()?, model, &wanted);
+            self.variants
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(model.clone(), offers);
+            Some(offers)
+        });
+        if offers == Some(true) {
             v["variant"] = json!(wanted);
         }
         v
@@ -514,47 +556,6 @@ impl Client {
     pub fn interrupt(&self, session: &str) -> Result<(), String> {
         self.post(&format!("/api/session/{session}/interrupt"), json!({}))
             .map(|_| ())
-    }
-
-    /// Every top-level conversation in this app's data folder, and no other folder: with
-    /// `JSA_SHARED_LOGIN` the server holds the developer's other projects too.
-    pub fn list_sessions(&self) -> Result<Vec<String>, String> {
-        let mut ids = Vec::new();
-        let mut cursor: Option<String> = None;
-        loop {
-            let request = self
-                .http
-                .get(format!("{}/api/session", self.base))
-                .header("Authorization", &self.auth)
-                .header("x-opencode-directory", &self.dir);
-            let request = match &cursor {
-                Some(c) => request.query("cursor", c),
-                None => request
-                    .query("directory", &self.dir)
-                    .query("parentID", "null")
-                    .query("limit", "200"),
-            };
-            let mut response = request.call().map_err(|e| e.to_string())?;
-            let status = response.status().as_u16();
-            let page: Value = response.body_mut().read_json().map_err(|e| e.to_string())?;
-            if status >= 400 {
-                return Err(format!("GET /api/session failed ({status}): {page}"));
-            }
-            let items = page["data"].as_array().cloned().unwrap_or_default();
-            // The filter is checked again here, so a server that ignored it deletes nothing else.
-            ids.extend(
-                items
-                    .iter()
-                    .filter(|s| {
-                        s["location"]["directory"] == self.dir.as_str() && s["parentID"].is_null()
-                    })
-                    .filter_map(|s| s["id"].as_str().map(str::to_owned)),
-            );
-            match page["cursor"]["next"].as_str() {
-                Some(next) if !items.is_empty() => cursor = Some(next.to_owned()),
-                _ => return Ok(ids),
-            }
-        }
     }
 
     pub fn prompt(&self, session: &str, text: &str, skill: &str) -> Result<(), String> {
@@ -584,6 +585,28 @@ impl Client {
 
     /// How the last run of a session ended: `succeeded`, `failed` or `interrupted`.
     pub fn outcome(&self, session: &str) -> Result<String, String> {
+        Ok(self.last_idle(session)?["outcome"]
+            .as_str()
+            .unwrap_or("succeeded")
+            .to_owned())
+    }
+
+    /// Whether the last run of a session finished; when it did not, why, in plain words with
+    /// what to do. The engine's own words go to the log.
+    pub fn finished(&self, session: &str) -> Result<(), String> {
+        let idle = self.last_idle(session)?;
+        match idle["outcome"].as_str().unwrap_or("succeeded") {
+            "succeeded" => Ok(()),
+            "interrupted" => Err("It was stopped before it finished.".into()),
+            _ => {
+                eprintln!("Run in {session} failed: {}", idle["error"]);
+                Err(why_stopped(&idle["error"]).into())
+            }
+        }
+    }
+
+    /// The newest `idle` message of a session, or null when there is none.
+    fn last_idle(&self, session: &str) -> Result<Value, String> {
         let v = self.get(&format!(
             "/api/session/{session}/message?order=desc&limit=5"
         ))?;
@@ -593,11 +616,9 @@ impl Client {
             .cloned()
             .unwrap_or_default();
         Ok(items
-            .iter()
+            .into_iter()
             .find(|m| m["type"] == "idle")
-            .and_then(|m| m["outcome"].as_str())
-            .unwrap_or("succeeded")
-            .to_owned())
+            .unwrap_or(Value::Null))
     }
 
     pub fn reply_form(&self, session: &str, form: &str, answer: Value) -> Result<(), String> {
@@ -639,6 +660,61 @@ impl Client {
             }
         }
         Ok(())
+    }
+}
+
+/// When the engine itself stops answering the app.
+pub const ENGINE_GONE: &str = "The assistant is not answering. Close the app and open it again.";
+/// When nothing can run because no AI account is connected.
+pub const NO_ACCOUNT: &str = "Connect an AI account first, then try again.";
+const SIGN_IN_AGAIN: &str = "Your AI account needs connecting again. Open Setup, sign in or paste the key again, then try again.";
+const NOT_ELIGIBLE: &str = "This ChatGPT account cannot be used here. Sign in with a paid ChatGPT plan, such as Plus or Pro, or use another AI account.";
+
+/// Messages whose fix is in Setup, so they come with a way there.
+pub fn opens_setup(message: &str) -> bool {
+    [NO_ACCOUNT, SIGN_IN_AGAIN, NOT_ELIGIBLE].contains(&message)
+}
+
+/// Why a run stopped, from the error OpenCode puts on its `idle` message, in plain words with
+/// what to do.
+fn why_stopped(error: &Value) -> &'static str {
+    let kind = error["type"].as_str().unwrap_or_default();
+    let said = format!(
+        "{} {}",
+        error["message"].as_str().unwrap_or_default(),
+        error["response"]["body"].as_str().unwrap_or_default()
+    );
+    if said.contains("not_eligible") || said.contains("isn't available for this account") {
+        return NOT_ELIGIBLE;
+    }
+    match kind {
+        "provider.auth" => SIGN_IN_AGAIN,
+        "provider.chatgpt-limit" => {
+            "Your ChatGPT plan has reached its limit for now. Try again later, or pick another AI account in the Assistant's model menu."
+        }
+        "provider.chatgpt-workspace-limit" => {
+            "You have reached the limit your ChatGPT workspace admin set for you. Ask them to raise it, or try again later."
+        }
+        "provider.quota"
+        | "provider.budget-limit"
+        | "provider.model-budget-limit"
+        | "provider.free-limit"
+        | "provider.go-limit" => {
+            "Your AI account has run out of credit or reached its limit for now. Add credit, wait for the limit to reset, or pick another model in the Assistant's model menu."
+        }
+        "provider.rate-limit" => {
+            "Your AI account is getting too many requests right now. Wait a minute, then try again."
+        }
+        "provider.transport" | "provider.timeout" => {
+            "Can't reach the AI service. Check that you are connected to the internet, then try again."
+        }
+        "provider.no-route" | "provider.unsupported-operation" | "provider.unknown" => {
+            "The model picked in the Assistant's model menu does not work with your AI account. Pick another one there, then try again."
+        }
+        "provider.content-filter" => {
+            "The AI service refused to answer this. Try again, or pick another model in the Assistant's model menu."
+        }
+        _ => "The assistant stopped before it finished. Please try again.",
     }
 }
 
@@ -732,6 +808,7 @@ mod tests {
                 dir: "/tmp".into(),
                 http: http.clone(),
                 patient: http,
+                variants: Default::default(),
             },
             server,
         )
@@ -801,6 +878,7 @@ mod tests {
             dir: "/tmp".into(),
             http: http.clone(),
             patient: http,
+            variants: Default::default(),
         };
         client.connect_key("opencode", "sk-oc").unwrap();
         assert_eq!(
@@ -823,6 +901,46 @@ mod tests {
         );
         assert!(client.connect_key("opencode-go", "bad").is_err());
         server.join().unwrap();
+    }
+
+    #[test]
+    fn a_stopped_run_says_why_in_plain_words() {
+        let why = |error: Value| why_stopped(&error);
+        assert_eq!(
+            why(json!({ "type": "provider.auth", "message": "401" })),
+            SIGN_IN_AGAIN
+        );
+        assert!(opens_setup(why(json!({ "type": "provider.auth" }))));
+        assert!(why(json!({ "type": "provider.chatgpt-limit", "message": "ChatGPT usage limit reached." })).starts_with("Your ChatGPT plan has reached its limit"));
+        assert!(why(json!({ "type": "provider.go-limit" })).contains("run out of credit"));
+        assert!(why(json!({ "type": "provider.transport" })).starts_with("Can't reach"));
+        assert!(
+            why(json!({ "type": "provider.no-route", "message": "Model unavailable: openai/x" }))
+                .contains("model menu")
+        );
+        assert_eq!(
+            why(
+                json!({ "type": "provider.error", "response": { "body": "{\"code\":\"subscription_sharing_user_not_eligible\"}" } })
+            ),
+            NOT_ELIGIBLE
+        );
+        assert_eq!(
+            why(Value::Null),
+            "The assistant stopped before it finished. Please try again."
+        );
+    }
+
+    #[test]
+    fn engine_errors_never_reach_the_screen() {
+        let (client, server) = client_answering(
+            "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 27\r\nConnection: close\r\n\r\n{\"error\":\"boom at line 3\"}",
+        );
+        let e = client.get("/api/session/x").unwrap_err();
+        server.join().unwrap();
+        assert!(
+            !e.contains("boom") && !e.contains("/api") && !e.contains("500"),
+            "{e}"
+        );
     }
 
     #[test]

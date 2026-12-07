@@ -25,6 +25,9 @@ pub struct CvDoc {
     /// Optional opening lines under the name, one sentence per item.
     pub summary: Vec<Sourced>,
     pub sections: Vec<Section>,
+    /// Language of the text as a two-letter code ("fr", "ar"). Empty means English.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub lang: String,
 }
 
 /// A CV section. `entries` for dated things (jobs, education), `lines` for plain lines (skills).

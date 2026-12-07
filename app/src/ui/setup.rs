@@ -1,6 +1,7 @@
-//! First run: three steps that tick themselves off, then the person lands on Jobs.
+//! First run: two steps that tick themselves off, then the person lands on Jobs. The browser
+//! extension is asked for later, when a job site search or a form first needs it.
 
-use rune::{El, Tx, col, el, row, text};
+use rune::{El, Tx, col, row, text};
 
 use super::icons;
 use super::look::{self, Brand, Look, On, READ_W, Tone, space, ty};
@@ -25,14 +26,12 @@ pub fn page(s: &State, t: &Look) -> El {
         .child(step_with(
             1,
             mark_icon(&icons::LOG_IN, t),
-            "Connect an AI account",
+            "Connect your AI account",
             "The assistant runs on an AI account you already have. Signing in opens your browser; come back here when you are done.",
             sign_in_status(s),
             sign_in_action(s, t),
             t,
         ))
-        .child(look::rule(t))
-        .child(extension_step(s, t))
         .child(look::rule(t))
         .child(cv_step(s, t));
 
@@ -67,9 +66,9 @@ pub fn page(s: &State, t: &Look) -> El {
                 .gap(space::S)
                 .mb(space::S)
                 .child(row().gap(10.0).center_y().child(look::app_mark(24.0)).child(text(APP_NAME).font(ty::META_STRONG).color(t.c.ink_2)))
-                .child(look::words("Three things before your first job", ty::TITLE, t.c.ink).role("heading").level(1).mt(space::S))
+                .child(look::words("Two things before your first job", ty::TITLE, t.c.ink).role("heading").level(1).mt(space::S))
                 .child(look::body_2(
-                    "The assistant reads job postings, tells you which ones fit your CV, and helps you apply. It needs a few things from you first. Each step ticks itself off when it is done.",
+                    "The assistant reads job postings, tells you which ones fit your CV, and helps you apply. It needs two things from you first. Each step ticks itself off when it is done.",
                     t,
                 )),
         )
@@ -134,9 +133,9 @@ fn connected_names(s: &State) -> String {
         .join(", ")
 }
 
-/// Connect an AI account: sign in with ChatGPT or OpenCode in the browser, or paste an API key.
-/// Used by the first-run step and Profile. Providers already signed in to are left out; a key
-/// can be replaced.
+/// Connect an AI account: "Sign in with ChatGPT" first, and the accounts that take a pasted key
+/// behind a quieter "Other AI accounts". Used by the first-run step and Profile. Providers
+/// already signed in to are left out; a key can be replaced.
 pub fn connect(s: &State, t: &Look) -> El {
     let waiting = match &s.sign_in {
         SignIn::Waiting { provider, code } => Some((*provider, code.as_deref())),
@@ -159,26 +158,14 @@ pub fn connect(s: &State, t: &Look) -> El {
         let mut r = row().w_full().gap(space::M).center_y().flex_wrap();
         for (i, p) in oauth_providers.into_iter().enumerate() {
             let label = format!("Sign in with {}", p.name);
-            let button = if i == 0 {
-                look::primary(label)
-            } else {
-                look::secondary(label, On::Sheet)
-            };
+            let button = if i == 0 { look::primary(label) } else { look::secondary(label, On::Sheet) };
             let id = p.id;
             let button = button.icon(look::provider_icon(id));
             let busy = waiting.is_some_and(|(w, _)| w == id);
-            let button = button
-                .busy(busy)
-                .disabled(waiting.is_some() && !busy)
-                .build(t)
-                .key(format!("connect-{id}"));
-            r = r.child(if waiting.is_some() {
-                button
-            } else {
-                button.on_press(move |s: &mut State| state::connect_oauth(s, id))
-            });
+            let button = button.busy(busy).disabled(waiting.is_some() && !busy).build(t).key(format!("connect-{id}"));
+            r = r.child(if waiting.is_some() { button } else { button.on_press(move |s: &mut State| state::connect_oauth(s, id)) });
         }
-        r
+        col().w_full().gap(space::S).child(r).child(look::meta("Works with a paid ChatGPT plan, such as Plus or Pro. The assistant uses your plan, so there is nothing extra to pay.", t))
     });
     let browser = waiting.filter(|(p, _)| browser_signin(p)).map(|(_, code)| {
         col()
@@ -203,16 +190,38 @@ pub fn connect(s: &State, t: &Look) -> El {
             }))
     });
 
-    // Or paste an API key.
-    let divider = has_oauth.then(|| {
-        row()
-            .w_full()
-            .gap(space::M)
-            .center_y()
-            .child(el().grow(1.0).h(1.0).fill(t.c.line).a11y_hidden())
-            .child(look::meta("Or use an API key", t).w_fit())
-            .child(el().grow(1.0).h(1.0).fill(t.c.line).a11y_hidden())
+    // Or paste a key: shown at once when there is no sign-in left to offer.
+    let saving = waiting.is_some_and(|(p, _)| !browser_signin(p));
+    let open = s.other_accounts || !has_oauth || saving;
+    let toggle = has_oauth.then(|| {
+        look::secondary("Other AI accounts", On::Sheet)
+            .icon(&icons::KEY_ROUND)
+            .icon_end(if open {
+                &icons::CHEVRON_UP
+            } else {
+                &icons::CHEVRON_DOWN
+            })
+            .small()
+            .build(t)
+            .key("other-accounts")
+            .on_press(move |s: &mut State| s.other_accounts = !open)
     });
+
+    col()
+        .w_full()
+        .gap(space::M)
+        .children(oauth)
+        .children(browser)
+        .children(toggle.map(|b| row().w_full().mt(space::XS).child(b)))
+        .children(open.then(|| key_accounts(s, waiting.is_none(), saving, t)))
+        .children(match &s.sign_in {
+            SignIn::Failed(e) => Some(look::status(Tone::Bad, false, &icons::CIRCLE_ALERT, e, t)),
+            _ => None,
+        })
+}
+
+/// The accounts that take a pasted key: OpenRouter and OpenCode (Zen and Go), with their marks.
+fn key_accounts(s: &State, idle: bool, saving: bool, t: &Look) -> El {
     let pills = row()
         .gap(space::S)
         .flex_wrap()
@@ -222,8 +231,7 @@ pub fn connect(s: &State, t: &Look) -> El {
                 .on_press(move |s: &mut State| s.key_provider = id)
         }));
     let name = opencode::key_account_name(s.key_provider);
-    let saving = waiting.is_some_and(|(p, _)| !browser_signin(p));
-    let can = waiting.is_none() && !s.api_key.text.trim().is_empty();
+    let can = idle && !s.api_key.text.trim().is_empty();
     let save = look::secondary(if saving { "Connecting" } else { "Connect" }, On::Sheet)
         .busy(saving)
         .disabled(!can && !saving)
@@ -236,8 +244,8 @@ pub fn connect(s: &State, t: &Look) -> El {
     };
     let field = look::input(
         &s.api_key,
-        format!("{name} API key"),
-        format!("Paste your {name} API key"),
+        format!("{name} key"),
+        format!("Paste your {name} key"),
         On::Sheet,
     )
     .leading(&icons::KEY_ROUND)
@@ -264,65 +272,43 @@ pub fn connect(s: &State, t: &Look) -> El {
                 .child(field),
         )
         .child(save);
-
     col()
+        .key("key-accounts")
         .w_full()
         .gap(space::M)
-        .children(oauth)
-        .children(browser)
-        .children(divider)
+        .child(look::meta("Paste a key from one of these accounts. You pay them for what the assistant uses. One OpenCode key works for both OpenCode Zen and OpenCode Go.", t))
         .child(pills)
         .child(key_row)
-        .child(look::meta(
-            "The key stays on this computer with the assistant's engine and is never shown again.",
-            t,
-        ))
-        .children(match &s.sign_in {
-            SignIn::Failed(e) => Some(look::status(Tone::Bad, false, &icons::CIRCLE_ALERT, e, t)),
-            _ => None,
-        })
+        .child(look::meta("The key stays on this computer and is never shown again.", t))
 }
 
-/// The browser extension step. The app checks every few seconds while this screen is open, so it
-/// ticks itself off once the extension is connected.
-fn extension_step(s: &State, t: &Look) -> El {
-    let (status, action) = match s.extension {
-        Some(true) => (Step::Done, None),
-        connected => {
-            let add = look::primary("Add the extension")
-                .icon(&icons::EXTERNAL_LINK)
-                .build(t)
-                .on_press_tx(|_: &mut State, tx: &mut Tx| {
-                    let _ = tx.open_url(browse::STORE_URL);
-                });
-            let note = if connected.is_none() {
-                "Checking whether it is there"
-            } else {
-                "Add it from the Chrome Web Store. This step ticks itself off once it is connected."
-            };
-            (
-                Step::ToDo,
-                Some(
-                    row()
-                        .w_full()
-                        .gap(space::M)
-                        .center_y()
-                        .flex_wrap()
-                        .child(add)
-                        .child(look::hint(note, t).w_fit().shrink()),
-                ),
-            )
-        }
-    };
-    step(
-        2,
-        Brand::Chrome,
-        "Add the browser extension",
-        "Lets the assistant look for jobs on LinkedIn and Indeed and fill in application forms for you in Chrome. Nothing is sent without your say.",
-        status,
-        action,
-        t,
-    )
+/// The browser extension's install help, shown where something first needs it: a job site
+/// search, or filling a form. It goes away by itself once the extension is connected.
+pub fn extension_help(about: &str, t: &Look) -> El {
+    let add = look::primary("Add the extension")
+        .icon(&icons::EXTERNAL_LINK)
+        .small()
+        .build(t)
+        .key("add-extension")
+        .on_press_tx(|_: &mut State, tx: &mut Tx| {
+            let _ = tx.open_url(browse::STORE_URL);
+        });
+    row()
+        .key("extension-help")
+        .w_full()
+        .gap(space::L)
+        .items_start()
+        .child(look::tile(look::brand_mark(Brand::Chrome, look::BRAND_MARK, t), 40.0, t.c.well))
+        .child(
+            col()
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .gap(6.0)
+                .child(look::line("Add the browser extension to Chrome", ty::SECTION, t.c.ink))
+                .child(look::body_2(about, t))
+                .child(row().w_full().gap(space::M).center_y().flex_wrap().mt(space::S).child(add).child(look::hint("Add it from the Chrome Web Store. This goes away by itself once it is connected.", t).w_fit().shrink())),
+        )
 }
 
 fn cv_step(s: &State, t: &Look) -> El {
@@ -344,7 +330,7 @@ fn cv_step(s: &State, t: &Look) -> El {
             t.c.ink_2,
         );
         return step_with(
-            3,
+            2,
             mark_icon(&icons::FILE_USER, t),
             "Add your CV",
             about,
@@ -386,7 +372,7 @@ fn cv_step(s: &State, t: &Look) -> El {
                 ),
         );
     step_with(
-        3,
+        2,
         mark_icon(&icons::FILE_USER, t),
         "Add your CV",
         about,
@@ -398,26 +384,6 @@ fn cv_step(s: &State, t: &Look) -> El {
 
 fn mark_icon(i: &'static rune::Icon, t: &Look) -> El {
     look::glyph(i, look::ICON, t.c.ink_2)
-}
-
-fn step(
-    n: u8,
-    brand: Brand,
-    title: &str,
-    about: &str,
-    status: Step,
-    action: Option<El>,
-    t: &Look,
-) -> El {
-    step_with(
-        n,
-        look::brand_mark(brand, look::BRAND_MARK, t),
-        title,
-        about,
-        status,
-        action,
-        t,
-    )
 }
 
 /// One step: its mark (the product it uses, or an icon), title and state, what it is for, and

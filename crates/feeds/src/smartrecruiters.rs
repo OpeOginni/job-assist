@@ -3,7 +3,9 @@
 
 use serde_json::Value;
 
-use crate::{Board, JobRef, Posting, complete, date, http, non_empty, s, text::html_to_text};
+use crate::{
+    Board, JobRef, Posting, complete, date, http, non_empty, s, slug_ok, text::html_to_text,
+};
 
 const PAGE: usize = 100;
 /// Twenty pages is 2,000 postings: more than a person reads, and twenty requests at a human pace.
@@ -21,11 +23,14 @@ pub fn board(board: &Board) -> Result<Vec<Posting>, String> {
             page * PAGE
         );
         let json = http::get_json(&url, http::BOARD_GONE)?;
-        let found = parse_board(&json, board);
+        // Count what the page held, not what was kept: a skipped entry does not end the board.
+        let held = json
+            .get("content")
+            .and_then(Value::as_array)
+            .map_or(0, Vec::len);
         let total = json.get("totalFound").and_then(Value::as_u64).unwrap_or(0) as usize;
-        let last = found.len() < PAGE;
-        all.extend(found);
-        if last || all.len() >= total {
+        all.extend(parse_board(&json, board));
+        if held < PAGE || (page + 1) * PAGE >= total {
             break;
         }
     }
@@ -125,10 +130,11 @@ pub fn job_ref(host: &str, path: &[&str]) -> Option<JobRef> {
     };
     let digits: String = posting.chars().take_while(char::is_ascii_digit).collect();
     let rest = &posting[digits.len()..];
-    (digits.len() >= 6 && (rest.is_empty() || rest.starts_with('-'))).then(|| JobRef {
-        ats: "smartrecruiters",
-        board: company.to_string(),
-        region: None,
-        id: digits,
-    })
+    (slug_ok(company, "-_") && digits.len() >= 6 && (rest.is_empty() || rest.starts_with('-')))
+        .then(|| JobRef {
+            ats: "smartrecruiters",
+            board: company.to_string(),
+            region: None,
+            id: digits,
+        })
 }

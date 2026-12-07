@@ -34,7 +34,11 @@ fn main() {
         ui::view,
     );
     spec.min_size = Some((820.0, 540.0));
-    spec.scenes = ui::scenes::SCENES;
+    // Headless snapshots (`--scene NAME`) are for development only.
+    #[cfg(debug_assertions)]
+    {
+        spec.scenes = ui::scenes::SCENES;
+    }
     let app = App::new(spec);
     let handle = app.handle();
     let for_state = handle.clone();

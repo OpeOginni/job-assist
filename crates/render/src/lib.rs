@@ -1,15 +1,18 @@
 //! Turns a `CvDoc` or `LetterDoc` into a PDF and page images, using the Typst compiler as a
-//! library. Templates and fonts are compiled into the binary; no system fonts, files or
-//! packages are read, so output is the same on every machine.
+//! library. Templates and the Source Sans 3 fonts are compiled into the binary; no files or
+//! packages are read. The system's installed fonts are a fallback, used only for characters
+//! Source Sans 3 lacks (Arabic, Hebrew, Devanagari, CJK).
 
-use std::sync::LazyLock;
+use std::path::PathBuf;
+use std::sync::{LazyLock, OnceLock};
 
 use jsa_doc::{CvDoc, LetterDoc};
 use serde_json::{Value as Json, json};
 use typst::diag::{FileError, FileResult, SourceDiagnostic};
-use typst::foundations::{Bytes, Datetime, Dict, Duration, IntoValue};
-use typst::syntax::{FileId, Source};
-use typst::text::{Font, FontBook};
+use typst::foundations::{Bytes, Datetime, Duration};
+use typst::layout::{Frame, FrameItem};
+use typst::syntax::{FileId, RootedPath, Source, VirtualPath, VirtualRoot};
+use typst::text::{Font, FontBook, FontInfo};
 use typst::utils::LazyHash;
 use typst::{Library, LibraryExt, World};
 use typst_layout::PagedDocument;
@@ -31,11 +34,13 @@ pub struct Page {
 pub struct Rendered {
     pub pdf: Vec<u8>,
     pub pages: Vec<Page>,
+    /// Typst's warnings, such as a character no installed font has, which prints as a box.
+    pub warnings: Vec<String>,
 }
 
 pub fn render_cv(doc: &CvDoc, paper: Paper) -> Result<Rendered, String> {
     let data = serde_json::to_value(doc).map_err(|e| e.to_string())?;
-    compile(include_str!("../templates/cv.typ"), data, paper)
+    compile(include_str!("../templates/cv.typ"), data, &doc.lang, paper)
 }
 
 /// `sender` supplies the name and contact lines for the letterhead; `date` is already formatted.
@@ -65,7 +70,12 @@ pub fn render_letter(
         "closing": doc.closing,
         "signature": doc.signature,
     });
-    compile(include_str!("../templates/letter.typ"), data, paper)
+    compile(
+        include_str!("../templates/letter.typ"),
+        data,
+        &sender.lang,
+        paper,
+    )
 }
 
 /// Characters that applicant-tracking systems misread: smart quotes, long dashes, ellipsis,
@@ -133,32 +143,70 @@ fn normalize_json(value: &mut Json) {
     }
 }
 
-static FONTS: LazyLock<Vec<Font>> = LazyLock::new(|| {
+/// Source Sans 3 first, then the system's fonts, each read from disk when first used.
+struct Fonts {
+    book: LazyHash<FontBook>,
+    bundled: Vec<Font>,
+    system: Vec<(PathBuf, u32, OnceLock<Option<Font>>)>,
+}
+
+static FONTS: LazyLock<Fonts> = LazyLock::new(|| {
     let files: [&'static [u8]; 3] = [
         include_bytes!("../fonts/SourceSans3-Regular.otf"),
         include_bytes!("../fonts/SourceSans3-Bold.otf"),
         include_bytes!("../fonts/SourceSans3-It.otf"),
     ];
-    files
+    let bundled: Vec<Font> = files
         .into_iter()
         .flat_map(|f| Font::iter(Bytes::new(f)))
-        .collect()
+        .collect();
+    let mut book = FontBook::from_fonts(bundled.iter());
+    let mut db = fontdb::Database::new();
+    db.load_system_fonts();
+    let mut system = Vec::new();
+    for face in db.faces() {
+        let path = match &face.source {
+            fontdb::Source::File(p) | fontdb::Source::SharedFile(p, _) => p.clone(),
+            fontdb::Source::Binary(_) => continue,
+        };
+        // An installed copy of Source Sans 3 must not stand in for the bundled one, and macOS's
+        // LastResort draws a box for every character, which hides a missing one.
+        if face
+            .families
+            .iter()
+            .any(|(f, _)| f == "Source Sans 3" || f.contains("LastResort"))
+        {
+            continue;
+        }
+        if let Some(info) = db.with_face_data(face.id, FontInfo::new).flatten() {
+            book.push(info);
+            system.push((path, face.index, OnceLock::new()));
+        }
+    }
+    Fonts {
+        book: LazyHash::new(book),
+        bundled,
+        system,
+    }
 });
-static BOOK: LazyLock<LazyHash<FontBook>> =
-    LazyLock::new(|| LazyHash::new(FontBook::from_fonts(FONTS.iter())));
+static LIBRARY: LazyLock<LazyHash<Library>> = LazyLock::new(|| LazyHash::new(Library::default()));
+/// The document's data, read by the template as `json("/data.json")`.
+static DATA: LazyLock<FileId> = LazyLock::new(|| {
+    RootedPath::new(VirtualRoot::Project, VirtualPath::new("data.json").unwrap()).intern()
+});
 
-/// A Typst world holding one template and nothing else: no files, packages or clock.
+/// A Typst world holding one template and its data and nothing else: no files, packages or clock.
 struct DocWorld {
-    library: LazyHash<Library>,
     main: Source,
+    data: Bytes,
 }
 
 impl World for DocWorld {
     fn library(&self) -> &LazyHash<Library> {
-        &self.library
+        &LIBRARY
     }
     fn book(&self) -> &LazyHash<FontBook> {
-        &BOOK
+        &FONTS.book
     }
     fn main(&self) -> FileId {
         self.main.id()
@@ -170,31 +218,64 @@ impl World for DocWorld {
             Err(FileError::AccessDenied)
         }
     }
-    fn file(&self, _id: FileId) -> FileResult<Bytes> {
-        Err(FileError::AccessDenied)
+    fn file(&self, id: FileId) -> FileResult<Bytes> {
+        if id == *DATA {
+            Ok(self.data.clone())
+        } else {
+            Err(FileError::AccessDenied)
+        }
     }
     fn font(&self, index: usize) -> Option<Font> {
-        FONTS.get(index).cloned()
+        let fonts = &*FONTS;
+        if let Some(font) = fonts.bundled.get(index) {
+            return Some(font.clone());
+        }
+        let (path, face, slot) = fonts.system.get(index - fonts.bundled.len())?;
+        slot.get_or_init(|| Font::new(Bytes::new(std::fs::read(path).ok()?), *face))
+            .clone()
     }
     fn today(&self, _offset: Option<Duration>) -> Option<Datetime> {
         None
     }
 }
 
-fn compile(template: &str, mut data: Json, paper: Paper) -> Result<Rendered, String> {
+/// A language code Typst accepts ("fr" from "fr-CA"), or "en".
+fn lang_code(lang: &str) -> String {
+    let code = lang
+        .split(['-', '_'])
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    if (2..=3).contains(&code.len()) && code.chars().all(|c| c.is_ascii_lowercase()) {
+        code
+    } else {
+        "en".into()
+    }
+}
+
+fn compile(template: &str, mut data: Json, lang: &str, paper: Paper) -> Result<Rendered, String> {
     normalize_json(&mut data);
-    let paper = match paper {
+    data["paper"] = match paper {
         Paper::A4 => "a4",
         Paper::Letter => "us-letter",
-    };
-    let mut inputs = Dict::new();
-    inputs.insert("data".into(), data.to_string().into_value());
-    inputs.insert("paper".into(), paper.into_value());
+    }
+    .into();
+    data["lang"] = lang_code(lang).into();
     let world = DocWorld {
-        library: LazyHash::new(Library::builder().with_inputs(inputs).build()),
         main: Source::detached(template),
+        data: Bytes::new(data.to_string().into_bytes()),
     };
-    let document: PagedDocument = typst::compile(&world).output.map_err(errors)?;
+    let compiled = typst::compile::<PagedDocument>(&world);
+    let mut warnings: Vec<String> = compiled
+        .warnings
+        .iter()
+        .map(|d| d.message.to_string())
+        .collect();
+    let document = compiled.output.map_err(errors)?;
+    for page in document.pages() {
+        missing_glyphs(&page.frame, &mut warnings);
+    }
     let pdf = typst_pdf::pdf(&document, &typst_pdf::PdfOptions::default()).map_err(errors)?;
     let options = typst_render::RenderOptions {
         pixel_per_pt: 2.0.into(),
@@ -212,7 +293,32 @@ fn compile(template: &str, mut data: Json, paper: Paper) -> Result<Rendered, Str
             }
         })
         .collect();
-    Ok(Rendered { pdf, pages })
+    Ok(Rendered {
+        pdf,
+        pages,
+        warnings,
+    })
+}
+
+/// Characters no font has, which print as empty boxes. Typst lays them out without a warning.
+fn missing_glyphs(frame: &Frame, out: &mut Vec<String>) {
+    for (_, item) in frame.items() {
+        match item {
+            FrameItem::Group(group) => missing_glyphs(&group.frame, out),
+            FrameItem::Text(text) => {
+                for glyph in text.glyphs.iter().filter(|g| g.id == 0) {
+                    let warning = format!(
+                        "no font has \"{}\", so it prints as an empty box",
+                        &text.text[glyph.range()]
+                    );
+                    if !out.contains(&warning) {
+                        out.push(warning);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 fn errors(diags: impl IntoIterator<Item = SourceDiagnostic>) -> String {

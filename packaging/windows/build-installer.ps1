@@ -1,5 +1,5 @@
 # Builds the Windows installer: the release app, the pinned helpers, then Inno Setup.
-#   packaging\windows\build-installer.ps1      -> dist\JbAssist-Setup-<version>-windows-x64.exe
+#   packaging\windows\build-installer.ps1      -> dist\Jb Assist Setup <version> windows-x64.exe
 # Needs Rust (MSVC), Git Bash (for the helper download script) and Inno Setup 6 (installed with Chocolatey if missing).
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot\..\..").Path
@@ -24,4 +24,4 @@ $dist = New-Item -ItemType Directory -Force "$root\dist"
 & $iscc /Qp "/DAppVersion=$version" "/DAppExe=$root\target\release\job-search-assistant.exe" `
     "/DSidecars=$root\sidecars\$target" "/DOutputDir=$($dist.FullName)" "$PSScriptRoot\installer.iss"
 if ($LASTEXITCODE -ne 0) { throw 'Inno Setup failed' }
-Get-Item "$($dist.FullName)\JbAssist-Setup-$version-windows-x64.exe"
+Get-Item "$($dist.FullName)\Jb Assist Setup $version windows-x64.exe"

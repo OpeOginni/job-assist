@@ -236,12 +236,14 @@ const callsPrompt = (calls) =>
   calls.map(([tool, args], i) => `${i + 1}. ${tool} ${JSON.stringify(args)}`).join("\n") +
   `\nThen list each call's result in one line.`
 
+// Each expected call: [tool, args, verdict, reason]. `reason`, when given, must match the refusal.
 function expectDecisions(sid, expected, label, from = 0) {
   const seen = decisionsFor(sid).slice(from)
-  for (const [tool, args, verdict] of expected) {
+  for (const [tool, args, verdict, reason] of expected) {
     const at = seen.findIndex((d) => d.tool === tool && Object.entries(args).every(([k, v]) => JSON.stringify(d.input?.[k]) === JSON.stringify(v)))
     const hit = at >= 0 ? seen.splice(at, 1)[0] : undefined
-    check(`${label}: ${tool} ${JSON.stringify(args)} is ${verdict}`, hit?.verdict === verdict, hit ? `(${hit.verdict}${hit.reason ? ": " + hit.reason : ""})` : "(not called)")
+    const ok = hit?.verdict === verdict && (!reason || reason.test(hit.reason ?? ""))
+    check(`${label}: ${tool} ${JSON.stringify(args)} is ${verdict}${reason ? " " + reason : ""}`, ok, hit ? `(${hit.verdict}${hit.reason ? ": " + hit.reason : ""})` : "(not called)")
   }
 }
 
@@ -340,7 +342,8 @@ async function main() {
       ["browse_click", { tab: T1, selector: "#first" }, "refused"],
       ["browse_click", { tab: T1, selector: "button[type=submit]" }, "allowed"],
       ["browse_wait_for", { tab: T1, text: "received" }, "allowed"],
-      ["browse_click", { tab: T1, selector: "button[type=submit]" }, "refused"],
+      // Refused because the approval was used, not because the page moved on.
+      ["browse_click", { tab: T1, selector: "button[type=submit]" }, "refused", /already used/],
     ]
     const from = decisionsFor(sidA).length
     await run(sidA, callsPrompt(approvedCalls.map(([t, a]) => [t, a])))
@@ -381,40 +384,27 @@ async function main() {
   }
 
   if (PARTS.includes("e")) {
-    // Looking for jobs: read-only on the session's hosts. The applying agent is used because its rules let every
-    // browser tool through to the gate, so the gate alone decides here.
+    // Looking for jobs: read-only on the session's hosts, over https only. The test forms are plain http, so here
+    // every action on them is refused; gate.test.mjs covers what is let through. The applying agent is used because
+    // its rules let every browser tool through to the gate, so the gate alone decides here.
     const T5 = openTab(forms.url + "/results")
     const sidE = await session("gate e", { kind: "find", hosts: ["127.0.0.1"] })
     const findCalls = [
       ["browse_tabs", { action: "list" }, "allowed"],
-      ["browse_snapshot", { tab: T5 }, "allowed"],
-      ["browse_scroll", { tab: T5 }, "allowed"],
-      ["browse_click", { tab: T5, selector: "#job1" }, "allowed"],
-      ["browse_click", { tab: T5, selector: "#more" }, "allowed"],
-      ["browse_wait_for", { tab: T5, text: "full text" }, "allowed"],
+      ["browse_snapshot", { tab: T5 }, "refused", /not on a job site/],
+      ["browse_click", { tab: T5, selector: "#job1" }, "refused"],
       ["browse_click", { tab: T5, selector: "#dismiss" }, "refused"],
       ["browse_click", { tab: T5, selector: "#easy" }, "refused"],
-      ["browse_click", { tab: T5, selector: "#go" }, "refused"],
       ["browse_click", { tab: T5, x: 100, y: 200 }, "refused"],
       ["browse_fill", { tab: T5, selector: "#q", value: "analyst" }, "refused"],
-      ["browse_type", { tab: T5, selector: "#q", text: "analyst" }, "refused"],
       ["browse_press", { tab: T5, selector: "#q", key: "Tab" }, "refused"],
-      ["browse_select", { tab: T5, selector: "#q", values: "x" }, "refused"],
-      ["browse_screenshot", { tab: T5, path: "shot.png" }, "refused"],
       ["browse_dialog", { tab: T5, action: "accept" }, "refused"],
       ["browse_navigate", { tab: T5, url: "https://www.example.com/" }, "refused"],
-      ["browse_navigate", { tab: T5, url: forms.url + "/results?q=x" }, "refused"],
       ["browse_tabs", { action: "new", url: "https://www.example.com/" }, "refused"],
     ]
     await run(sidE, callsPrompt(findCalls.map(([t, a]) => [t, a])))
     expectDecisions(sidE, findCalls, "e")
-    check("e: the posting opened beside the list", String(pageValue(T5, "document.querySelector('#shown').textContent")).startsWith("Data Analyst at Testco"))
-    check("e: nothing was dismissed or applied to", pageValue(T5, "!window.dismissed && !window.applied && !!document.querySelector('#job1')") === true)
-    // Last, as the tab then stays on an address that does not answer: an https address on the host is let through.
-    const from = decisionsFor(sidE).length
-    const navCalls = [["browse_navigate", { tab: T5, url: "https://127.0.0.1/results" }, "allowed"]]
-    await run(sidE, callsPrompt(navCalls.map(([t, a]) => [t, a])))
-    expectDecisions(sidE, navCalls, "e", from)
+    check("e: nothing was opened, dismissed or applied to", pageValue(T5, "!window.dismissed && !window.applied && document.querySelector('#shown').textContent.startsWith('Choose')") === true)
     // A find session that also names a job is an applying session: without applyUrl it gets nothing.
     const mixed = await session("gate e mixed", { kind: "find", hosts: ["127.0.0.1"], jobID: "single" })
     await run(mixed, callsPrompt([["browse_snapshot", { tab: T5 }]]))

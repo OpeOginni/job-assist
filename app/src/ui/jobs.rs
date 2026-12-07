@@ -7,8 +7,8 @@ use super::icons;
 use super::look::{self, Brand, IconKind, Look, On, Tone, WIDE_W, space, ty};
 use super::notices;
 use crate::chat;
-use crate::state::{self, Phase, Run, State};
-use crate::store::{Job, Requirement, Score};
+use crate::state::{self, JobSort, Phase, Run, State};
+use crate::store::{Job, Requirement, Score, Status};
 
 const LIST_W: f32 = 272.0;
 
@@ -16,12 +16,7 @@ pub fn page(s: &State, t: &Look) -> El {
     let top = col()
         .w_full()
         .gap(space::M)
-        .child(look::page_header(
-            "Jobs",
-            "Paste a job link to see how well it fits you, and why.",
-            Some(find_button(s, t)),
-            t,
-        ))
+        .child(look::page_header("Jobs", "Every job you found or pasted, and how well it fits you. Prepare and send an application from here.", Some(find_button(s, t)), t))
         .child(add_bar(s, t))
         .children(find_lines(s, t))
         .children(notices(s, t));
@@ -89,7 +84,7 @@ fn add_bar(s: &State, t: &Look) -> El {
                 look::input(
                     &s.url,
                     "Paste a job link or ask the assistant",
-                    "Paste a job link, or ask \"Find remote analyst jobs in London\"",
+                    "Paste a job link, or ask \"Find jobs near me that fit my CV\"",
                     On::Canvas,
                 )
                 .leading(&icons::LINK)
@@ -125,14 +120,31 @@ fn empty(s: &State, t: &Look) -> El {
 // ---- List ---------------------------------------------------------------------------------------
 
 fn list(s: &State, t: &Look) -> El {
-    // Like sessions: a job that needs the person comes first, then the ones being worked on.
+    // Jobs marked not for me stay out of the way, unless asked for or open.
+    let hidden = |job: &Job| {
+        !s.show_not_for_me
+            && job.status == Status::NotForMe
+            && s.selected.as_deref() != Some(job.id.as_str())
+    };
+    let hidden_count = s.jobs.iter().filter(|(job, _)| hidden(job)).count();
+    let mut order: Vec<_> = s.jobs.iter().filter(|(job, _)| !hidden(job)).collect();
+    // The folder lists the newest first; best match puts the highest score first.
+    if s.job_sort == JobSort::BestMatch {
+        let fit = |score: &Option<Score>| {
+            score
+                .as_ref()
+                .filter(|sc| sc.error.is_none())
+                .map_or(-1.0, |sc| sc.score)
+        };
+        order.sort_by(|a, b| fit(&b.1).total_cmp(&fit(&a.1)));
+    }
+    // A job that needs the person comes first, then the ones being worked on.
     let asking = |job: &Job| {
         s.questions.iter().any(|q| {
             s.job_for_session(&q.session)
                 .is_some_and(|j| j.id == job.id)
         })
     };
-    let mut order: Vec<_> = s.jobs.iter().collect();
     order.sort_by_key(|(job, _)| {
         if asking(job) {
             0
@@ -159,17 +171,50 @@ fn list(s: &State, t: &Look) -> El {
         .children(any_pinned.then(|| group("Pinned")))
         .children(rows_with_rules(s, &pinned, t))
         .children((any_pinned && !rest.is_empty()).then(|| group("Other jobs").mt(space::M)))
-        .children(rows_with_rules(s, &rest, t));
+        .children(rows_with_rules(s, &rest, t))
+        .children((hidden_count > 0 || s.show_not_for_me).then(|| {
+            let label = if s.show_not_for_me {
+                "Hide jobs marked not for me".to_owned()
+            } else {
+                format!("Show {hidden_count} marked not for me")
+            };
+            row().w_full().px(space::M).pt(space::M).child(
+                look::secondary(label, On::Canvas)
+                    .small()
+                    .build(t)
+                    .key("not-for-me")
+                    .on_press(|s: &mut State| s.show_not_for_me = !s.show_not_for_me),
+            )
+        }));
+    let (sort, next) = match s.job_sort {
+        JobSort::BestMatch => ("Best match first", JobSort::Newest),
+        JobSort::Newest => ("Newest first", JobSort::BestMatch),
+    };
+    let sort = look::secondary(sort, On::Canvas)
+        .icon(&icons::ARROW_DOWN_WIDE_NARROW)
+        .small()
+        .build(t)
+        .key("job-sort")
+        .help("Change the order")
+        .on_press(move |s: &mut State| s.job_sort = next);
     col()
         .key("job-list-panel")
-        .role("list")
-        .label("Your jobs")
         .w_frac(0.33)
         .max_w(LIST_W)
         .min_w(212.0)
         .h_full()
         .min_h(0.0)
-        .child(look::scroll_area("job-list", rows, t))
+        .gap(space::S)
+        .child(row().w_full().px(space::XS).child(sort))
+        .child(
+            col()
+                .role("list")
+                .label("Your jobs")
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .child(look::scroll_area("job-list", rows, t)),
+        )
 }
 
 /// Rows with an inset hairline between two that are not selected; the selected row's fill
@@ -239,55 +284,24 @@ pub fn standing(s: &State, job: &Job, score: Option<&Score>) -> (Tone, &'static 
         };
         return (tone, &icons::MESSAGE_CIRCLE_QUESTION_MARK, s.status_of(run));
     }
-    match (job.status.as_str(), score) {
-        ("scored", Some(score)) if score.error.is_none() => {
+    match (job.status, score) {
+        (Status::Scored, Some(score)) if score.error.is_none() => {
             (band_tone(score), band_icon(score), score.band().to_owned())
         }
-        ("unreadable", _) => (
+        (Status::Unreadable, _) => (
             Tone::Caution,
             &icons::TRIANGLE_ALERT,
-            "Could not read the posting".into(),
+            job.status.words().into(),
         ),
-        ("failed", _) => (
-            Tone::Bad,
-            &icons::CIRCLE_ALERT,
-            "Check did not finish".into(),
-        ),
-        ("new", _) => (Tone::Quiet, &icons::CLOCK, "Not checked yet".into()),
-        ("found", _) => (Tone::Quiet, &icons::CLOCK, "Found, not checked yet".into()),
-        (other, _) => (Tone::Quiet, &icons::CIRCLE_CHECK, status_words(other)),
+        (Status::Failed, _) => (Tone::Bad, &icons::CIRCLE_ALERT, job.status.words().into()),
+        (Status::New | Status::Found, _) => (Tone::Quiet, &icons::CLOCK, job.status.words().into()),
+        (other, _) => (Tone::Quiet, &icons::CIRCLE_CHECK, other.words().into()),
     }
 }
 
 /// Whether the job's row should show a spinner: the assistant is working on it, not waiting.
 pub fn busy(s: &State, job: &Job) -> bool {
     s.run_for(&job.id).is_some_and(|r| !s.waiting(r))
-}
-
-/// Words for a status the app may not know yet. Known later ones get proper words; anything
-/// else is shown as written, made readable.
-pub fn status_words(status: &str) -> String {
-    match status {
-        "new" => "Not checked yet".into(),
-        "scored" => "Checked".into(),
-        "unreadable" => "Could not read the posting".into(),
-        "failed" => "Check did not finish".into(),
-        "documents" | "documents_ready" | "ready" => "CV and letter ready".into(),
-        "filled" => "Form filled, waiting for you".into(),
-        "sent" | "submitted" | "applied" => "Sent".into(),
-        "replied" => "Heard back".into(),
-        "found" => "Found, not checked yet".into(),
-        "not_for_me" => "Not for me".into(),
-        "" => "Added".into(),
-        other => {
-            let words = other.replace(['_', '-'], " ");
-            let mut chars = words.chars();
-            chars
-                .next()
-                .map(|c| c.to_uppercase().chain(chars).collect())
-                .unwrap_or_default()
-        }
-    }
 }
 
 pub fn band_tone(score: &Score) -> Tone {
@@ -340,8 +354,9 @@ fn list_row(s: &State, job: &Job, score: Option<&Score>, t: &Look) -> El {
     let id = job.id.clone();
     let selected = s.selected.as_deref() == Some(job.id.as_str());
     let (tone, i, words) = standing(s, job, score);
-    let scored = score
-        .filter(|sc| sc.error.is_none() && job.status == "scored" && s.run_for(&job.id).is_none());
+    let scored = score.filter(|sc| {
+        sc.error.is_none() && job.status == Status::Scored && s.run_for(&job.id).is_none()
+    });
     let foot = match scored {
         Some(sc) => row()
             .w_full()
@@ -363,7 +378,7 @@ fn list_row(s: &State, job: &Job, score: Option<&Score>, t: &Look) -> El {
         .py(space::M)
         .gap(space::M)
         .items_start()
-        .child(look::employer_logo(&employer(job), s.logos.get(&job.id), 28.0, t).mt(2.0))
+        .child(look::employer_logo(&employer(job), s.logo(&job.id), 28.0, t).mt(2.0))
         .child(
             col()
                 .grow(1.0)
@@ -405,14 +420,14 @@ fn detail(s: &State, job: &Job, score: Option<&Score>, t: &Look) -> El {
         return content.children(asked);
     }
     if let Some(run) = run {
-        return content.child(working(s, run, t));
+        return content.child(working(s, job, run, t));
     }
     let content = content
         .children(super::apply::sections(s, job, t))
         .children(super::documents::sections(s, job, t));
-    match (job.status.as_str(), score) {
-        ("unreadable", _) => content.child(unreadable(job, score, t)),
-        ("failed", _) => content.child(failed(job, t)),
+    match (job.status, score) {
+        (Status::Unreadable, _) => content.child(unreadable(job, score, t)),
+        (Status::Failed, _) => content.child(failed(job, t)),
         (_, Some(score)) if score.error.is_none() => content.children(verdict(score, t)),
         _ => content.child(not_checked(job, t)),
     }
@@ -447,7 +462,7 @@ fn detail_header(s: &State, job: &Job, score: Option<&Score>, t: &Look) -> El {
                 .center_y()
                 .child(look::employer_logo(
                     &employer(job),
-                    s.logos.get(&job.id),
+                    s.logo(&job.id),
                     40.0,
                     t,
                 ))
@@ -506,9 +521,12 @@ fn detail_header(s: &State, job: &Job, score: Option<&Score>, t: &Look) -> El {
         .child(actions)
 }
 
-/// While the assistant works on the job: what it is doing now, and that the person can carry on.
-fn working(s: &State, run: &Run, t: &Look) -> El {
+/// While the assistant works on the job: what it is doing now, how far it is, and that the
+/// person can carry on.
+fn working(s: &State, job: &Job, run: &Run, t: &Look) -> El {
     let waiting = s.waiting(run);
+    let step = s.per_job.get(&job.id).and_then(|p| p.step);
+    let preparing = step.and_then(|st| crate::prepare::STEPS.iter().position(|x| *x == st));
     let mark = if waiting {
         look::icon_dot(&icons::MESSAGE_CIRCLE_QUESTION_MARK, Tone::Accent, t)
     } else {
@@ -531,11 +549,21 @@ fn working(s: &State, run: &Run, t: &Look) -> El {
                 .child(look::words(s.status_of(run), ty::BODY_STRONG, t.c.ink))
                 .child(look::body_2(
                     if waiting {
-                        "The assistant needs an answer from you before it can carry on. Answer the question at the top of the screen."
+                        "The assistant needs an answer from you before it can carry on. Answer the question at the top of the screen.".to_owned()
+                    } else if run.status == crate::prepare::SAVING_LINE {
+                        "Checking your change and making the PDFs again. It takes a few seconds.".to_owned()
                     } else if run.status == crate::apply::HANDING_OVER {
-                        "Chrome shows the form. Finish anything marked for you and click Submit there, then click Continue in the bar Chrome shows."
+                        "Chrome shows the form. Finish anything marked for you and click Submit there, then click Continue in the bar Chrome shows.".to_owned()
+                    } else if let Some(i) = preparing {
+                        format!(
+                            "Step {} of {}. Writing and checking your CV and letter usually takes one to three minutes, plus time for any question it asks you. You can keep using the app while it works.",
+                            i + 1,
+                            crate::prepare::STEPS.len()
+                        )
+                    } else if step.is_some() {
+                        "Filling in a form takes a few minutes. You can keep using the app while it works; the form shows here when it is ready.".to_owned()
                     } else {
-                        "This usually takes a minute or two. You can keep using the app while it works; the result shows here when it is ready."
+                        "Checking a job takes a minute or two. You can keep using the app while it works; the result shows here when it is ready.".to_owned()
                     },
                     t,
                 )),
@@ -602,23 +630,24 @@ fn failed(job: &Job, t: &Look) -> El {
         .history
         .last()
         .map(|h| h.note.clone())
-        .unwrap_or_default();
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| "Something went wrong part way. Please try again.".into());
+    let again = look::primary("Try again")
+        .icon(&icons::REFRESH_CW)
+        .small()
+        .build(t)
+        .on_press(move |s: &mut State| state::score_job(s, &id));
+    let actions = row()
+        .gap(space::S)
+        .flex_wrap()
+        .children(super::setup_button(&note, t))
+        .child(again);
     look::notice(
         &icons::CIRCLE_ALERT,
         Tone::Bad,
         "Checking this job did not finish",
-        Some(if note.is_empty() {
-            "Something went wrong part way. Trying again usually works.".to_owned()
-        } else {
-            format!("{note} Trying again usually works.")
-        }),
-        Some(
-            look::primary("Try again")
-                .icon(&icons::REFRESH_CW)
-                .small()
-                .build(t)
-                .on_press(move |s: &mut State| state::score_job(s, &id)),
-        ),
+        Some(note),
+        Some(actions),
         t,
     )
 }
@@ -892,7 +921,7 @@ fn utilities(s: &State, job: &Job, score: Option<&Score>, t: &Look) -> Vec<El> {
     let menu_open = s.status_menu.as_deref() == Some(job.id.as_str());
     let can_recheck = s.run_for(&job.id).is_none()
         && score.is_some_and(|sc| sc.error.is_none())
-        && job.status == "scored";
+        && job.status == Status::Scored;
     let on = |yes: bool| if yes { IconKind::On } else { IconKind::Plain };
     let mut out = vec![
         look::icon_button(
@@ -938,16 +967,15 @@ fn utilities(s: &State, job: &Job, score: Option<&Score>, t: &Look) -> Vec<El> {
 fn job_tools(s: &State, job: &Job, t: &Look) -> Vec<El> {
     let mut out = Vec::new();
     if s.status_menu.as_deref() == Some(job.id.as_str()) {
-        let choices =
-            row()
-                .w_full()
-                .gap(space::S)
-                .flex_wrap()
-                .children(state::HAND_STATUSES.iter().map(|(status, words)| {
-                    let id = job.id.clone();
-                    look::choice(words, job.status == *status, t)
-                        .on_press(move |s: &mut State| state::set_status(s, &id, status))
-                }));
+        let choices = row()
+            .w_full()
+            .gap(space::S)
+            .flex_wrap()
+            .children(Status::HAND.iter().map(|&(status, words)| {
+                let id = job.id.clone();
+                look::choice(words, job.status == status, t)
+                    .on_press(move |s: &mut State| state::set_status(s, &id, status))
+            }));
         out.push(look::section(
             "status-menu",
             "Where does this application stand?",

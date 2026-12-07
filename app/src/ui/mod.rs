@@ -4,6 +4,7 @@
 //! straight on it beside the open screen. On first run the setup steps take the whole window.
 //! The look is "Paper and Ink"; see `STYLE.md` and `look.rs`.
 
+mod answers;
 mod applications;
 mod apply;
 mod assistant;
@@ -12,6 +13,7 @@ mod icons;
 mod jobs;
 pub mod look;
 mod profile;
+#[cfg(debug_assertions)]
 pub mod scenes;
 mod setup;
 
@@ -95,13 +97,31 @@ fn notices(s: &State, t: &Look) -> Vec<El> {
                     .gap(space::M)
                     .items_start()
                     .child(
-                        look::notice(&icons::CIRCLE_ALERT, Tone::Bad, e, None, None, t)
-                            .grow(1.0)
-                            .shrink(),
+                        look::notice(
+                            &icons::CIRCLE_ALERT,
+                            Tone::Bad,
+                            e,
+                            None,
+                            setup_button(e, t),
+                            t,
+                        )
+                        .grow(1.0)
+                        .shrink(),
                     )
                     .child(close),
             ),
         );
+    }
+    // A job site is ticked, and searching it needs the browser extension.
+    if s.extension == Some(false)
+        && !s.sites.is_empty()
+        && !s.setup_open
+        && s.screen != Screen::Applications
+    {
+        out.push(look::sheet(t).key("extension-needed").child(setup::extension_help(
+            "LinkedIn and Indeed are searched in your own Chrome, where you are signed in, so the app needs its extension there. It only reads; nothing is sent.",
+            t,
+        )));
     }
     for q in &s.questions {
         match s.job_for_session(&q.session) {
@@ -121,6 +141,21 @@ fn notices(s: &State, t: &Look) -> Vec<El> {
         }
     }
     out
+}
+
+/// "Open Setup", for a problem whose fix is there, such as connecting an AI account.
+pub(crate) fn setup_button(problem: &str, t: &Look) -> Option<El> {
+    crate::opencode::opens_setup(problem).then(|| {
+        look::primary("Open Setup")
+            .icon_end(&icons::ARROW_RIGHT)
+            .small()
+            .build(t)
+            .key("open-setup")
+            .on_press(|s: &mut State| {
+                s.error = None;
+                s.setup_open = true;
+            })
+    })
 }
 
 /// A question waiting in a job the person is not looking at: one line and a way there.
@@ -339,7 +374,7 @@ const CONTROL_ROW: f32 = 40.0;
 
 /// What the assistant is doing, at the foot of the sidebar: calm unless something needs the person.
 fn engine_status(s: &State, collapsed: bool, t: &Look) -> El {
-    let checking = s.runs.len();
+    let checking = s.running();
     let (tone, busy, i, words): (Tone, bool, &'static Icon, String) = match &s.phase {
         Phase::Failed(_) => (
             Tone::Bad,
@@ -364,13 +399,13 @@ fn engine_status(s: &State, collapsed: bool, t: &Look) -> El {
             Tone::Quiet,
             true,
             &icons::CLOCK,
-            "Checking 1 job".to_owned(),
+            "Working on 1 job".to_owned(),
         ),
         Phase::Ready if checking > 1 => (
             Tone::Quiet,
             true,
             &icons::CLOCK,
-            format!("Checking {checking} jobs"),
+            format!("Working on {checking} jobs"),
         ),
         Phase::Ready => (Tone::Good, false, &icons::CIRCLE_CHECK, "Ready".to_owned()),
     };

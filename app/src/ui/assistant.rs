@@ -10,18 +10,19 @@ use super::notices;
 use crate::chat::{self, ChatMessage};
 use crate::opencode;
 use crate::state::{Phase, State};
+use crate::store::Status;
 
 const STARTERS: &[&str] = &[
     "Find the best 10 jobs for my CV",
-    "Find remote roles in London",
-    "Look for jobs at Monzo, Wise or Stripe",
+    "Find jobs near where I live",
+    "Find part-time or remote jobs that fit my CV",
     "Which of my saved jobs fits me best?",
 ];
 
 pub fn page(s: &State, t: &Look) -> El {
     // Once the chat has started, the conversation needs the room: the title goes.
     let header = s.chat_messages.is_empty().then(|| {
-        look::page_header("Assistant", "Ask in plain words to find jobs by keywords, location, role or company, check links, or talk through your search.", None, t)
+        look::page_header("Assistant", "Ask in plain words to find jobs by role, place or employer, check a job link, or talk through your search.", None, t)
     });
 
     let conversation = col()
@@ -86,7 +87,7 @@ fn empty(s: &State, t: &Look) -> El {
             "Connect an AI account first, then ask it anything about your search."
         }
         _ => {
-            "It looks on the boards of the employers you name and the job sites you ticked, checks each new job against your CV, and brings back the best fits."
+            "It looks at the employers you name and the job sites you ticked, checks each job against your CV, and brings back the best fits."
         }
     };
     col()
@@ -169,6 +170,7 @@ fn message(s: &State, i: usize, m: &ChatMessage, t: &Look) -> El {
         .gap(space::S)
         .children((!m.text.trim().is_empty()).then(|| look::body(m.text.clone(), t)))
         .children(m.notes.iter().map(|n| note(n, t)))
+        .children(m.notes.iter().find_map(|n| super::setup_button(n, t)))
         .children((missing > 0).then(|| {
             look::hint(
                 if missing == 1 {
@@ -212,8 +214,7 @@ fn job_row(
     let (tone, i, words) = standing(s, job, score);
     let scored = score.filter(|sc| {
         sc.error.is_none()
-            && job.status != "new"
-            && job.status != "found"
+            && !matches!(job.status, Status::New | Status::Found)
             && s.run_for(&job.id).is_none()
             && sc.score > 0.0
     });
@@ -236,7 +237,7 @@ fn job_row(
         .center_y()
         .child(look::employer_logo(
             &employer(job),
-            s.logos.get(&job.id),
+            s.logo(&job.id),
             28.0,
             t,
         ))
@@ -253,17 +254,25 @@ fn job_row(
         .on_press(move |s: &mut State| s.open_job(&id))
 }
 
+/// While a turn runs: the reply as it is written, and what the assistant is doing.
 fn progress(s: &State, t: &Look) -> El {
     let words = if s.chat_progress.is_empty() {
         "Thinking…"
     } else {
         s.chat_progress.as_str()
     };
-    row()
+    col()
         .key("chat-progress")
-        .role("status")
         .w_full()
-        .child(look::status(Tone::Quiet, true, &icons::CLOCK, words, t))
+        .gap(space::S)
+        .children((!s.chat_stream.trim().is_empty()).then(|| look::body(s.chat_stream.clone(), t)))
+        .child(row().role("status").w_full().child(look::status(
+            Tone::Quiet,
+            true,
+            &icons::CLOCK,
+            words,
+            t,
+        )))
 }
 
 /// The T3-style composer: the message on top; New chat, the model and Send underneath.

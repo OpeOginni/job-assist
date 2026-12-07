@@ -8,7 +8,8 @@ use serde_json::Value;
 use url::Url;
 
 use crate::{
-    Board, JobRef, Posting, complete, date, http, remote_from_location, s, text::html_to_text,
+    Board, JobRef, Posting, complete, date, http, remote_from_location, s, slug_ok,
+    text::html_to_text,
 };
 
 const HOSTS: &[&str] = &[
@@ -102,14 +103,12 @@ pub fn job_ref(host: &str, path: &[&str], url: &Url) -> Option<JobRef> {
         _ => return None,
     };
     // The board goes into an API path: a `for=a/b` query must not reach it.
-    let board_ok = !board.is_empty()
-        && board
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
-    (board_ok && !id.is_empty() && id.chars().all(|c| c.is_ascii_digit())).then_some(JobRef {
-        ats: "greenhouse",
-        board,
-        region,
-        id,
-    })
+    (slug_ok(&board, "-_") && !id.is_empty() && id.chars().all(|c| c.is_ascii_digit())).then_some(
+        JobRef {
+            ats: "greenhouse",
+            board,
+            region,
+            id,
+        },
+    )
 }

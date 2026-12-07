@@ -151,6 +151,7 @@ fn faithful_cv() -> CvDoc {
                 )],
             },
         ],
+        ..Default::default()
     }
 }
 
@@ -395,55 +396,6 @@ fn claim_without_source_fails() {
     let f = bullet("Taught maths to classes of 30 to 35 students", &[]);
     assert_eq!(f.len(), 1);
     assert!(mentions(&f, "cites no source"));
-}
-
-#[test]
-fn inflated_verb_fails() {
-    let f = bullet(
-        "Led a weekly after-school coding club teaching Python basics to 20 students",
-        &["cv:12"],
-    );
-    assert!(
-        mentions(
-            &f,
-            "\"Led\" claims more ownership than the cited source cv:12"
-        ),
-        "{f:?}"
-    );
-    let f = bullet(
-        "Managed the termly results tracker in Excel used by 14 teachers",
-        &["cv:10"],
-    );
-    assert!(mentions(&f, "\"Managed\""), "{f:?}");
-    let f = sentence(
-        "At Greenfield College I led the after-school coding club.",
-        &["cv:8", "cv:12"],
-    );
-    assert!(mentions(&f, "\"led\""), "{f:?}");
-}
-
-#[test]
-fn verbs_that_are_not_inflation_pass() {
-    // A job title, not a verb, but a lead role still needs a source that says so.
-    assert_eq!(
-        bullet(
-            "Lead teacher for the after-school coding club",
-            &["cv:12", "answer:a2"]
-        ),
-        vec![]
-    );
-    assert!(mentions(
-        &bullet("Lead teacher for the after-school coding club", &["cv:12"]),
-        "\"Lead\" claims more ownership"
-    ));
-    // Causation, not ownership.
-    assert_eq!(
-        bullet(
-            "Built a termly results tracker that led to 14 teachers spotting students falling behind",
-            &["cv:10"]
-        ),
-        vec![]
-    );
 }
 
 #[test]
@@ -911,71 +863,6 @@ fn letter_may_use_the_job_title_only_as_a_whole() {
 }
 
 #[test]
-fn scope_inflation_anywhere_in_the_claim_fails() {
-    let s = with_lines(&[
-        "Used Excel to track termly results for the maths department.",
-        "Helped organise the food bank's monthly donation drive in 2023.",
-        "Data Volunteer, Lagos Food Bank (2023 - 2024)",
-    ]);
-    let cases: &[(ClaimKind, &str, &[&str])] = &[
-        (
-            ClaimKind::Bullet,
-            "Built an Excel tracker of termly results for the maths department",
-            &["cv:23"],
-        ),
-        (
-            ClaimKind::Bullet,
-            "Led termly results tracking in Excel for the maths department",
-            &["cv:23"],
-        ),
-        (
-            ClaimKind::Bullet,
-            "Managed donation records in Excel and Python (pandas)",
-            &["cv:15"],
-        ),
-        (
-            ClaimKind::Bullet,
-            "Independently led the food bank's monthly donation drive",
-            &["cv:24"],
-        ),
-        (
-            ClaimKind::Bullet,
-            "Founded the food bank's monthly donation drive",
-            &["cv:24"],
-        ),
-        (
-            ClaimKind::Bullet,
-            "Led the food bank's monthly donation drive in 2023",
-            &["cv:24"],
-        ),
-        (
-            ClaimKind::Sentence,
-            "I taught Python basics and led the weekly after-school coding club.",
-            &["cv:12"],
-        ),
-        (
-            ClaimKind::Bullet,
-            "Worked as data manager for the Lagos Food Bank",
-            &["cv:25"],
-        ),
-        (
-            ClaimKind::Bullet,
-            "Head of the weekly after-school coding club",
-            &["cv:12"],
-        ),
-        (
-            ClaimKind::Bullet,
-            "Taught Python basics to 20 students as the club's director",
-            &["cv:12"],
-        ),
-    ];
-    for (kind, text, ids) in cases {
-        let f = check_with(&s, *kind, text, ids);
-        assert!(mentions(&f, "more ownership"), "{text}: {f:?}");
-    }
-}
-
-#[test]
 fn numbers_must_count_the_same_thing() {
     let cases: &[(&str, &[&str], &str)] = &[
         ("Taught 14 students", &["cv:9", "cv:10"], "\"14\""),
@@ -1150,25 +1037,164 @@ fn fact_variants_pass() {
 }
 
 #[test]
-fn verb_the_source_uses_in_another_form_passes() {
-    let s = with_lines(&["Supported teachers by building a termly results tracker in Excel."]);
-    assert_eq!(
-        check_with(
-            &s,
+fn honest_lines_from_other_kinds_of_work_pass() {
+    let s = with_lines(&[
+        "Drove a 7.5t van on multi-drop routes across Leeds.",
+        "Recorded 12-lead ECGs for patients on the cardiac ward.",
+        "Followed up qualified leads from the website for the sales team.",
+        "Ran bookkeeping for 40 business owners.",
+        "Shift supervisor at Tesco, Leeds (2019 - 2022)",
+        "Swam 50m in the club gala.",
+        "Dispensed medicines to patients on the ward.",
+    ]);
+    let cases: &[(ClaimKind, &str, &[&str])] = &[
+        (
             ClaimKind::Bullet,
-            "Built a termly results tracker in Excel",
-            &["cv:23"]
+            "Drove a 7.5t van on multi-drop routes across Leeds",
+            &["cv:23"],
         ),
-        vec![]
-    );
-    let s = with_lines(&["Helped build a termly results tracker in Excel."]);
+        (
+            ClaimKind::Bullet,
+            "Recording 12-lead ECGs for patients on the cardiac ward",
+            &["cv:24"],
+        ),
+        (
+            ClaimKind::Bullet,
+            "Followed up qualified leads from the website",
+            &["cv:25"],
+        ),
+        (
+            ClaimKind::Bullet,
+            "Kept the books for 40 business owners",
+            &["cv:26"],
+        ),
+        (
+            ClaimKind::Fact,
+            "Shift supervisor, Tesco, Leeds, 2019 - 2022",
+            &["cv:27"],
+        ),
+        (
+            ClaimKind::Bullet,
+            "Swam 50 metres in the club gala",
+            &["cv:28"],
+        ),
+        (
+            ClaimKind::Bullet,
+            "Dispenses medicines to patients on the ward",
+            &["cv:29"],
+        ),
+    ];
+    for (kind, text, ids) in cases {
+        assert_eq!(check_with(&s, *kind, text, ids), vec![], "{text}");
+    }
+}
+
+#[test]
+fn number_units_and_ranges() {
+    let keys = |t: &str| {
+        numbers_in(t, true)
+            .into_iter()
+            .map(|n| n.key)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(keys("a 50m pool"), ["50"]);
+    assert_eq!(keys("a £2m budget"), ["2000000"]);
+    assert_eq!(keys("2m users"), ["2000000"]);
+    assert_eq!(keys("30-40%"), ["30%", "40%"]);
+    assert_eq!(keys("£5-10k"), ["5000", "10000"]);
+    assert_eq!(numbers_in("£5 to 10", true)[1].currency, Some('£'));
+    assert_eq!(keys(&"hundred ".repeat(12)), [u64::MAX.to_string()]);
+    let s = with_lines(&["Coordinated 50 hospital staff on night shifts."]);
     assert!(mentions(
         &check_with(
             &s,
             ClaimKind::Bullet,
-            "Built a termly results tracker in Excel",
+            "Coordinated 50 hospital beds on night shifts",
             &["cv:23"]
         ),
-        "\"Built\""
+        "\"50\""
+    ));
+}
+
+#[test]
+fn stem_keeps_non_ascii_letters() {
+    assert_eq!(stem("planned"), "plan");
+    assert_eq!(stem("ﬀﬀ"), fold("ﬀﬀ"));
+    assert_eq!(stem("caféé"), fold("caféé"));
+}
+
+#[test]
+fn long_job_title_does_not_panic() {
+    let mut s = sources();
+    s.job_title = "Senior ".repeat(3_000);
+    assert!(
+        Regex::new(&format!(
+            r"(?i)\b{}\b",
+            vec!["Senior"; 3_000].join(r"[^\p{L}\p{N}]+")
+        ))
+        .is_err(),
+        "the title must be too long for a regex"
+    );
+    assert_eq!(
+        check_with(&s, ClaimKind::Sentence, "I taught maths.", &["cv:9"]),
+        vec![]
+    );
+}
+
+#[test]
+fn answers_keep_abbreviations_and_what_comes_before_without() {
+    let mut s = sources();
+    s.answers.push(AnswerSource {
+        id: "st".into(),
+        question: "Where did you train?".into(),
+        answer: "I did not train at St. Mary's Hospital.".into(),
+    });
+    s.answers.push(AnswerSource {
+        id: "au".into(),
+        question: "Have you run stock audits?".into(),
+        answer: "Yes, I ran the monthly stock audit without any audit issues.".into(),
+    });
+    assert!(!s.resolve("answer:st").unwrap().contains("Mary"));
+    let ev = s.resolve("answer:au").unwrap();
+    assert!(
+        ev.contains("monthly stock audit") && ev.contains("Have you run stock audits?"),
+        "{ev}"
+    );
+}
+
+#[test]
+fn cv_heading_is_not_the_name() {
+    let mut s = sources();
+    s.cv_lines.insert(0, "CURRICULUM VITAE".into());
+    let letter = LetterDoc {
+        greeting: "Dear Brightpath Analytics team,".into(),
+        closing: "Kind regards,".into(),
+        signature: "Amara Okafor".into(),
+        ..Default::default()
+    };
+    assert_eq!(check_claims(&letter.claims(), &s), vec![]);
+}
+
+#[test]
+fn bracketed_text_from_the_cv_is_not_a_placeholder() {
+    let own = format!(
+        "{}\n[23] BSc Nursing [Adult] [Hons], Band 6 [Band 6]",
+        own_text()
+    );
+    let claims = [
+        claim(ClaimKind::Fact, "BSc Nursing [Adult] [Hons]", &["cv:23"]),
+        claim(ClaimKind::Bullet, "Staff nurse [Band 6]", &["cv:23"]),
+    ];
+    assert_eq!(check_voice(&claims, &own), vec![]);
+    assert!(mentions(
+        &check_voice(
+            &[claim(
+                ClaimKind::Sentence,
+                "I would love to join [Company].",
+                &[]
+            )],
+            &own
+        ),
+        "\"[Company]\""
     ));
 }

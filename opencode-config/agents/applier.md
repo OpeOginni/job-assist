@@ -35,7 +35,7 @@ The folder you work in holds the person's data:
 - `cv.md` is their base CV. Each line starts with its number, like `[12]`.
 - `profile.json` holds their contact details, locations and targets.
 - `answers.json` holds every answer they have given the app, each with an id like `a3`.
-- `jobs/<id>/` holds one job: `job.json`, the tailored `cv.json`, `cv.pdf` and `letter.pdf`.
+- `jobs/<id>/` holds one job: `job.json`, the tailored `cv.json`, and the CV and letter PDFs, whose exact names each task gives.
 
 Every value you put in a form comes from those files or from the person's answer to your question,
 and says exactly what its source says. When a field asks for something they do not show, ask.
