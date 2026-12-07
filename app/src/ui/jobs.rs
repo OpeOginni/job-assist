@@ -229,7 +229,7 @@ fn list_row(s: &State, job: &Job, score: Option<&Score>, t: &Look) -> El {
                 .children((!job.location.is_empty()).then(|| look::with_icon(&icons::MAP_PIN, job.location.clone(), ty::META, t.c.ink_2, t.c.hint)))
                 .child(foot.mt(6.0)),
         )
-        .on_press(move |s: &mut State| s.selected = Some(id.clone()))
+        .on_press(move |s: &mut State| s.open_job(&id))
 }
 
 // ---- Detail -------------------------------------------------------------------------------------
@@ -249,6 +249,7 @@ fn detail(s: &State, job: &Job, score: Option<&Score>, t: &Look) -> El {
     if let Some(run) = run {
         return content.child(working(run, t));
     }
+    let content = content.children(super::documents::sections(s, job, t));
     match (job.status.as_str(), score) {
         ("unreadable", _) => content.child(unreadable(job, score, t)),
         ("failed", _) => content.child(failed(job, t)),
@@ -293,6 +294,7 @@ fn detail_header(s: &State, job: &Job, score: Option<&Score>, t: &Look) -> El {
             row()
                 .gap(space::S)
                 .flex_wrap()
+                .children(super::documents::prepare_button(s, job, score, t))
                 .child(look::secondary("Open the posting", On::Sheet).icon(&icons::EXTERNAL_LINK).small().build(t).key("open-posting").on_press_tx(move |_: &mut State, tx: &mut Tx| {
                     let _ = tx.open_url(&url);
                 }))

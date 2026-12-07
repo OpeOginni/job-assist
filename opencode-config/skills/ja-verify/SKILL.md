@@ -19,8 +19,9 @@ auditor would and write `jobs/<id>/verify.json`. You change no other file.
    - two true facts joined into a claim neither makes;
    - experience claimed from an answer that says "no";
    - a source cited that has nothing to do with the statement.
-   Rewording, reordering and dropping detail are fine. Judge only what the cited sources state,
-   not what is likely true.
+   Rewording, reordering and dropping detail are fine. Naming the employer and job title from
+   `jobs/<id>/job.json` (the role being applied for) is allowed in a cover letter without needing a
+   CV citation. Judge only what the cited sources state, not what is likely true.
 4. Write the findings. `path` follows the JSON structure of the document.
 
 ```json

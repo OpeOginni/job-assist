@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use crate::opencode::{self, Client, Server};
 use crate::paths::Paths;
-use crate::{find, import};
+use crate::{find, import, prepare};
 use crate::store::{self, HistoryEntry, Job, Profile, Score, SearchHit};
 
 pub enum Phase {
@@ -107,6 +107,17 @@ pub struct State {
     /// The job whose status menu is open, and the job waiting for the person to confirm deleting.
     pub status_menu: Option<String>,
     pub confirm_delete: Option<String>,
+    // ---- Preparing applications (prepare.rs) ----
+    /// The step each job's preparation is on, shown instead of what the assistant is doing.
+    pub steps: Vec<(String, &'static str)>,
+    /// Why preparing a job's documents did not finish, by job.
+    pub prepare_failed: Vec<(String, String)>,
+    /// The selected job's documents as page images.
+    pub preview: Option<prepare::Preview>,
+    /// Whether the letter, not the CV, is on screen.
+    pub showing_letter: bool,
+    /// The person's "Change something" text.
+    pub direction: TextEdit,
 }
 
 impl State {
@@ -154,9 +165,17 @@ impl State {
             sites: profile.sites.clone(),
             status_menu: None,
             confirm_delete: None,
+            steps: Vec::new(),
+            prepare_failed: Vec::new(),
+            preview: None,
+            showing_letter: false,
+            direction: TextEdit::default(),
             paths,
         };
         s.saved = s.profile_texts();
+        if let Some(id) = s.selected.clone() {
+            prepare::show(&mut s, &id);
+        }
         s
     }
 
@@ -187,6 +206,7 @@ impl State {
     pub fn open_job(&mut self, job_id: &str) {
         self.selected = Some(job_id.to_owned());
         self.screen = Screen::Jobs;
+        prepare::show(self, job_id);
     }
 
     pub fn selected_job(&self) -> Option<&(Job, Option<Score>)> {
@@ -200,7 +220,7 @@ impl State {
         self.jobs.iter().map(|(job, _)| job).find(|job| job.id == run.job_id)
     }
 
-    fn client(&self) -> Option<Client> {
+    pub(crate) fn client(&self) -> Option<Client> {
         self.server.as_ref().map(|s| s.client.clone())
     }
 
@@ -212,7 +232,7 @@ impl State {
         self.runs.iter().find(|r| r.job_id == job_id)
     }
 
-    fn reload_jobs(&mut self) {
+    pub(crate) fn reload_jobs(&mut self) {
         self.jobs = self.paths.load_jobs();
     }
 }
@@ -287,7 +307,10 @@ impl State {
         match event["type"].as_str().unwrap_or_default() {
             "session.tool.called" => {
                 let Some(run) = self.runs.iter_mut().find(|r| data["sessionID"] == r.session.as_str()) else { return false };
-                run.status = describe_tool(data["name"].as_str().unwrap_or_default()).to_owned();
+                let name = data["name"].as_str().unwrap_or_default();
+                // While preparing documents, the step says more than the tool does.
+                let step = self.steps.iter().find(|(id, _)| *id == run.job_id).map(|(_, step)| *step).filter(|_| name != "question");
+                run.status = step.unwrap_or(describe_tool(name)).to_owned();
                 true
             }
             "form.created" => self.add_question(&data["form"]),
@@ -312,10 +335,11 @@ impl State {
                     .iter()
                     .map(|f| QuestionField {
                         key: f["key"].as_str().unwrap_or_default().to_owned(),
-                        title: f["title"].as_str().or(f["description"].as_str()).unwrap_or_default().to_owned(),
+                        // The full question is the description; the title is a short heading.
+                        title: [&f["description"], &f["title"]].into_iter().filter_map(|v| v.as_str()).find(|t| !t.trim().is_empty()).unwrap_or_default().to_owned(),
                         options: f["options"]
                             .as_array()
-                            .map(|o| o.iter().filter_map(|x| x["label"].as_str().or(x["value"].as_str()).map(str::to_owned)).collect())
+                            .map(|o| o.iter().filter_map(|x| x["label"].as_str().or(x["value"].as_str()).map(str::to_owned)).filter(|o| !free_text_prompt(o)).collect())
                             .unwrap_or_default(),
                         answer: TextEdit::default(),
                     })
@@ -325,6 +349,12 @@ impl State {
         self.questions.push(Question { session: session.to_owned(), form: id.to_owned(), fields });
         true
     }
+}
+
+/// An offered answer that only invites the person to type their own, such as "Type your answer".
+fn free_text_prompt(option: &str) -> bool {
+    let o = option.to_lowercase();
+    o.starts_with("type ") || o.starts_with("write ") || o.contains("your own")
 }
 
 /// What the assistant is doing, in words for the person.
@@ -603,6 +633,12 @@ pub fn answer_question(s: &mut State, form: &str) {
         return;
     }
     let question = s.questions.remove(index);
+    // While preparing documents, the step shows again once the person has answered.
+    if let Some(run) = s.runs.iter_mut().find(|r| r.session == question.session)
+        && let Some((_, step)) = s.steps.iter().find(|(id, _)| *id == run.job_id)
+    {
+        run.status = (*step).to_owned();
+    }
     let Some(client) = s.client() else { return };
     let job_id = s.runs.iter().find(|r| r.session == question.session).map(|r| r.job_id.clone());
     let mut answer = serde_json::Map::new();

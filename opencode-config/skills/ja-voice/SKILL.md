@@ -24,6 +24,8 @@ strength: "helped" stays "helped", "ran" stays "ran", "used" stays "used". Each 
 
 - Say the thing itself: what was done, with what tool, for how many people, with what result.
   A sentence that could sit unchanged in anyone's application comes out.
+- Never repeat the same sentence or make the same point twice in one document; drop or merge
+  duplicate phrasing.
 - Plain words: "used", "led", "ran", "set up", "built", "helped", "showed".
 - Punctuation is commas and full stops. Hyphens join words and date ranges ("2018 - 2024").
   Quotes are straight.
