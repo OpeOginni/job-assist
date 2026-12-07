@@ -1716,7 +1716,16 @@ dependencies = [
 ]
 
 [[package]]
-name = "jsa-claims"
+name = "jsa-checks"
+version = "0.1.0"
+dependencies = [
+ "jsa-doc",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "jsa-doc"
 version = "0.1.0"
 dependencies = [
  "serde",
@@ -1735,6 +1744,7 @@ dependencies = [
 name = "jsa-render"
 version = "0.1.0"
 dependencies = [
+ "jsa-doc",
  "serde",
  "serde_json",
 ]
