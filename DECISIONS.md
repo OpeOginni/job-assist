@@ -1,0 +1,126 @@
+# Decisions
+
+Made on 2026-12-07 after reading Rune, Hex, OpenCode 2.4.5, Browse 0.3.1 and career-ops.
+The name "Job Search Assistant" is a working name until the owner picks one.
+
+## 1. What comes from career-ops
+
+- **Adapt its prompts, write the code smaller.** career-ops skills lean on about 15,000 lines of Node
+  and Playwright, which the person's machine will not have. The prompt text is the proven part.
+- **Reused as prompt text (MIT, credited in THIRD_PARTY_NOTICES.md):** the two-pass requirements table
+  and 1-5 bands for scoring, the "reword, never invent" tailoring rules, the cover-letter gap
+  questions, the per-field form contract, the list of questions only the person may answer, and the
+  per-ATS form quirks.
+- **Rewritten in Rust instead of vendored:** job-feed scanning, the claim check, the tracker and PDF
+  output. They must work with nothing installed, and Rust code is something the app can enforce.
+- **Left out:** batch runs, interview and offer prep, outreach, salary research, web-search discovery,
+  browser scraping, LaTeX and Canva output, the 23 market folders, analytics.
+- **Difference:** career-ops never submits. This app can, behind the gate in decision 6.
+- **Anti-AI-speak pass:** the owner's `unslop` skill is the base. Added from blader/humanizer (MIT) the
+  "no fact dropped or changed" step, and from career-ops the split between CV rules and letter rules.
+  CV bullets keep their fragments, date dashes and "Skills:" labels. The person's base CV and saved
+  answers are the voice reference, and a word they already use is never banned.
+- **Also borrowed:** Typst for PDF output, and career-ops's employer registry (CC BY 4.0) to turn a
+  company name into its job feed.
+
+## 2. Starting, talking to and stopping OpenCode
+
+- **A pinned OpenCode (2.4.5) ships inside the app.** The app starts `opencode serve --stdio --port 0`
+  with a random password and reads the server address from its first output line. No install step, and
+  the version the skills were tested on is the version that runs.
+- **It stops by itself.** In `--stdio` mode the server exits when the app's pipe closes, so quitting or
+  crashing leaves nothing running.
+- **It is kept apart from any OpenCode the person already has.** The app sets its own config, data,
+  state and cache folders, so it has its own sign-in and never reads or changes theirs.
+- **The app talks to it over local HTTP**: create a session, send a prompt that names a skill, follow
+  the event stream. A small hand-written client, as Hex does. No client crate exists.
+- **Skills, agents and the submit-gate plugin are compiled into the app** and written to the app's
+  OpenCode config folder on every launch, so an app update always brings matching skills.
+
+## 3. Where data lives
+
+- **Plain files in one app folder** (`~/Library/Application Support/JobSearchAssistant`,
+  `%APPDATA%\JobSearchAssistant`). Skills read them directly and the UI hides them. No database:
+  a person applies to tens of jobs, not thousands.
+- `profile.json` (targets, locations, seniority, companies, things to avoid, contact details),
+  `cv.md` (base CV with numbered lines), `answers.json` (every question the person answered),
+  `jobs/<id>/job.json` (posting, status, history), and beside it `score.json`, `cv.json`,
+  `letter.json`, the PDFs and previews, and `application.json` (what was filled and what was sent).
+- **The tracker is the `jobs` folder.** Each `job.json` carries its status and a dated history.
+
+## 4. PDF rendering and preview
+
+- **Typst compiled into the app** turns the CV and letter data into a PDF, and the same compile gives
+  page images. Rune shows the images, and "Open PDF" opens the file in the system viewer.
+  Pure Rust, no browser engine, same output on Windows and macOS.
+- **One single-column template with fonts embedded in the app**, so applicant systems can read the
+  text and nothing depends on installed fonts.
+
+## 5. First-run setup
+
+- **One installer carries everything**: the app, OpenCode and the Browse helper.
+- **Three steps on the first screen, each ticked off by the app itself:**
+  1. "Sign in with ChatGPT" opens the browser. The app starts the sign-in through OpenCode's local API
+     and waits for it to finish. No terminal.
+  2. "Add the browser extension" opens its Chrome Web Store page. The app watches `browse status`
+     until the extension is connected. The one click in the store is the only manual step.
+  3. "Add your CV": choose a PDF or Word file, or paste text. The assistant drafts the profile from it
+     and asks about what is missing.
+
+## 6. Submitting
+
+- **The person chooses for each application, on the review screen, after the form is filled.** The
+  default is "I'll submit it myself". There is no standing "always submit" setting in this version,
+  because one extra click per application costs little and a wrong default costs a lot.
+- **A plugin inside OpenCode enforces it, not a skill instruction.** It checks every browser action
+  before it runs. Until the app has marked that application as approved, it refuses anything that can
+  send a form: a click on a submit control, Enter in a field, "fill and submit", accepting a dialog.
+  The agent cannot mark approval itself: only the app holds the server password.
+- **Ways around the gate are switched off for the applying agent**: running page scripts, shell
+  commands, web requests and sub-agents are denied by permission rules.
+- **When the person submits themselves**, the agent uses Browse's hand-off: the tab comes to the front
+  and waits for their own click.
+- **When they choose "Submit it for me"**, the app marks the application approved. From then on the
+  gate lets the submit click through and refuses any further typing, so what goes out is what was
+  reviewed.
+- **Record of what was sent:** before submit, the field values read back from the page and a full-page
+  screenshot are saved in `application.json`, with who submitted and when.
+- **CAPTCHAs and legal tick-boxes are always handed to the person.**
+
+## 7. Questions in the middle of a task
+
+- **The agent uses OpenCode's built-in question tool.** The app receives it as an event, shows it as a
+  card with the suggested answers and a free-text box, and posts the reply back. The task continues.
+- **The app saves every answer itself** in `answers.json`. Skills read that file before asking, so a
+  question is asked once, and a saved answer can be cited as the source of a claim.
+
+## 8. Packaging
+
+- **macOS:** a script builds the `.app` and a `.dmg`. **Windows:** an Inno Setup installer, per user,
+  no admin rights, built in GitHub Actions. Both are Hex's approach.
+- **No code signing in this version, because certificates cost money.** On macOS the person opens the
+  app once through System Settings > Privacy & Security > Open Anyway. On Windows they click
+  "More info > Run anyway" on the SmartScreen prompt. Windows PCs with Smart App Control on will
+  refuse the installer until the app is signed.
+- **No auto-update.** A new version is a new installer.
+
+## 9. Screens in the first version, and what is out
+
+- **Screens:** Setup (first run), Profile (CV and targets), Jobs (found and pasted, with scores),
+  Job (why it scored that way, CV and letter with preview and a "change this" box, apply and review),
+  Applications (status of each). Questions appear as a card on whichever screen is open.
+- **Checks before a document shows as ready:** the claim check (every line cites a CV line, profile
+  field or saved answer, and its numbers, names and dates appear in what it cites), then a second
+  reading by the model in a fresh session, then the anti-AI-speak pass, then the claim check again.
+- **Out of scope:** LinkedIn in any form, bulk applying, a standing auto-submit setting, auto-update,
+  code signing, interview prep, salary research, follow-up emails, more than one profile, Firefox,
+  Workday job search, Intel Macs and Windows on ARM (first builds are Apple silicon and Windows x64).
+
+## Build order
+
+1. Window starts OpenCode, scores one pasted job URL, shows the result. Packaged for both systems.
+2. Setup screen (sign-in, extension check, CV import) and Profile.
+3. Job feeds and the Jobs list.
+4. Tailored CV and letter with the claim check, voice pass and PDF preview.
+5. Apply: fill, review, submit gate, record.
+6. Applications tracker.

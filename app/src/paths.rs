@@ -1,0 +1,62 @@
+//! Where the app keeps things. One folder per person, hidden from them by the UI.
+
+use std::path::{Path, PathBuf};
+
+pub const APP_NAME: &str = "Job Search Assistant";
+const DIR_NAME: &str = "JobSearchAssistant";
+
+#[derive(Clone, Debug)]
+pub struct Paths {
+    /// The person's data. This is the folder the agent works in.
+    pub data: PathBuf,
+    /// Skills, agents and plugins, rewritten from the app on every launch.
+    pub oc_config: PathBuf,
+    /// OpenCode's own data, state and cache, kept apart from any OpenCode the person has.
+    pub oc_home: PathBuf,
+    pub logs: PathBuf,
+}
+
+impl Paths {
+    pub fn new() -> Paths {
+        let root = std::env::var_os("JSA_DATA_DIR")
+            .map(PathBuf::from)
+            .or_else(|| dirs::data_dir().map(|d| d.join(DIR_NAME)))
+            .unwrap_or_else(|| PathBuf::from(DIR_NAME));
+        Paths {
+            data: root.join("data"),
+            oc_config: root.join("opencode").join("config"),
+            oc_home: root.join("opencode").join("home"),
+            logs: root.join("logs"),
+        }
+    }
+
+    pub fn ensure(&self) -> std::io::Result<()> {
+        for dir in [&self.data.join("jobs"), &self.oc_config, &self.oc_home, &self.logs] {
+            std::fs::create_dir_all(dir)?;
+        }
+        Ok(())
+    }
+
+    pub fn job_dir(&self, id: &str) -> PathBuf {
+        self.data.join("jobs").join(id)
+    }
+}
+
+/// A helper program shipped with the app (`opencode`, `browse`).
+/// Order: an override for development, the folder the app runs from, then a copy the
+/// developer already has installed.
+pub fn sidecar(name: &str) -> Option<PathBuf> {
+    let exe = if cfg!(windows) { format!("{name}.exe") } else { name.to_string() };
+    let env = format!("JSA_{}_BIN", name.to_uppercase());
+    if let Some(path) = std::env::var_os(env).map(PathBuf::from).filter(|p| p.is_file()) {
+        return Some(path);
+    }
+    let beside = std::env::current_exe().ok().and_then(|p| p.canonicalize().ok());
+    if let Some(path) = beside.as_deref().and_then(Path::parent).map(|d| d.join(&exe)).filter(|p| p.is_file()) {
+        return Some(path);
+    }
+    let home = dirs::home_dir()?;
+    [home.join(".opencode").join("bin").join(&exe), home.join(".local").join("bin").join(&exe)]
+        .into_iter()
+        .find(|p| p.is_file())
+}

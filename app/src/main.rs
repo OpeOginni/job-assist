@@ -1,0 +1,33 @@
+// No console window on Windows.
+#![cfg_attr(all(target_os = "windows", not(debug_assertions)), windows_subsystem = "windows")]
+
+mod opencode;
+mod paths;
+mod state;
+mod store;
+mod ui;
+
+use rune::{App, AppSpec};
+use state::State;
+
+fn main() {
+    let mut spec = AppSpec::new(paths::APP_NAME, (1080.0, 760.0), || State::new(None), ui::view);
+    spec.min_size = Some((860.0, 560.0));
+    let app = App::new(spec);
+    let handle = app.handle();
+    let for_state = handle.clone();
+    let mut started = false;
+    let result = app
+        .init(move || State::new(Some(for_state)))
+        .on_ready(move |_| {
+            // `on_ready` can fire again when the window is recreated; start the engine once.
+            if !std::mem::replace(&mut started, true) {
+                state::boot(handle.clone());
+            }
+        })
+        .try_run();
+    if let Err(e) = result {
+        eprintln!("{} could not start: {e}", paths::APP_NAME);
+        std::process::exit(1);
+    }
+}
