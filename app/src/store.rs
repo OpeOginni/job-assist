@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::paths::Paths;
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Default, Debug)]
 #[serde(default)]
 pub struct Profile {
     pub target_roles: Vec<String>,
@@ -16,22 +16,9 @@ pub struct Profile {
     pub seniority: String,
     pub companies: Vec<String>,
     pub avoid: Vec<String>,
-    /// Job sites searched through the person's browser: "linkedin", "indeed".
+    /// Job sites searched through the person's browser: "linkedin", "indeed". None until the
+    /// person ticks one on the Profile screen, beside the warning (DECISIONS.md, section 1a).
     pub sites: Vec<String>,
-}
-
-impl Default for Profile {
-    /// A new profile looks on both job sites; the person can untick them.
-    fn default() -> Profile {
-        Profile {
-            target_roles: Vec::new(),
-            locations: Vec::new(),
-            seniority: String::new(),
-            companies: Vec::new(),
-            avoid: Vec::new(),
-            sites: vec!["linkedin".into(), "indeed".into()],
-        }
-    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Default, Debug)]
@@ -140,11 +127,16 @@ pub fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T, String> {
 
 pub fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
     let text = serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;
+    write_text(path, &text)
+}
+
+/// Writes beside the target and renames, so a crash or quit never leaves half a file.
+pub fn write_text(path: &Path, text: &str) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
-    // Write beside the target and rename, so a crash never leaves half a file.
-    let tmp = path.with_extension("tmp");
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
     std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
     std::fs::rename(&tmp, path).map_err(|e| e.to_string())
 }
@@ -167,8 +159,8 @@ impl Paths {
     /// document can point at the exact line a claim comes from.
     pub fn save_cv(&self, text: &str) -> Result<(), String> {
         let numbered: String = text.lines().enumerate().map(|(i, line)| format!("[{}] {}\n", i + 1, line.trim_end())).collect();
-        std::fs::write(self.data.join("cv.txt"), text).map_err(|e| e.to_string())?;
-        std::fs::write(self.data.join("cv.md"), numbered).map_err(|e| e.to_string())
+        write_text(&self.data.join("cv.txt"), text)?;
+        write_text(&self.data.join("cv.md"), &numbered)
     }
 
     pub fn load_answers(&self) -> Vec<Answer> {
@@ -183,11 +175,21 @@ impl Paths {
     }
 
     pub fn save_job(&self, job: &Job) -> Result<(), String> {
+        if !crate::paths::job_id_ok(&job.id) {
+            return Err(format!("{:?} is not a job folder", job.id));
+        }
         write_json(&self.job_dir(&job.id).join("job.json"), job)
     }
 
+    /// The job in folder `id`. Its id is the folder's name, whatever `job.json` says, so a copied
+    /// or edited file can never point the app at another folder.
     pub fn load_job(&self, id: &str) -> Result<Job, String> {
-        read_json(&self.job_dir(id).join("job.json"))
+        if !crate::paths::job_id_ok(id) {
+            return Err(format!("{id:?} is not a job folder"));
+        }
+        let mut job: Job = read_json(&self.job_dir(id).join("job.json"))?;
+        job.id = id.to_owned();
+        Ok(job)
     }
 
     /// A free folder name for a new job: employer and role, or `Job` while they are unknown.
@@ -249,7 +251,7 @@ impl Paths {
         std::fs::write(self.job_dir(&job.id).join("Job posting.txt"), text).map_err(|e| e.to_string())
     }
 
-    fn load_seen(&self) -> Vec<String> {
+    pub fn load_seen(&self) -> Vec<String> {
         read_json(&self.data.join("seen.json")).unwrap_or_default()
     }
 
@@ -497,7 +499,7 @@ impl Paths {
         let Ok(entries) = std::fs::read_dir(self.data.join("jobs")) else { return Vec::new() };
         let mut jobs: Vec<(Job, Option<Score>)> = entries
             .flatten()
-            .filter_map(|entry| read_json::<Job>(&entry.path().join("job.json")).ok())
+            .filter_map(|entry| self.load_job(entry.file_name().to_str()?).ok())
             .map(|job| {
                 let score = self.load_score(&job.id).ok();
                 (job, score)
@@ -561,6 +563,38 @@ mod tests {
         assert_eq!(paths.load_job(&new).unwrap().id, new);
         assert_eq!(paths.load_answers()[0].job_id.as_deref(), Some(new.as_str()));
         assert_eq!(paths.rename_job(&mut job).unwrap(), None, "a readable name stays");
+    }
+
+    #[test]
+    fn job_ids_come_from_folders() {
+        let paths = temp_paths();
+        let real = Job { id: "Acme-Data-Analyst-0001".into(), title: "Data Analyst".into(), ..Job::default() };
+        paths.save_job(&real).unwrap();
+        let keep = paths.data.join("keep.txt");
+        std::fs::write(&keep, "the person's file").unwrap();
+        let outside = std::env::temp_dir().join(format!("jsa-outside-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&outside).unwrap();
+        // job.json files whose id points somewhere else, each in its own folder.
+        let bad = ["", "..", "../foo", outside.to_str().unwrap(), "Acme-Data-Analyst-0001"];
+        for (i, id) in bad.iter().enumerate() {
+            let dir = paths.job_dir(&format!("Bad-{i}"));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("job.json"), serde_json::to_string(&Job { id: (*id).into(), ..Job::default() }).unwrap()).unwrap();
+        }
+        let ids: Vec<String> = paths.load_jobs().into_iter().map(|(job, _)| job.id).collect();
+        assert_eq!(ids.len(), 6);
+        for (i, _) in bad.iter().enumerate() {
+            assert!(ids.contains(&format!("Bad-{i}")), "{ids:?}");
+        }
+        // A duplicated folder deletes only itself.
+        paths.remove_job("Bad-4").unwrap();
+        assert!(paths.job_dir("Acme-Data-Analyst-0001").exists() && !paths.job_dir("Bad-4").exists());
+        for id in ["", ".", "..", "../foo", "/tmp/x", outside.to_str().unwrap(), "a/b", "a\\b"] {
+            assert!(paths.remove_job(id).is_err(), "{id:?}");
+            assert!(paths.load_job(id).is_err(), "{id:?}");
+        }
+        assert!(keep.exists() && paths.data.join("jobs").exists() && outside.exists());
+        let _ = std::fs::remove_dir_all(&outside);
     }
 
     #[test]

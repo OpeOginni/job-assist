@@ -103,6 +103,32 @@ pub fn dedupe_key(url: &str) -> String {
     parsed.to_string()
 }
 
+/// Whether a job title can be at the person's level. Only a clear mismatch says no: a junior
+/// looking person skips "Senior", "Lead" or "Head of" titles, a senior one skips "Intern" or
+/// "Graduate" titles, and a title that names no level always fits. An empty or unknown level
+/// takes every title.
+pub fn seniority_fits(title: &str, seniority: &str) -> bool {
+    const EARLY: &[&str] = &["intern", "internship", "graduate", "grad", "junior", "jr", "entry", "trainee", "apprentice", "apprenticeship", "placement"];
+    const LATE: &[&str] = &["senior", "sr", "snr", "staff", "principal", "lead", "director", "vp", "svp", "evp", "head", "manager", "chief"];
+    const TOP: &[&str] = &["director", "vp", "svp", "evp", "head", "chief"];
+    let want = tokens(seniority);
+    let title = tokens(title);
+    let has = |list: &[&str]| title.iter().enumerate().any(|(i, w)| list.contains(&w.as_str()) && (w != "head" || title.get(i + 1).is_some_and(|n| n == "of")))
+        || title.windows(2).any(|p| p[0] == "vice" && p[1] == "president" && list.contains(&"vp"));
+    let wants = |list: &[&str]| want.iter().any(|w| list.contains(&w.as_str()));
+    if wants(EARLY) {
+        // "Junior Product Manager" names its level: it fits.
+        return has(EARLY) || !has(LATE);
+    }
+    if wants(LATE) {
+        return has(LATE) || !has(EARLY);
+    }
+    if want.iter().any(|w| matches!(w.as_str(), "mid" | "intermediate")) {
+        return !has(&["intern", "internship", "trainee", "apprentice", "apprenticeship"]) && !has(TOP);
+    }
+    true
+}
+
 fn is_tracking(key: &str) -> bool {
     let key = key.to_ascii_lowercase();
     key.starts_with("utm_")
@@ -116,6 +142,29 @@ fn is_tracking(key: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn seniority() {
+        for title in ["Senior Data Analyst", "Sr. Data Analyst", "Staff Engineer", "Principal Analyst", "Lead Analyst", "Director of Data", "VP, Analytics", "Vice President Data", "Head of Data", "Analytics Manager"] {
+            assert!(!seniority_fits(title, "junior"), "{title}");
+            assert!(!seniority_fits(title, "Entry level"), "{title}");
+            assert!(seniority_fits(title, "senior"), "{title}");
+        }
+        for title in ["Data Analyst Intern", "Graduate Data Analyst", "Junior Data Analyst", "Jr Analyst", "Data Analyst (Entry Level)"] {
+            assert!(!seniority_fits(title, "senior"), "{title}");
+            assert!(!seniority_fits(title, "Staff"), "{title}");
+            assert!(seniority_fits(title, "junior"), "{title}");
+        }
+        // No level in the title, or both: kept.
+        for title in ["Data Analyst", "Analyst II", "Junior Product Manager", "Forehead Designer", "Leader Board Analyst"] {
+            assert!(seniority_fits(title, "junior"), "{title}");
+        }
+        assert!(seniority_fits("Data Analyst", "senior"));
+        assert!(seniority_fits("Senior Data Analyst", ""));
+        assert!(seniority_fits("Data Analyst Intern", "whatever"));
+        assert!(seniority_fits("Senior Data Analyst", "mid"));
+        assert!(!seniority_fits("Data Analyst Intern", "mid") && !seniority_fits("Head of Data", "mid"));
+    }
 
     fn posting(title: &str, location: &str, remote: Option<bool>) -> Posting {
         Posting {

@@ -137,12 +137,10 @@ fn search_box(s: &State, t: &Look) -> El {
     col().key("search").w_full().child(
         look::input(&s.search_query, "Search your applications", "Search what you sent, your letters and the postings", On::Canvas)
             .leading(&icons::SEARCH)
-            .build(
-                |s: &mut State| {
-                    // Searches as the person types: the files are small and few.
-                    s.search_hits = s.paths.search(&s.search_query.text);
-                    &mut s.search_query
-                },
+            .build_live(
+                |s: &mut State| &mut s.search_query,
+                // Searches as the person types, once the text has changed: the files are small and few.
+                Box::new(|s: &mut State, _: &mut Tx| state::search(s)),
                 Some(Box::new(|s: &mut State, _: &mut Tx| state::search(s))),
                 t,
             ),
@@ -151,14 +149,15 @@ fn search_box(s: &State, t: &Look) -> El {
 
 /// The jobs whose files hold every word: the job, which file matched, and the words around it.
 fn results(s: &State, t: &Look) -> El {
-    let title = match s.search_hits.len() {
+    // Only hits whose job is still listed, so the count and the rows agree.
+    let hits: Vec<(&Job, &SearchHit)> = s.search_hits.iter().filter_map(|hit| s.jobs.iter().find(|(job, _)| job.id == hit.job_id).map(|(job, _)| (job, hit))).collect();
+    let title = match hits.len() {
         0 => "Nothing matches".to_owned(),
         1 => "1 job matches".to_owned(),
         n => format!("{n} jobs match"),
     };
     let mut rows = col().w_full();
-    for (i, hit) in s.search_hits.iter().enumerate() {
-        let Some((job, _)) = s.jobs.iter().find(|(job, _)| job.id == hit.job_id) else { continue };
+    for (i, (job, hit)) in hits.into_iter().enumerate() {
         if i > 0 {
             rows = rows.child(look::rule(t).mx(space::M));
         }

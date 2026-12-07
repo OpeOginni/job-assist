@@ -1,7 +1,6 @@
 //! Adding a CV from a file: pull the text out here, let the assistant tidy its lines, and keep its
 //! version only when it changed no words.
 
-use std::collections::HashMap;
 use std::io::Read;
 use std::path::Path;
 
@@ -12,15 +11,23 @@ use crate::paths::Paths;
 use crate::store::{Profile, read_json};
 
 pub const NO_TEXT: &str = "We couldn't read any text in that file. Try a Word file, or paste your CV here.";
+/// A CV is a few pages; anything larger is not one.
+const MAX_FILE: u64 = 20 * 1024 * 1024;
 
 /// The text of a PDF, Word (.docx) or plain text file.
 pub fn extract(path: &Path) -> Result<String, String> {
     let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    if !matches!(ext.as_str(), "pdf" | "docx" | "txt" | "md") {
+        return Err("Choose a PDF, a Word file (.docx) or a text file.".into());
+    }
+    let size = std::fs::metadata(path).map_err(|e| format!("Could not read {}: {e}", path.display()))?.len();
+    if size > MAX_FILE {
+        return Err("That file is larger than 20 MB, too large for a CV. Try a smaller copy, or paste your CV here.".into());
+    }
     let text = match ext.as_str() {
         "pdf" => pdf_extract::extract_text(path).map_err(|_| NO_TEXT.to_owned())?,
         "docx" => docx_text(path)?,
-        "txt" | "md" => std::fs::read_to_string(path).map_err(|e| format!("Could not read {}: {e}", path.display()))?,
-        _ => return Err("Choose a PDF, a Word file (.docx) or a text file.".into()),
+        _ => decode_text(&std::fs::read(path).map_err(|e| format!("Could not read {}: {e}", path.display()))?),
     };
     if text.split_whitespace().next().is_none() {
         return Err(NO_TEXT.into());
@@ -28,32 +35,85 @@ pub fn extract(path: &Path) -> Result<String, String> {
     Ok(text)
 }
 
-/// The text of `word/document.xml`: the `w:t` runs, a line break per paragraph.
+/// A text file's characters: UTF-8, UTF-16 with a byte-order mark, else Windows-1252.
+fn decode_text(bytes: &[u8]) -> String {
+    let utf16 = |bytes: &[u8], word: fn([u8; 2]) -> u16| String::from_utf16_lossy(&bytes.as_chunks::<2>().0.iter().map(|&c| word(c)).collect::<Vec<_>>());
+    match bytes {
+        [0xEF, 0xBB, 0xBF, rest @ ..] => String::from_utf8_lossy(rest).into_owned(),
+        [0xFF, 0xFE, rest @ ..] => utf16(rest, u16::from_le_bytes),
+        [0xFE, 0xFF, rest @ ..] => utf16(rest, u16::from_be_bytes),
+        _ => match std::str::from_utf8(bytes) {
+            Ok(text) => text.to_owned(),
+            Err(_) => bytes.iter().map(|&b| windows_1252(b)).collect(),
+        },
+    }
+}
+
+fn windows_1252(b: u8) -> char {
+    const HIGH: [char; 32] = [
+        '€', '\u{81}', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\u{8d}', 'Ž', '\u{8f}', '\u{90}', '‘', '’', '“', '”', '•', '–', '—', '˜', '™',
+        'š', '›', 'œ', '\u{9d}', 'ž', 'Ÿ',
+    ];
+    match b {
+        0x80..=0x9F => HIGH[(b - 0x80) as usize],
+        _ => b as char,
+    }
+}
+
+/// The text of the headers (contact details often sit there), then `word/document.xml`: the
+/// `w:t` runs, a line break per paragraph.
 fn docx_text(path: &Path) -> Result<String, String> {
     let unreadable = |_| "That Word file could not be opened. Save it again as .docx, or paste your CV here.".to_owned();
     let file = std::fs::File::open(path).map_err(|e| format!("Could not read {}: {e}", path.display()))?;
     let mut zip = zip::ZipArchive::new(file).map_err(unreadable)?;
-    let mut xml = String::new();
-    zip.by_name("word/document.xml").map_err(unreadable)?.read_to_string(&mut xml).map_err(|e| e.to_string())?;
-    Ok(document_xml_text(&xml))
+    let mut headers: Vec<String> = zip
+        .file_names()
+        .filter(|n| n.strip_prefix("word/header").and_then(|r| r.strip_suffix(".xml")).is_some_and(|r| r.chars().all(|c| c.is_ascii_digit())))
+        .map(str::to_owned)
+        .collect();
+    headers.sort();
+    let mut out = String::new();
+    let mut read = |name: &str| -> Result<String, String> {
+        let mut xml = String::new();
+        zip.by_name(name).map_err(unreadable)?.read_to_string(&mut xml).map_err(|e| e.to_string())?;
+        Ok(document_xml_text(&xml))
+    };
+    let mut seen = Vec::new();
+    for name in &headers {
+        let text = read(name)?;
+        // The first, even and odd page headers often say the same.
+        if !text.trim().is_empty() && !seen.contains(&text) {
+            out.push_str(&text);
+            seen.push(text);
+        }
+    }
+    out.push_str(&read("word/document.xml")?);
+    Ok(out)
 }
 
 fn document_xml_text(xml: &str) -> String {
     let mut out = String::new();
     let mut in_text = false;
+    // Inside `<mc:Fallback>`: a copy of the content just before it, for older Word versions.
+    let mut fallback = 0usize;
     let mut rest = xml;
     while let Some(open) = rest.find('<') {
-        if in_text {
+        if in_text && fallback == 0 {
             out.push_str(&unescape(&rest[..open]));
         }
         let Some(close) = rest[open..].find('>') else { break };
         let tag = &rest[open + 1..open + close];
-        let name = tag.trim_start_matches('/').split([' ', '/']).next().unwrap_or_default();
+        let closing = tag.starts_with('/');
+        let empty = tag.ends_with('/');
+        let name = tag.trim_start_matches('/').split(|c: char| c.is_ascii_whitespace() || c == '/').next().unwrap_or_default();
         match name {
-            "w:t" => in_text = !tag.starts_with('/') && !tag.ends_with('/'),
-            "w:tab" => out.push('\t'),
-            "w:br" | "w:cr" => out.push('\n'),
-            "w:p" if tag.starts_with('/') => out.push('\n'),
+            "mc:Fallback" if closing => fallback = fallback.saturating_sub(1),
+            "mc:Fallback" if !empty => fallback += 1,
+            _ if fallback > 0 => {}
+            "w:t" => in_text = !closing && !empty,
+            "w:tab" if !closing => out.push('\t'),
+            "w:br" | "w:cr" if !closing => out.push('\n'),
+            "w:p" if closing => out.push('\n'),
             _ => {}
         }
         rest = &rest[open + close + 1..];
@@ -61,35 +121,129 @@ fn document_xml_text(xml: &str) -> String {
     out
 }
 
+/// XML text with its entities and character references decoded.
 fn unescape(text: &str) -> String {
-    text.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&")
-}
-
-/// Words for the check: split on white space, bullet marks stripped, empty ones dropped.
-fn words(text: &str) -> HashMap<&str, usize> {
-    const BULLETS: &[char] = &['•', '●', '▪', '◦', '·', '‣', '∙', '○', '■', '□', '►', '➢', '✓', '*', '-', '–', '—', '\u{f0b7}', '\u{f0a7}'];
-    let mut counts = HashMap::new();
-    for word in text.split_whitespace().map(|w| w.trim_matches(BULLETS)).filter(|w| !w.is_empty()) {
-        *counts.entry(word).or_insert(0) += 1;
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find('&') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let decoded = rest.find(';').filter(|&end| end <= 12).and_then(|end| {
+            let c = match &rest[1..end] {
+                "lt" => '<',
+                "gt" => '>',
+                "quot" => '"',
+                "apos" => '\'',
+                "amp" => '&',
+                name => {
+                    let n = name.strip_prefix("#x").or_else(|| name.strip_prefix("#X")).map(|h| u32::from_str_radix(h, 16));
+                    let n = n.or_else(|| name.strip_prefix('#').map(str::parse::<u32>))?.ok()?;
+                    char::from_u32(n)?
+                }
+            };
+            Some((c, end))
+        });
+        match decoded {
+            Some((c, end)) => {
+                out.push(c);
+                rest = &rest[end + 1..];
+            }
+            None => {
+                out.push('&');
+                rest = &rest[1..];
+            }
+        }
     }
-    counts
+    out.push_str(rest);
+    out
 }
 
-/// Every word of `tidy` occurs in `raw` at least as often: nothing was added or changed.
+/// Words for the check: split on white space, bullet marks stripped, empty ones dropped. A minus
+/// sign stays when a digit follows it ("-5%").
+fn words(text: &str) -> Vec<&str> {
+    const BULLETS: &[char] = &['•', '●', '▪', '◦', '·', '‣', '∙', '○', '■', '□', '►', '➢', '✓', '*', '-', '–', '—', '\u{f0b7}', '\u{f0a7}'];
+    text.split_whitespace()
+        .map(|w| {
+            let mut w = w.trim_end_matches(BULLETS);
+            while let Some(c) = w.chars().next().filter(|c| BULLETS.contains(c)) {
+                if c == '-' && w[1..].starts_with(|d: char| d.is_ascii_digit()) {
+                    break;
+                }
+                w = &w[c.len_utf8()..];
+            }
+            w
+        })
+        .filter(|w| !w.is_empty())
+        .collect()
+}
+
+/// The tidy CV is the raw text with only line breaks moved: its words appear in `raw` in the same
+/// order, unchanged, and at least nine in ten of the raw letters are kept (page numbers and
+/// repeated headers may go). A word run together in the file may be split ("EXPERIENCEData"), and
+/// one broken by a hyphen at a line end may be joined ("manage-" "ment").
 pub fn same_words(tidy: &str, raw: &str) -> bool {
-    let have = words(raw);
-    words(tidy).into_iter().all(|(word, n)| have.get(word).is_some_and(|&m| m >= n))
+    let raw = words(raw);
+    let total: usize = raw.iter().map(|w| w.len()).sum();
+    let mut kept = 0;
+    // The raw word being read, and what is left of it after a split.
+    let (mut i, mut cur) = (0, raw.first().copied().unwrap_or_default());
+    let tidy = words(tidy);
+    for (n, &t) in tidy.iter().enumerate() {
+        let split = cur.len() < raw.get(i).map_or(0, |w| w.len());
+        // Where `t` is found: the raw word it ends in, what is left of that word, letters kept.
+        let mut found = None;
+        for j in i..raw.len() {
+            let w = if j == i { cur } else { raw[j] };
+            if w == t {
+                found = Some((j + 1, "", t.len()));
+                break;
+            }
+            // A split: the rest of the raw word must be where the next tidy word starts.
+            if let Some(rest) = w.strip_prefix(t).filter(|r| !r.is_empty())
+                && tidy.get(n + 1).is_some_and(|next| rest.starts_with(next) || next.starts_with(rest))
+            {
+                found = Some((j, rest, t.len()));
+                break;
+            }
+            if let Some(mut left) = t.strip_prefix(w) {
+                let mut k = j;
+                while !left.is_empty() && k + 1 < raw.len() {
+                    k += 1;
+                    match left.strip_prefix(raw[k]).or_else(|| left.strip_prefix('-').and_then(|l| l.strip_prefix(raw[k]))) {
+                        Some(l) => left = l,
+                        None => break,
+                    }
+                }
+                if left.is_empty() && k > j {
+                    found = Some((k + 1, "", w.len() + raw[j + 1..=k].iter().map(|w| w.len()).sum::<usize>()));
+                    break;
+                }
+            }
+            // What is left of a split word is the next word: it cannot be skipped.
+            if split {
+                return false;
+            }
+        }
+        let Some((next, rest, letters)) = found else { return false };
+        kept += letters;
+        i = next;
+        cur = if rest.is_empty() { raw.get(i).copied().unwrap_or_default() } else { rest };
+    }
+    kept * 10 >= total * 9
 }
 
-/// What a CV import produced: the CV text to show, and the profile with empty fields filled.
+/// What a CV import produced: the CV text to show, the profile with empty fields filled, and
+/// which of roles, locations and level the import filled.
 pub struct Imported {
     pub cv: String,
     pub profile: Profile,
+    pub filled: [bool; 3],
 }
 
 /// Saves the raw text, has the assistant tidy it (`ja-profile`), keeps the tidy version only when
 /// it passes [`same_words`], saves the CV and fills the profile fields that are still empty.
-/// The conversation is deleted at the end: it belongs to no job.
+/// When the assistant says the text is not a CV, nothing is saved. The conversation is deleted at
+/// the end: it belongs to no job.
 pub fn import_cv(client: Option<&Client>, model: Option<&str>, paths: &Paths, raw: &str) -> Result<Imported, String> {
     std::fs::write(paths.data.join("cv.raw.txt"), raw).map_err(|e| e.to_string())?;
     let _ = std::fs::remove_file(paths.data.join("profile.suggested.json"));
@@ -100,33 +254,50 @@ pub fn import_cv(client: Option<&Client>, model: Option<&str>, paths: &Paths, ra
         }),
         _ => None,
     };
+    finish_cv(paths, raw, tidy)
+}
+
+/// What [`import_cv`] does once the assistant is done: `tidy` is its `cv.tidy.txt`, when it wrote one.
+fn finish_cv(paths: &Paths, raw: &str, tidy: Option<String>) -> Result<Imported, String> {
+    let suggested = read_json::<serde_json::Value>(&paths.data.join("profile.suggested.json")).ok();
+    if let Some(error) = suggested.as_ref().and_then(|v| v["error"].as_str()) {
+        return Err(format!("That doesn't look like a CV: {}", error.trim()));
+    }
     let tidied = tidy.as_deref().is_some_and(|t| t.split_whitespace().next().is_some() && same_words(t, raw));
     let cv = if tidied { tidy.unwrap_or_default() } else { raw.to_owned() };
     let cv = cv.trim().to_owned();
     paths.save_cv(&cv)?;
 
     let mut profile = paths.load_profile();
-    if let Ok(suggested) = read_json::<Profile>(&paths.data.join("profile.suggested.json")) {
-        if profile.target_roles.is_empty() {
+    let mut filled = [false; 3];
+    if let Some(suggested) = suggested.and_then(|v| serde_json::from_value::<Profile>(v).ok()) {
+        if profile.target_roles.is_empty() && !suggested.target_roles.is_empty() {
             profile.target_roles = suggested.target_roles;
+            filled[0] = true;
         }
-        if profile.locations.is_empty() {
+        if profile.locations.is_empty() && !suggested.locations.is_empty() {
             profile.locations = suggested.locations;
+            filled[1] = true;
         }
-        if profile.seniority.trim().is_empty() {
+        if profile.seniority.trim().is_empty() && !suggested.seniority.trim().is_empty() {
             profile.seniority = suggested.seniority;
+            filled[2] = true;
         }
-        paths.save_profile(&profile)?;
+        if filled.contains(&true) {
+            paths.save_profile(&profile)?;
+        }
     }
     if !tidied {
         eprintln!("The CV is kept as the file gave it: the tidied version changed words or was missing.");
     }
-    Ok(Imported { cv, profile })
+    Ok(Imported { cv, profile, filled })
 }
 
-/// Runs `ja-profile` and returns the `cv.txt` it wrote.
+/// Runs `ja-profile` and returns the `cv.tidy.txt` it wrote. `cv.txt` stays as it is until the
+/// result is checked and saved.
 fn tidy(client: &Client, model: &str, paths: &Paths) -> Result<Option<String>, String> {
-    let _ = std::fs::remove_file(paths.data.join("cv.txt"));
+    let out = paths.data.join("cv.tidy.txt");
+    let _ = std::fs::remove_file(&out);
     let session = client.create_session_as(AGENT, "Read a new CV", model, json!({ "kind": "import" }))?;
     let result = (|| {
         client.prompt(&session, "Read the new CV.", "ja-profile")?;
@@ -134,9 +305,10 @@ fn tidy(client: &Client, model: &str, paths: &Paths) -> Result<Option<String>, S
         if client.outcome(&session)? != "succeeded" {
             return Ok(None);
         }
-        Ok(std::fs::read_to_string(paths.data.join("cv.txt")).ok())
+        Ok(std::fs::read_to_string(&out).ok())
     })();
     let _ = client.delete_session(&session);
+    let _ = std::fs::remove_file(&out);
     result
 }
 
@@ -195,5 +367,106 @@ mod tests {
     #[test]
     fn rejects_unknown_files() {
         assert!(extract(Path::new("cv.odt")).is_err());
+    }
+
+    #[test]
+    fn word_check_keeps_most_words() {
+        let raw = (1..=50).map(|i| format!("word{i}")).collect::<Vec<_>>().join(" ");
+        assert!(same_words(&raw, &raw));
+        assert!(!same_words("word1 word2 word3 word4 word5", &raw), "a truncated CV");
+        let most: String = raw.split(' ').filter(|w| *w != "word50" && *w != "word49").collect::<Vec<_>>().join("\n");
+        assert!(same_words(&most, &raw), "a page number or two may go");
+    }
+
+    #[test]
+    fn word_check_keeps_signs() {
+        let raw = "Cut costs by -5% in 2023";
+        assert!(same_words("Cut costs by -5% in 2023", raw));
+        assert!(!same_words("Cut costs by 5% in 2023", raw), "a sign flip");
+        assert!(same_words("Built it\nSQL", "- Built it\n• SQL"), "bullet marks still go");
+    }
+
+    #[test]
+    fn word_check_allows_line_breaks() {
+        assert!(same_words("EXPERIENCE\nData Analyst, Acme", "EXPERIENCEData Analyst, Acme"), "a split");
+        assert!(same_words("Led change management for 4 teams", "Led change manage-\nment for 4 teams"), "a hyphen join");
+        assert!(same_words("Co-founder of a club", "Co-\nfounder of a club"), "a real hyphen kept");
+        assert!(!same_words("Led 5 teams", "Led 50 teams"), "a split that drops a digit");
+        assert!(same_words("Data skills: Database design", "Data skills: Database design"));
+    }
+
+    fn temp_paths() -> Paths {
+        let root = std::env::temp_dir().join(format!("jsa-import-{}", uuid::Uuid::new_v4().simple()));
+        let paths = Paths { data: root.join("data"), oc_config: root.join("c"), oc_home: root.join("h"), logs: root.join("l") };
+        paths.ensure().unwrap();
+        paths
+    }
+
+    #[test]
+    fn not_a_cv_saves_nothing() {
+        let paths = temp_paths();
+        paths.save_cv("Amara Okafor\nTeacher").unwrap();
+        std::fs::write(paths.data.join("profile.suggested.json"), r#"{"error": "This is a shopping list."}"#).unwrap();
+        let err = finish_cv(&paths, "eggs milk bread", None).err().unwrap();
+        assert!(err.contains("shopping list"), "{err}");
+        assert_eq!(paths.load_cv(), "Amara Okafor\nTeacher");
+    }
+
+    #[test]
+    fn import_fills_only_empty_fields() {
+        let paths = temp_paths();
+        let mut profile = Profile { locations: vec!["Lagos".into()], ..Profile::default() };
+        paths.save_profile(&profile).unwrap();
+        std::fs::write(paths.data.join("profile.suggested.json"), r#"{"target_roles": ["Data Analyst"], "locations": ["Abuja"], "seniority": ""}"#).unwrap();
+        let done = finish_cv(&paths, "Amara Okafor\nTeacher", Some("Amara Okafor\nTeacher".into())).unwrap();
+        assert_eq!(done.filled, [true, false, false]);
+        profile.target_roles = vec!["Data Analyst".into()];
+        assert_eq!((done.profile.target_roles, done.profile.locations), (profile.target_roles, profile.locations));
+        assert_eq!(paths.load_cv(), "Amara Okafor\nTeacher");
+    }
+
+    #[test]
+    fn text_files_in_other_encodings() {
+        let mut le = vec![0xFF, 0xFE];
+        le.extend("Zoë – CV".encode_utf16().flat_map(u16::to_le_bytes));
+        assert_eq!(decode_text(&le), "Zoë – CV");
+        let mut be = vec![0xFE, 0xFF];
+        be.extend("Zoë – CV".encode_utf16().flat_map(u16::to_be_bytes));
+        assert_eq!(decode_text(&be), "Zoë – CV");
+        assert_eq!(decode_text(b"Zo\xEB \x96 \x93CV\x94"), "Zoë – “CV”");
+        assert_eq!(decode_text("\u{feff}Zoë".as_bytes()), "Zoë");
+        let dir = temp_paths().data;
+        std::fs::write(dir.join("cv.txt"), b"Ren\xE9e Dupont").unwrap();
+        assert_eq!(extract(&dir.join("cv.txt")).unwrap(), "Renée Dupont");
+    }
+
+    #[test]
+    fn large_files_are_refused() {
+        let path = temp_paths().data.join("huge.txt");
+        std::fs::File::create(&path).unwrap().set_len(MAX_FILE + 1).unwrap();
+        assert!(extract(&path).unwrap_err().contains("20 MB"));
+    }
+
+    #[test]
+    fn docx_details() {
+        let fallback = r#"<w:p><mc:AlternateContent><mc:Choice><w:t>Box</w:t></mc:Choice><mc:Fallback><w:pict><w:t>Box</w:t></w:pict></mc:Fallback></mc:AlternateContent></w:p>"#;
+        assert_eq!(document_xml_text(fallback), "Box\n", "text boxes once");
+        assert_eq!(document_xml_text("<w:p><w:t>a</w:t><w:br></w:br><w:t>b</w:t><w:tab></w:tab><w:t>c</w:t><w:cr></w:cr></w:p>"), "a\nb\tc\n\n");
+        assert_eq!(document_xml_text("<w:p><w:t\nxml:space=\"preserve\">a b</w:t><w:t\txml:space=\"preserve\"> c</w:t></w:p>"), "a b c\n");
+        assert_eq!(document_xml_text("<w:p><w:t>2018 &#8211; 2024 &#x2013; &amp;lt; &#xZZ; &amp;</w:t></w:p>"), "2018 – 2024 – &lt; &#xZZ; &\n");
+    }
+
+    #[test]
+    fn docx_headers_come_first() {
+        use std::io::Write;
+        let path = temp_paths().data.join("cv.docx");
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+        let options = zip::write::SimpleFileOptions::default();
+        for (name, text) in [("word/document.xml", "Experience"), ("word/header2.xml", "amara@example.com"), ("word/header1.xml", "Amara Okafor"), ("word/header3.xml", "Amara Okafor")] {
+            zip.start_file(name, options).unwrap();
+            zip.write_all(format!("<w:hdr><w:p><w:t>{text}</w:t></w:p></w:hdr>").as_bytes()).unwrap();
+        }
+        zip.finish().unwrap();
+        assert_eq!(extract(&path).unwrap(), "Amara Okafor\namara@example.com\nExperience\n");
     }
 }

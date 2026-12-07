@@ -468,6 +468,27 @@ impl Input<'_> {
         submit: Option<Submit<S>>,
         t: &Look,
     ) -> El {
+        self.build_with(get, submit, None, t)
+    }
+
+    /// Like [`Self::build`], with `change` called after every edit, once the text has changed.
+    pub fn build_live<S: 'static>(
+        self,
+        get: impl for<'b> Fn(&'b mut S) -> &'b mut TextEdit + 'static,
+        change: Submit<S>,
+        submit: Option<Submit<S>>,
+        t: &Look,
+    ) -> El {
+        self.build_with(get, submit, Some(change), t)
+    }
+
+    fn build_with<S: 'static>(
+        self,
+        get: impl for<'b> Fn(&'b mut S) -> &'b mut TextEdit + 'static,
+        submit: Option<Submit<S>>,
+        change: Option<Submit<S>>,
+        t: &Look,
+    ) -> El {
         let mut field = TextInput::new(self.edit)
             .plain()
             .width(None)
@@ -481,6 +502,9 @@ impl Input<'_> {
         }
         if let Some(f) = submit {
             field = field.on_submit(move |s: &mut S, tx: &mut Tx| f(s, tx));
+        }
+        if let Some(f) = change {
+            field = field.on_change(move |s: &mut S, tx: &mut Tx| f(s, tx));
         }
         let pad_l = if self.leading.is_some() { 4.0 } else { 6.0 };
         let mut frame = field_frame(self.on, t).child(
