@@ -30,3 +30,10 @@ accesskit_unix = { git = "https://github.com/anomalyco/rune", rev = "a6a4541d86e
 
 [profile.release]
 strip = true
+
+# Keep debug builds small: line numbers for our own code, no debug info for dependencies.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
