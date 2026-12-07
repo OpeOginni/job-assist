@@ -296,7 +296,7 @@ fn detail_header(s: &State, job: &Job, score: Option<&Score>, t: &Look) -> El {
                 .child(look::secondary("Open the posting", On::Sheet).icon(&icons::EXTERNAL_LINK).small().build(t).key("open-posting").on_press_tx(move |_: &mut State, tx: &mut Tx| {
                     let _ = tx.open_url(&url);
                 }))
-                .children(can_recheck.then(|| look::quiet("Check it again").icon(&icons::REFRESH_CW).small().build(t).key("recheck").on_press(move |s: &mut State| state::score_job(s, &id))))
+                .children(can_recheck.then(|| look::secondary("Check it again", On::Sheet).icon(&icons::REFRESH_CW).small().build(t).key("recheck").on_press(move |s: &mut State| state::score_job(s, &id))))
                 .children(housekeeping(s, job, t)),
         )
 }
@@ -564,17 +564,17 @@ fn find_lines(s: &State, t: &Look) -> Vec<El> {
     vec![col().key("find-lines").w_full().gap(6.0).children(out)]
 }
 
-/// Pin, open the folder, say where it stands, delete: quiet tools beside the posting link.
+/// Pin, open the folder, say where it stands, delete: secondary buttons beside the posting link.
 fn housekeeping(s: &State, job: &Job, t: &Look) -> Vec<El> {
     let (pin, folder, menu, delete) = (job.id.clone(), job.id.clone(), job.id.clone(), job.id.clone());
     let menu_open = s.status_menu.as_deref() == Some(job.id.as_str());
     vec![
-        look::quiet(if job.pinned { "Unpin" } else { "Pin" }).icon(&icons::PIN).small().build(t).key("pin").on_press(move |s: &mut State| state::toggle_pin(s, &pin)),
-        look::quiet("Where it stands").icon(&icons::FLAG).small().build(t).key("status").on_press(move |s: &mut State| {
+        look::secondary(if job.pinned { "Unpin" } else { "Pin" }, On::Sheet).icon(&icons::PIN).small().build(t).key("pin").on_press(move |s: &mut State| state::toggle_pin(s, &pin)),
+        look::secondary("Where it stands", On::Sheet).icon(&icons::FLAG).small().build(t).key("status").on_press(move |s: &mut State| {
             s.status_menu = if menu_open { None } else { Some(menu.clone()) };
         }),
-        look::quiet("Open folder").icon(&icons::FOLDER_OPEN).small().build(t).key("folder").on_press(move |s: &mut State| state::reveal_job(s, &folder)),
-        look::quiet("Delete this application").icon(&icons::TRASH_2).small().build(t).key("delete").on_press(move |s: &mut State| s.confirm_delete = Some(delete.clone())),
+        look::secondary("Open folder", On::Sheet).icon(&icons::FOLDER_OPEN).small().build(t).key("folder").on_press(move |s: &mut State| state::reveal_job(s, &folder)),
+        look::secondary("Delete this application", On::Sheet).icon(&icons::TRASH_2).small().build(t).key("delete").on_press(move |s: &mut State| s.confirm_delete = Some(delete.clone())),
     ]
 }
 

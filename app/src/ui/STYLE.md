@@ -28,8 +28,7 @@ The app is a well-set document about your job search: warm paper, a few white sh
 
 - `sheet`: the one raised surface. A screen's detail, a question, a group of fields.
 - `primary`: filled ink; the one next step on a screen or sheet.
-- `secondary(On::Canvas | On::Sheet)`: white + hairline + small shadow on the canvas; the well on a sheet.
-- `quiet`: text and icon; the well on hover. Minor actions (Check it again, Dismiss).
+- `secondary(On::Canvas | On::Sheet)`: white + hairline + small shadow on the canvas; the well + hairline on a sheet. Every button has a visible fill and edge at rest.
 - `choice`: an answer option. Filled and outlined at rest; picked turns cobalt with a filled ring and a check.
 - `input`, `text_area`: kit editing in our frame. Well on a sheet, white on the canvas, cobalt ring on focus.
 - `chip`: tinted status, never pressable. `figure_chip` for a score in a list.

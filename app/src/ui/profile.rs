@@ -54,7 +54,7 @@ pub fn page(s: &State, t: &Look) -> El {
         .child(targets)
         .child(employers(s, t))
         .child(sites(s, t))
-        .child(row().w_full().child(look::quiet("Open my folder").icon(&icons::FOLDER_OPEN).small().build(t).on_press(|s: &mut State| state::reveal_data(s))));
+        .child(row().w_full().child(look::secondary("Open my folder", On::Canvas).icon(&icons::FOLDER_OPEN).small().build(t).on_press(|s: &mut State| state::reveal_data(s))));
     col().key("profile-page").w_full().h_full().min_h(0.0).child(look::scroll_area("profile-scroll", content, t))
 }
 

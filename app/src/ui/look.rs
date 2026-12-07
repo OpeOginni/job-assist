@@ -330,11 +330,9 @@ pub enum Kind {
     Primary,
     /// Everything else that is a button.
     Secondary,
-    /// Text and icon only; the well shows on hover.
-    Quiet,
 }
 
-/// A button. Build with [`primary`], [`secondary`] or [`quiet`], then `.icon`, `.small`, and
+/// A button. Build with [`primary`] or [`secondary`], then `.icon`, `.small`, and
 /// `.press`/`.press_tx`/`.busy`.
 pub struct Button {
     label: String,
@@ -353,10 +351,6 @@ pub fn primary(label: impl Into<String>) -> Button {
 
 pub fn secondary(label: impl Into<String>, on: On) -> Button {
     Button { label: label.into(), kind: Kind::Secondary, on, icon: None, trailing: false, small: false, busy: false, disabled: false }
-}
-
-pub fn quiet(label: impl Into<String>) -> Button {
-    Button { label: label.into(), kind: Kind::Quiet, on: On::Sheet, icon: None, trailing: false, small: false, busy: false, disabled: false }
 }
 
 impl Button {
@@ -394,7 +388,6 @@ impl Button {
             (Kind::Primary, _) => (c.on_ink, c.ink, c.ink_hover, c.ink_press),
             (Kind::Secondary, On::Canvas) => (c.ink, c.sheet, c.sheet, c.well),
             (Kind::Secondary, On::Sheet) => (c.ink, c.well, c.well_hover, c.well_press),
-            (Kind::Quiet, _) => (c.ink, c.well.alpha(0.0), c.well, c.well_press),
         };
         let mark = if self.busy {
             Some(spinner(icon_size, fg, t))
@@ -406,15 +399,18 @@ impl Button {
             .role("button")
             .label(self.label)
             .h(h)
-            .px(if self.kind == Kind::Quiet { space::M.min(px) } else { px })
+            .px(px)
             .gap(space::S)
             .center()
             .self_start()
             .radius(radius::CONTROL)
             .fill(fill);
         b = if self.trailing { b.child(label).children(mark) } else { b.children(mark).child(label) };
-        if self.kind == Kind::Secondary && self.on == On::Canvas {
-            b = lift(b.border(1.0, c.line), t, 0.8).hover_border(c.line_strong);
+        if self.kind == Kind::Secondary {
+            b = match self.on {
+                On::Canvas => lift(b.border(1.0, c.line), t, 0.8).hover_border(c.line_strong),
+                On::Sheet => b.border(1.0, c.line).hover_border(c.line_strong),
+            };
         }
         if self.busy {
             return b.aria_disabled(true);

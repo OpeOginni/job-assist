@@ -48,7 +48,7 @@ fn notices(s: &State, t: &Look) -> Vec<El> {
         )));
     }
     if let Some(e) = &s.error {
-        let close = look::quiet("Dismiss").icon(&icons::X).small().build(t).on_press(|s: &mut State| s.error = None);
+        let close = look::secondary("Dismiss", On::Sheet).icon(&icons::X).small().build(t).on_press(|s: &mut State| s.error = None);
         out.push(
             look::sheet(t)
                 .key("error")
