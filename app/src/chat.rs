@@ -71,13 +71,34 @@ struct Settings {
 /// `default`. `JSA_MODEL` (test runs) always wins.
 pub fn chosen_model(client: &Client, default: Option<String>) -> (Option<String>, Vec<(String, String)>) {
     let Some(default) = default else { return (None, Vec::new()) };
-    let models = client.models().unwrap_or_default();
+    let models = newest_models(client.models().unwrap_or_default());
     let picked: Option<String> = read_json::<Settings>(&Paths::new().data.join("settings.json")).ok().and_then(|s| s.model);
     let model = match picked {
         Some(m) if std::env::var_os("JSA_MODEL").is_none() && models.iter().any(|(id, _)| *id == m) => m,
         _ => default,
     };
     (Some(model), models)
+}
+
+/// Only the newest version of each model: "gpt-6.2-sol" hides "gpt-6.1-sol" and "gpt-6-sol",
+/// while "gpt-6.2-sol-fast" is a model of its own. Ids that do not read as name-version-family
+/// are kept as they are. Order is kept.
+pub fn newest_models(models: Vec<(String, String)>) -> Vec<(String, String)> {
+    fn split(id: &str) -> Option<(Vec<u32>, &str, &str)> {
+        let (maker, rest) = id.split_once('-')?;
+        let (version, family) = rest.split_once('-')?;
+        let parts: Option<Vec<u32>> = version.split('.').map(|p| p.parse().ok()).collect();
+        Some((parts?, maker, family))
+    }
+    let newer = |a: &[u32], b: &[u32]| a > b;
+    models
+        .iter()
+        .filter(|(id, _)| match split(id) {
+            None => true,
+            Some((v, maker, family)) => !models.iter().any(|(other, _)| split(other).is_some_and(|(w, m, f)| m == maker && f == family && newer(&w, &v))),
+        })
+        .cloned()
+        .collect()
 }
 
 /// The person picked a model: used for everything the assistant does from now on, and kept.
@@ -584,6 +605,15 @@ mod tests {
         assert_eq!(s.screen, state::Screen::Jobs);
         assert_eq!(s.chat_messages.len(), 2);
         assert_eq!(paths.load_jobs().len(), 1);
+    }
+
+    #[test]
+    fn only_the_newest_of_each_model() {
+        let list = |ids: &[&str]| ids.iter().map(|id| (id.to_string(), id.to_string())).collect::<Vec<_>>();
+        let kept = newest_models(list(&["gpt-6.2-sol", "gpt-6.2-sol-fast", "gpt-6.1-terra", "gpt-6.1-sol", "gpt-6-luna", "gpt-6-sol", "gpt-5.6-luna", "gpt-5.6-luna-fast", "o4-mini"]));
+        let ids: Vec<&str> = kept.iter().map(|(id, _)| id.as_str()).collect();
+        assert_eq!(ids, vec!["gpt-6.2-sol", "gpt-6.2-sol-fast", "gpt-6.1-terra", "gpt-6-luna", "gpt-5.6-luna-fast", "o4-mini"]);
+        assert_eq!(newest_models(list(&["gpt-6.10-sol", "gpt-6.9-sol"])), list(&["gpt-6.10-sol"]));
     }
 
     #[test]
