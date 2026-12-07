@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+# Downloads the pinned helper programs the app ships with and checks their SHA-256.
+#   scripts/fetch-sidecars.sh [aarch64-apple-darwin | x86_64-pc-windows-msvc]
+# Writes sidecars/<target>/opencode[.exe] and browse[.exe]. Runs on macOS and in Git Bash on Windows.
+set -euo pipefail
+
+OPENCODE_VERSION=2.4.5
+BROWSE_VERSION=0.3.1
+
+root="$(cd "$(dirname "$0")/.." && pwd)"
+target="${1:-}"
+if [ -z "$target" ]; then
+  case "$(uname -s)" in
+    Darwin) target=aarch64-apple-darwin ;;
+    MINGW*|MSYS*|CYGWIN*) target=x86_64-pc-windows-msvc ;;
+    *) echo "Pass a target: aarch64-apple-darwin or x86_64-pc-windows-msvc" >&2; exit 1 ;;
+  esac
+fi
+
+# OpenCode's Windows build uses the "baseline" variant: it runs on every x64 CPU, including the
+# older and budget ones without AVX2, and the engine is network-bound, so the faster build gains nothing.
+# Browse's native builds are on npm, not in its GitHub release, so their hashes are pinned here
+# (they match npm's published sha512 integrity for the same files).
+case "$target" in
+  aarch64-apple-darwin)
+    opencode_asset=opencode-darwin-arm64.zip
+    browse_pkg=browse-darwin-arm64
+    browse_sha=f0c1fd235248db78f601cf52c1a9d49fdd59ac5f2a80c27a2c84b98e1df02ad8
+    exe= ;;
+  x86_64-pc-windows-msvc)
+    opencode_asset=opencode-windows-x64-baseline.zip
+    browse_pkg=browse-windows-x64
+    browse_sha=abbb885a3da379f37cc60f6f679e7334505e057c64f93797bde8c3ed3ebfbd9d
+    exe=.exe ;;
+  *) echo "Unknown target: $target" >&2; exit 1 ;;
+esac
+
+sha256() {
+  if command -v sha256sum >/dev/null; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi
+}
+check() { # file expected-sha
+  local got; got="$(sha256 "$1")"
+  [ "$got" = "$2" ] || { echo "Checksum mismatch for $1: expected $2, got $got" >&2; exit 1; }
+  echo "verified $(basename "$1")"
+}
+
+out="$root/sidecars/$target"
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+mkdir -p "$out"
+
+# OpenCode: the archive must match the release's own SHA256SUMS.
+base="https://github.com/anomalyco/opencode/releases/download/v$OPENCODE_VERSION"
+curl -fsSL -o "$work/SHA256SUMS" "$base/SHA256SUMS"
+curl -fsSL -o "$work/$opencode_asset" "$base/$opencode_asset"
+expected="$(awk -v f="$opencode_asset" '$2 == f || $2 == "*" f { print $1 }' "$work/SHA256SUMS")"
+[ -n "$expected" ] || { echo "$opencode_asset is not listed in SHA256SUMS" >&2; exit 1; }
+check "$work/$opencode_asset" "$expected"
+mkdir "$work/opencode"
+if command -v unzip >/dev/null; then unzip -q "$work/$opencode_asset" -d "$work/opencode"
+else (cd "$work/opencode" && /c/Windows/System32/tar.exe -xf "../$opencode_asset"); fi  # Windows' own tar reads zip
+cp "$work/opencode/opencode$exe" "$out/opencode$exe"
+
+# Browse: the native build from npm.
+curl -fsSL -o "$work/browse.tgz" "https://registry.npmjs.org/@opencode/$browse_pkg/-/$browse_pkg-$BROWSE_VERSION.tgz"
+check "$work/browse.tgz" "$browse_sha"
+mkdir "$work/browse"
+tar -xzf "$work/browse.tgz" -C "$work/browse"
+cp "$work/browse/package/bin/browse$exe" "$out/browse$exe"
+
+chmod +x "$out/opencode$exe" "$out/browse$exe"
+echo "sidecars ready in $out"

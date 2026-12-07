@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# Builds "Job Search Assistant.app" and a .dmg for Apple silicon, ad-hoc signed (no certificate).
+#   packaging/macos/build-app.sh      -> dist/Job Search Assistant.app, dist/JobSearchAssistant-<version>-macos-arm64.dmg
+set -euo pipefail
+
+root="$(cd "$(dirname "$0")/../.." && pwd)"
+name="Job Search Assistant"
+target=aarch64-apple-darwin
+version="$(cd "$root" && cargo pkgid -p job-search-assistant | sed 's/.*[@#]//')"
+dist="$root/dist"
+app="$dist/$name.app"
+dmg="$dist/JobSearchAssistant-$version-macos-arm64.dmg"
+
+export MACOSX_DEPLOYMENT_TARGET=13.0
+(cd "$root" && cargo build --release -p job-search-assistant)
+[ -x "$root/sidecars/$target/opencode" ] && [ -x "$root/sidecars/$target/browse" ] || "$root/scripts/fetch-sidecars.sh" "$target"
+
+rm -rf "$app"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+cp "$root/target/release/job-search-assistant" "$app/Contents/MacOS/"
+cp "$root/sidecars/$target/opencode" "$root/sidecars/$target/browse" "$app/Contents/MacOS/"
+cp "$root/packaging/macos/Info.plist" "$app/Contents/Info.plist"
+cp "$root/assets/icon.icns" "$app/Contents/Resources/AppIcon.icns"
+cp "$root/THIRD_PARTY_NOTICES.md" "$app/Contents/Resources/"
+plist() { /usr/libexec/PlistBuddy -c "Set :$1 $2" "$app/Contents/Info.plist"; }
+plist CFBundleShortVersionString "$version"
+plist CFBundleVersion "$version"
+
+# Sign inside-out. OpenCode keeps its maker's Developer ID signature; the rest is signed ad hoc.
+codesign --force --sign - "$app/Contents/MacOS/browse"
+codesign --force --sign - "$app/Contents/MacOS/job-search-assistant"
+codesign --force --sign - "$app"
+codesign --verify --deep --strict "$app"
+
+# The disk image: the app beside a link to Applications, so it can be dragged across.
+staging="$(mktemp -d)"
+trap 'rm -rf "$staging"' EXIT
+ditto "$app" "$staging/$name.app"
+ln -s /Applications "$staging/Applications"
+rm -f "$dmg"
+for attempt in 1 2 3 4 5; do  # hdiutil sometimes reports "resource busy" on CI machines
+  hdiutil create -quiet -fs APFS -format ULFO -volname "$name" -srcfolder "$staging" "$dmg" && break
+  [ "$attempt" -lt 5 ] || exit 1
+  sleep 5
+done
+echo "$dmg"
