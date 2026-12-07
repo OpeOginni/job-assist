@@ -36,7 +36,7 @@ pub const SCENES: &[Scene] = &[
         base(s);
         s.screen = Screen::Profile;
         s.connected = vec!["openai".into(), "openrouter".into()];
-        s.key_provider = "opencode-go";
+        s.key_provider = "opencode";
     }),
     ("setup-done", |s| {
         base(s);
@@ -229,13 +229,14 @@ pub const SCENES: &[Scene] = &[
     ("assistant-models-grouped", |s| {
         with_chat(s);
         s.chat_busy = false;
-        s.connected = vec!["openai".into(), "openrouter".into(), "opencode-go".into()];
+        s.connected = vec!["openai".into(), "openrouter".into(), "opencode".into(), "opencode-go".into()];
         s.models.extend(
             [
                 ("openrouter/deepseek/deepseek-v4-pro", "DeepSeek V4 Pro"),
                 ("openrouter/deepseek/deepseek-v4-flash", "DeepSeek V4 Flash"),
-                ("opencode-go/kimi-k2", "Kimi K2"),
-                ("opencode-go/glm-5", "GLM-5"),
+                ("opencode/deepseek-v4.1-flash-free", "DeepSeek V4.1 Flash Free"),
+                ("opencode-go/kimi-k3.1-pro", "Kimi K3.1 Pro"),
+                ("opencode-go/glm-5.4", "GLM-5.4"),
             ]
             .map(|(id, name)| (ModelRef::parse(id), name.to_owned())),
         );

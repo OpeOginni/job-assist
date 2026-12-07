@@ -153,20 +153,21 @@ fn sites(s: &State, t: &Look) -> El {
 
 /// The AI accounts the assistant runs on, and a way to connect another.
 fn accounts(s: &State, t: &Look) -> El {
+    let connected = opencode::connected_accounts(&s.connected);
     let mut rows = col().w_full();
-    for (i, p) in s.connected.iter().enumerate() {
+    for (i, (id, name)) in connected.iter().enumerate() {
         if i > 0 {
             rows = rows.child(look::rule(t));
         }
         rows = rows.child(
             row()
-                .key(format!("account-{p}"))
+                .key(format!("account-{id}"))
                 .w_full()
                 .py(space::S)
                 .gap(space::M)
                 .center_y()
-                .child(look::tile(look::provider_mark(p, look::ICON, t), 32.0, t.c.well))
-                .child(look::line(opencode::provider_name(p).to_owned(), ty::BODY_STRONG, t.c.ink).grow(1.0))
+                .child(look::tile(look::provider_mark(id, look::ICON, t), 32.0, t.c.well))
+                .child(look::line((*name).to_owned(), ty::BODY_STRONG, t.c.ink).grow(1.0))
                 .child(look::chip("Connected", Tone::Good, Some(&icons::CHECK), t)),
         );
     }
@@ -179,7 +180,7 @@ fn accounts(s: &State, t: &Look) -> El {
         "accounts-section",
         "AI accounts",
         Some("The assistant runs on these. Connect another any time; its models show in the Assistant's model menu."),
-        col().w_full().gap(space::L).children((!s.connected.is_empty()).then_some(rows)).child(connect),
+        col().w_full().gap(space::L).children((!connected.is_empty()).then_some(rows)).child(connect),
         t,
     ))
 }

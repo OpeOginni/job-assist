@@ -158,9 +158,10 @@ The name "Job Search Assistant" is a working name until the owner picks one.
   tokens or keys and runs no sign-in server of its own. They are listed once, in
   `opencode::PROVIDERS`:
   - ChatGPT (`openai`): sign in in the browser (`chatgpt-token-sharing`).
-  - OpenRouter (`openrouter`) and OpenCode Go (`opencode-go`): paste an API key. The field clears as
-    soon as the key is sent and the key is never shown again. OpenCode does not check the key
-    when it is saved; a bad key shows up as a failed run.
+  - OpenRouter (`openrouter`): paste an API key.
+  - OpenCode (`opencode` for Zen + `opencode-go` for Go): paste one OpenCode API key, which connects
+    both Zen and Go in OpenCode. The field clears as soon as the key is sent and the key is never
+    shown again. OpenCode does not check the key when it is saved; a bad key shows up as a failed run.
 - **Where.** Setup step 1 ("Connect an AI account") ticks itself off once any account is
   connected. Profile has an "AI accounts" sheet to connect more later.
 - **Models.** A model is a provider plus an id (`opencode::ModelRef`). The composer's model menu

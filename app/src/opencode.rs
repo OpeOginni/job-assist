@@ -56,12 +56,37 @@ pub struct Provider {
     pub connect: Connect,
 }
 
-/// The AI accounts the app offers, in the order it shows them.
+/// The AI providers the app lists models from, in the order it shows them.
 pub const PROVIDERS: &[Provider] = &[
     Provider { id: "openai", name: "ChatGPT", connect: Connect::OAuth { method: "chatgpt-token-sharing", server: None } },
     Provider { id: "openrouter", name: "OpenRouter", connect: Connect::Key },
+    Provider { id: "opencode", name: "OpenCode Zen", connect: Connect::Key },
     Provider { id: "opencode-go", name: "OpenCode Go", connect: Connect::Key },
 ];
+
+/// The API-key accounts shown in Setup and Profile. One OpenCode key connects both Zen and Go.
+pub const KEY_ACCOUNTS: &[(&str, &str)] = &[("openrouter", "OpenRouter"), ("opencode", "OpenCode")];
+
+/// Collapse `opencode` (Zen) and `opencode-go` (Go) into a single "OpenCode" account for the
+/// Connected list, keeping the app's order.
+pub fn connected_accounts(connected: &[String]) -> Vec<(&'static str, &'static str)> {
+    let mut out = Vec::new();
+    let has = |id: &str| connected.iter().any(|c| c == id);
+    if has("openai") {
+        out.push(("openai", "ChatGPT"));
+    }
+    if has("openrouter") {
+        out.push(("openrouter", "OpenRouter"));
+    }
+    if has("opencode") || has("opencode-go") {
+        out.push(("opencode", "OpenCode"));
+    }
+    out
+}
+
+pub fn key_account_name(id: &str) -> &str {
+    KEY_ACCOUNTS.iter().find(|(k, _)| *k == id).map_or_else(|| provider_name(id), |(_, name)| *name)
+}
 
 pub fn provider(id: &str) -> Option<&'static Provider> {
     PROVIDERS.iter().find(|p| p.id == id)
@@ -287,10 +312,14 @@ impl Client {
         Ok(v["status"].as_str().unwrap_or("pending").to_owned())
     }
 
-    /// Save an API key for a provider. OpenCode keeps it; the app never stores or shows it.
-    /// OpenCode answers 204 with no body.
+    /// Save an API key for an account. One OpenCode key connects both OpenCode Zen (`opencode`)
+    /// and OpenCode Go (`opencode-go`). OpenCode keeps the key; the app never stores or shows it.
     pub fn connect_key(&self, provider: &str, key: &str) -> Result<(), String> {
-        self.post(&format!("/api/integration/{provider}/connect/key"), json!({ "key": key })).map(|_| ())
+        let targets: &[&str] = if provider == "opencode" { &["opencode", "opencode-go"] } else { &[provider] };
+        for target in targets {
+            self.post(&format!("/api/integration/{target}/connect/key"), json!({ "key": key }))?;
+        }
+        Ok(())
     }
 
     pub fn create_session(&self, title: &str, model: &ModelRef, metadata: Value) -> Result<String, String> {
@@ -511,6 +540,47 @@ mod tests {
         assert!(request.starts_with("POST /api/integration/openrouter/connect/key "), "{request}");
         let body: Value = serde_json::from_str(request.split("\r\n\r\n").nth(1).unwrap_or_default()).unwrap_or_default();
         assert_eq!(body, json!({ "key": "sk-test" }), "{request}");
+    }
+
+    #[test]
+    fn opencode_key_connects_both_zen_and_go() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let mut paths = Vec::new();
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                paths.push(line.split_whitespace().nth(1).unwrap_or_default().to_owned());
+                let mut length = 0usize;
+                loop {
+                    let mut h = String::new();
+                    reader.read_line(&mut h).unwrap();
+                    if let Some((k, v)) = h.split_once(':')
+                        && k.eq_ignore_ascii_case("content-length")
+                    {
+                        length = v.trim().parse().unwrap_or(0);
+                    }
+                    if h == "\r\n" {
+                        break;
+                    }
+                }
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body).unwrap();
+                stream.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n").unwrap();
+            }
+            paths
+        });
+        let http: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
+        let client = Client { base, auth: "Basic x".into(), dir: "/tmp".into(), http: http.clone(), patient: http };
+        client.connect_key("opencode", "sk-oc").unwrap();
+        assert_eq!(server.join().unwrap(), vec!["/api/integration/opencode/connect/key", "/api/integration/opencode-go/connect/key"]);
+        assert_eq!(
+            connected_accounts(&["openai".into(), "opencode".into(), "opencode-go".into()]),
+            vec![("openai", "ChatGPT"), ("opencode", "OpenCode")]
+        );
     }
 
     #[test]

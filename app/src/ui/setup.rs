@@ -92,9 +92,9 @@ fn sign_in_action(s: &State, t: &Look) -> Option<El> {
     })
 }
 
-/// The connected providers' names, in the app's order: "ChatGPT, OpenRouter".
+/// The connected accounts' names, in the app's order: "ChatGPT, OpenRouter, OpenCode".
 fn connected_names(s: &State) -> String {
-    s.connected.iter().map(|p| opencode::provider_name(p)).collect::<Vec<_>>().join(", ")
+    opencode::connected_accounts(&s.connected).into_iter().map(|(_, name)| name).collect::<Vec<_>>().join(", ")
 }
 
 /// Connect an AI account: sign in with ChatGPT or OpenCode in the browser, or paste an API key.
@@ -144,13 +144,12 @@ pub fn connect(s: &State, t: &Look) -> El {
             .child(look::meta("Or use an API key", t).w_fit())
             .child(el().grow(1.0).h(1.0).fill(t.c.line).a11y_hidden())
     });
-    let pills = row().gap(space::S).flex_wrap().children(PROVIDERS.iter().filter(|p| p.connect == Connect::Key).map(|p| {
-        let id = p.id;
-        look::choice_with_icon(p.name, look::provider_icon(id), s.key_provider == id, t)
+    let pills = row().gap(space::S).flex_wrap().children(opencode::KEY_ACCOUNTS.iter().map(|&(id, name)| {
+        look::choice_with_icon(name, look::provider_icon(id), s.key_provider == id, t)
             .key(format!("key-{id}"))
             .on_press(move |s: &mut State| s.key_provider = id)
     }));
-    let name = opencode::provider_name(s.key_provider);
+    let name = opencode::key_account_name(s.key_provider);
     let saving = waiting.is_some_and(|(p, _)| !browser_signin(p));
     let can = waiting.is_none() && !s.api_key.text.trim().is_empty();
     let save = look::secondary(if saving { "Connecting" } else { "Connect" }, On::Sheet).busy(saving).disabled(!can && !saving).build(t).key("connect-key");
