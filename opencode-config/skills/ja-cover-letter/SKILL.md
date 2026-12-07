@@ -14,6 +14,8 @@ Letter rules adapted from career-ops `modes/cover.md` (MIT).
 
 1. Read `jobs/<id>/job.json`, `jobs/<id>/score.json`, `jobs/<id>/cv.json` (the CV this letter
    travels with), `cv.md`, `answers.json` and `profile.json`.
+   When `jobs/<id>/letter.json` exists and the task carries a direction, start from that file
+   and change what the direction asks.
 2. A letter needs the person's own reason for wanting this job. Look in `answers.json` for an
    answer given for this job (`job_id`). When there is none, ask once with the question tool:
    - "Why do you want this job?" Offer two or three honest angles taken from the posting and
@@ -53,3 +55,6 @@ Letter rules adapted from career-ops `modes/cover.md` (MIT).
 
 The greeting is always "Dear <company> hiring team,". Done when the file is
 valid JSON in this shape and each sentence can be checked against the sources it cites.
+
+The person's direction is saved in `answers.json` like any other answer. A fact they state in it
+("mention that I speak French") is theirs and may be cited by its answer id.

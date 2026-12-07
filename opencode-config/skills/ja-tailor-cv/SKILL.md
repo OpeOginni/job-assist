@@ -83,3 +83,6 @@ cited line says six years.
 
 Every `text` has at least one source. Done when the file is valid JSON in this shape and each
 text can be checked word for word against the lines it cites.
+
+The person's direction is saved in `answers.json` like any other answer. A fact they state in it
+("mention that I speak French") is theirs and may be cited by its answer id.
