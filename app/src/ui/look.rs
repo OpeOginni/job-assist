@@ -592,11 +592,17 @@ pub fn spinner(size: f32, color: Color, t: &Look) -> El {
     el().size(size, size).center().a11y_hidden().child(Loader::new().size(size - 2.0).color(color).build(&t.kit))
 }
 
+/// The status icon (or spinner while busy) in a tone, for both full and compact status rows.
+pub fn status_mark(tone: Tone, busy: bool, i: &'static Icon, t: &Look) -> El {
+    let fg = if tone == Tone::Quiet { t.c.ink_2 } else { tone.tint(t).fg };
+    let mark = if busy { spinner(ICON_SMALL, fg, t) } else { glyph(i, ICON_SMALL, fg) };
+    el().size(ICON_SMALL, ICON_SMALL).center().child(mark)
+}
+
 /// A small status: an icon (or a spinner while busy) and a few words, in a tone.
 pub fn status(tone: Tone, busy: bool, i: &'static Icon, label: &str, t: &Look) -> El {
     let fg = if tone == Tone::Quiet { t.c.ink_2 } else { tone.tint(t).fg };
-    let mark = if busy { spinner(ICON_SMALL, fg, t) } else { glyph(i, ICON_SMALL, fg) };
-    row().gap(6.0).center_y().min_w(0.0).shrink().child(el().size(ICON_SMALL, ICON_SMALL).center().child(mark)).child(line(label, ty::META_STRONG, fg))
+    row().gap(6.0).center_y().min_w(0.0).shrink().child(status_mark(tone, busy, i, t)).child(line(label, ty::META_STRONG, fg))
 }
 
 /// A list row: the well on hover; selected, the well and a cobalt bar at the start.
@@ -653,6 +659,27 @@ pub fn rail_item(selected: bool, t: &Look) -> El {
     } else {
         r.fill(c.rail.alpha(0.0)).hover_fill(c.rail_hover).press_fill(c.well_press)
     }
+}
+
+/// A compact square icon button on the sidebar rail, with a visible fill and hairline at rest.
+pub fn rail_icon_button(i: &'static Icon, label: impl Into<String>, t: &Look) -> El {
+    let c = &t.c;
+    let fill = if t.dark { c.well } else { c.sheet };
+    let hover = if t.dark { c.well_hover } else { c.well };
+    row()
+        .role("button")
+        .label(label.into())
+        .size(CONTROL_H_SMALL, CONTROL_H_SMALL)
+        .center()
+        .radius(radius::CONTROL)
+        .fill(fill)
+        .border(1.0, c.line)
+        .hover_fill(hover)
+        .hover_border(c.line_strong)
+        .press_fill(c.well_press)
+        .focusable(true)
+        .focus_ring(2.0, 2.0, c.accent)
+        .child(glyph(i, ICON_SMALL, c.ink_2))
 }
 
 /// An icon in a tinted circle.

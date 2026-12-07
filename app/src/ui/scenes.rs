@@ -56,6 +56,12 @@ pub const SCENES: &[Scene] = &[
         with_jobs(s);
         s.selected = Some("g1".into());
     }),
+    ("scored-good-collapsed", |s| {
+        base(s);
+        with_jobs(s);
+        s.selected = Some("g1".into());
+        s.sidebar_collapsed = true;
+    }),
     ("scored-maybe", |s| {
         base(s);
         with_jobs(s);

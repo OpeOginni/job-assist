@@ -40,6 +40,8 @@ pub static TRASH_2: Icon = Icon { name: "lucide-trash-2", view: 24.0, body: r#"<
 pub static PLUS: Icon = Icon { name: "lucide-plus", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14" /><path d="M12 5v14" /></g>"# };
 pub static UPLOAD: Icon = Icon { name: "lucide-upload", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12" /><path d="m17 8-5-5-5 5" /><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /></g>"# };
 pub static FLAG: Icon = Icon { name: "lucide-flag", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 22V4a1 1 0 0 1 .4-.8A6 6 0 0 1 8 2c3 0 5 2 7.333 2q2 0 3.067-.8A1 1 0 0 1 20 4v10a1 1 0 0 1-.4.8A6 6 0 0 1 16 16c-3 0-5-2-8-2a6 6 0 0 0-4 1.528" /></g>"# };
+pub static PANEL_LEFT_CLOSE: Icon = Icon { name: "lucide-panel-left-close", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2" /><path d="M9 3v18" /><path d="m16 15-3-3 3-3" /></g>"# };
+pub static PANEL_LEFT_OPEN: Icon = Icon { name: "lucide-panel-left-open", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2" /><path d="M9 3v18" /><path d="m14 9 3 3-3 3" /></g>"# };
 
 /// Brand marks (Simple Icons). Drawn in one colour: the brand's, or ink where that is too dark.
 pub mod brand {

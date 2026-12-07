@@ -34,7 +34,7 @@ The app is a well-set document about your job search: warm paper, a few white sh
 - `chip`: tinted status, never pressable. `figure_chip` for a score in a list.
 - `status`: icon (or spinner) and words in a tone, for a single line of state.
 - `list_row`: rows on a surface; well on hover; selected is the well plus a 3 pt cobalt bar.
-- `rail`, `rail_item`: the sidebar and its items. The selected item is a raised tab (white with a soft lift in light, the well in dark) with the cobalt bar. The app's mark and name sit on one line, with no tagline.
+- `rail`, `rail_item`, `rail_icon_button`: the sidebar and its items. Collapses to an icon-only rail with hover tooltips. The selected item is a raised tab (white with a soft lift in light, the well in dark) with the cobalt bar. The app's mark and name sit on one line when expanded, with no tagline.
 - `notice`: an icon in a tinted circle with words beside it. No coloured box.
 - `employer_tile`: company initial on a colour hashed from the name.
 - `brand_mark`, `app_mark`, `empty_state`, `page_header`, `section`, `meter`, `tile`.

@@ -12,7 +12,7 @@ mod profile;
 pub mod scenes;
 mod setup;
 
-use rune::{Cx, El, Icon, Tx, col, el, row, text};
+use rune::{Cx, El, HelpLook, Icon, Side, Tx, col, el, row, text};
 
 use crate::paths::APP_NAME;
 use crate::state::{self, Phase, Question, Screen, State};
@@ -20,6 +20,14 @@ use look::{Look, On, Tone, space, ty};
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let t = Look::new(cx.system_dark());
+    cx.help_look(
+        HelpLook::system(t.dark)
+            .fill(t.c.ink)
+            .ink(t.c.on_ink)
+            .radius(8.0)
+            .delay(0.3)
+            .on_focus(true),
+    );
     let window = if s.setup_open { setup::page(s, &t) } else { shell(s, &t) };
     rune_kit::root(window, Vec::new())
 }
@@ -109,59 +117,82 @@ pub(crate) fn job_questions(s: &State, job_id: &str, t: &Look) -> Vec<El> {
 
 // ---- Sidebar ------------------------------------------------------------------------------------
 
-const SIDEBAR_W: f32 = 228.0;
+const SIDEBAR_W: f32 = 252.0;
+const SIDEBAR_W_COLLAPSED: f32 = 64.0;
 
 fn sidebar(s: &State, t: &Look) -> El {
+    let collapsed = s.sidebar_collapsed;
     let jobs = s.jobs.len();
     let nav = col()
         .key("nav")
         .role("list")
         .gap(2.0)
-        .child(nav_item(s, Screen::Jobs, "Jobs", &icons::BRIEFCASE, (jobs > 0).then(|| jobs.to_string()), t))
-        .child(nav_item(s, Screen::Applications, "Applications", &icons::LIST_CHECKS, None, t))
-        .child(nav_item(s, Screen::Profile, "Profile", &icons::USER_ROUND, None, t));
+        .child(nav_item(s, Screen::Jobs, "Jobs", &icons::BRIEFCASE, (jobs > 0).then(|| jobs.to_string()), collapsed, t))
+        .child(nav_item(s, Screen::Applications, "Applications", &icons::LIST_CHECKS, None, collapsed, t))
+        .child(nav_item(s, Screen::Profile, "Profile", &icons::USER_ROUND, None, collapsed, t));
+
+    let toggle = look::rail_icon_button(
+        if collapsed { &icons::PANEL_LEFT_OPEN } else { &icons::PANEL_LEFT_CLOSE },
+        if collapsed { "Expand sidebar" } else { "Collapse sidebar" },
+        t,
+    )
+    .key("sidebar-toggle")
+    .help(if collapsed { "Expand sidebar" } else { "Collapse sidebar" })
+    .help_side(Side::Right)
+    .on_press(|s: &mut State| s.sidebar_collapsed = !s.sidebar_collapsed);
+
+    let header = if collapsed {
+        col().w_full().items_center().gap(space::M).child(look::app_mark(28.0).help(APP_NAME).help_side(Side::Right)).child(toggle)
+    } else {
+        row()
+            .w_full()
+            .pl(space::XS)
+            .gap(space::S)
+            .center_y()
+            .child(look::app_mark(28.0))
+            .child(look::line(APP_NAME, ty::LABEL_STRONG, t.c.ink).grow(1.0))
+            .child(toggle)
+    };
+
     look::rail(t)
         .key("sidebar")
         .role("navigation")
-        .w(SIDEBAR_W)
-        .px(space::M)
+        .w(if collapsed { SIDEBAR_W_COLLAPSED } else { SIDEBAR_W })
+        .px(if collapsed { space::S } else { space::M })
         .pt(space::L)
         .pb(space::M)
-        .gap(space::XL)
-        .child(
-            row()
-                .px(space::XS)
-                .gap(10.0)
-                .center_y()
-                .child(look::app_mark(28.0))
-                .child(look::line(APP_NAME, ty::LABEL_STRONG, t.c.ink).grow(1.0)),
-        )
+        .gap(if collapsed { space::L } else { space::XL })
+        .child(header)
         .child(nav)
         .child(el().grow(1.0))
-        .child(engine_status(s, t))
+        .child(engine_status(s, collapsed, t))
 }
 
-fn nav_item(s: &State, screen: Screen, label: &'static str, i: &'static Icon, count: Option<String>, t: &Look) -> El {
+fn nav_item(s: &State, screen: Screen, label: &'static str, i: &'static Icon, count: Option<String>, collapsed: bool, t: &Look) -> El {
     let on = s.screen == screen;
-    look::rail_item(on, t)
-        .key(format!("nav-{label}"))
-        .role("listitem")
-        .label(label)
-        .h(CONTROL_ROW)
-        .pl(14.0)
-        .pr(space::M)
-        .gap(space::M)
-        .center_y()
-        .child(look::glyph(i, look::ICON, if on { t.c.ink } else { t.c.ink_2 }))
-        .child(look::line(label, if on { ty::BODY_STRONG } else { ty::BODY }, if on { t.c.ink } else { t.c.ink_2 }).grow(1.0))
-        .children(count.map(|c| text(c).font(ty::META).color(t.c.hint)))
-        .on_press(move |s: &mut State| s.screen = screen)
+    let tip = match &count {
+        Some(c) => format!("{label} ({c})"),
+        None => label.to_owned(),
+    };
+    let item = look::rail_item(on, t).key(format!("nav-{label}")).role("listitem").label(tip.clone()).h(CONTROL_ROW);
+    let item = if collapsed {
+        item.center().child(look::glyph(i, look::ICON, if on { t.c.ink } else { t.c.ink_2 })).help(tip).help_side(Side::Right)
+    } else {
+        item.pl(14.0)
+            .pr(space::M)
+            .gap(space::M)
+            .center_y()
+            .child(look::glyph(i, look::ICON, if on { t.c.ink } else { t.c.ink_2 }))
+            .child(look::line(label, if on { ty::BODY_STRONG } else { ty::BODY }, if on { t.c.ink } else { t.c.ink_2 }).grow(1.0))
+            .children(count.map(|c| text(c).font(ty::META).color(t.c.hint)))
+    };
+    item.on_press(move |s: &mut State| s.screen = screen)
 }
 
 const CONTROL_ROW: f32 = 40.0;
 
 /// What the assistant is doing, at the foot of the sidebar: calm unless something needs the person.
-fn engine_status(s: &State, t: &Look) -> El {
+fn engine_status(s: &State, collapsed: bool, t: &Look) -> El {
     let checking = s.runs.len();
     let (tone, busy, i, words): (Tone, bool, &'static Icon, String) = match &s.phase {
         Phase::Failed(_) => (Tone::Bad, false, &icons::CIRCLE_ALERT, "Could not start".to_owned()),
@@ -172,15 +203,29 @@ fn engine_status(s: &State, t: &Look) -> El {
         Phase::Ready if checking > 1 => (Tone::Quiet, true, &icons::CLOCK, format!("Checking {checking} jobs")),
         Phase::Ready => (Tone::Good, false, &icons::CIRCLE_CHECK, "Ready".to_owned()),
     };
-    let status = row()
-        .key("engine-status")
-        .role("status")
-        .w_full()
-        .h(36.0)
-        .px(14.0)
-        .center_y()
-        .radius(look::radius::CONTROL)
-        .child(look::status(tone, busy, i, &words, t));
+    let status = if collapsed {
+        row()
+            .key("engine-status")
+            .role("status")
+            .label(words.clone())
+            .w_full()
+            .h(36.0)
+            .center()
+            .radius(look::radius::CONTROL)
+            .child(look::status_mark(tone, busy, i, t))
+            .help(words)
+            .help_side(Side::Right)
+    } else {
+        row()
+            .key("engine-status")
+            .role("status")
+            .w_full()
+            .h(36.0)
+            .px(14.0)
+            .center_y()
+            .radius(look::radius::CONTROL)
+            .child(look::status(tone, busy, i, &words, t))
+    };
     let asking = s.questions.iter().find_map(|q| s.job_for_session(&q.session)).map(|job| job.id.clone());
     if let (Phase::Ready, true, Some(id)) = (&s.phase, s.signed_in, asking) {
         return status

@@ -64,6 +64,8 @@ pub struct State {
     pub sign_in: SignIn,
     pub model: Option<String>,
     pub screen: Screen,
+    /// When true, the sidebar shrinks to an icon-only rail.
+    pub sidebar_collapsed: bool,
     /// The first-run steps fill the window until the person presses "Start finding jobs".
     pub setup_open: bool,
     /// Whether the browser extension is connected. `None` until the app can check.
@@ -122,6 +124,7 @@ impl State {
             sign_in: SignIn::Idle,
             model: None,
             screen: Screen::Jobs,
+            sidebar_collapsed: false,
             setup_open: cv.trim().is_empty(),
             extension: None,
             selected: jobs.first().map(|(job, _)| job.id.clone()),
