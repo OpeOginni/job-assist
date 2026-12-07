@@ -192,10 +192,16 @@ fn composer(s: &State, t: &Look) -> El {
         vec![model, send],
         t,
     );
-    col().key("composer").w_full().gap(space::S).children(s.model_menu.then(|| model_menu(s, t))).child(field)
+    col().key("composer").w_full().child(field)
 }
 
-/// The models there are, in a small menu that opens above the model button.
+/// What floats above the screen: the model menu while it is open.
+pub fn overlays(s: &State, t: &Look) -> Vec<El> {
+    s.model_menu.then(|| model_menu(s, t)).into_iter().collect()
+}
+
+/// The models there are, in a small menu that pops up from the model button. A click outside it
+/// or Escape closes it.
 fn model_menu(s: &State, t: &Look) -> El {
     let items = s.models.iter().map(|(id, name)| {
         let pick = id.clone();
@@ -205,8 +211,8 @@ fn model_menu(s: &State, t: &Look) -> El {
         .key("model-menu")
         .role("menu")
         .label("Model")
-        .self_end()
-        .mr(space::XL + space::L + space::S)
+        .anchored("model-picker", rune::Side::Top, rune::Align::End, 6.0)
+        .modal(true, |s: &mut State| s.model_menu = false)
         .child(look::line("Model", ty::META_STRONG, t.c.hint).px(space::S).pt(space::XS).pb(2.0))
         .children(items)
 }
