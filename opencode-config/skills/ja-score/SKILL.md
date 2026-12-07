@@ -5,13 +5,17 @@ description: Score one job posting against the person's CV and profile, and writ
 
 # Score a job
 
-The task names a job folder, `jobs/<id>/`. Write `jobs/<id>/score.json`.
+The task names a job folder, `jobs/<id>/`. Write `jobs/<id>/score.json`, and
+`jobs/<id>/Job posting.txt` when step 1 says so.
 
 ## Steps
 
 1. Read `jobs/<id>/job.json`. When `description` is empty, fetch `url` and use the page text as the
    posting. When the page cannot be read or holds no job posting, write score.json with
-   `"error"` set to one plain sentence saying so, and stop.
+   `"error"` set to one plain sentence saying so, and stop. When you fetched the page and
+   `jobs/<id>/Job posting.txt` does not exist, write it for the person to keep: the title, the
+   company, the location and the link on four lines, a blank line, then the posting's text word
+   for word, without the site's menus.
 2. **Posting only.** Before opening the CV, list the posting's real requirements, at most 12, and
    rank them. A posting has a few things it will reject on and many it would like:
    - `critical`: what an application is rejected without. A must-have the posting states in so
