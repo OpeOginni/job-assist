@@ -37,6 +37,19 @@ const PAGES = {
   <button type="submit">Submit application</button>
 </form>`,
   ),
+  // Nothing the person must do themselves: no CAPTCHA, no legal tick-box. For "Submit it for me".
+  "/clean": page(
+    "Reporting Analyst at Testco",
+    `<form method="post" action="/received?form=clean" enctype="multipart/form-data">
+  <label for="name">Full name</label><input id="name" name="full_name" required>
+  <label for="email">Email</label><input id="email" name="email" type="email" required>
+  <label for="phone">Phone</label><input id="phone" name="phone" type="tel">
+  <label for="country">Country</label>
+  <select id="country" name="country" required><option value="">Choose…</option><option>Nigeria</option><option>United Kingdom</option></select>
+  <label for="cv">CV / Resume</label><input id="cv" name="cv" type="file" accept=".pdf" required>
+  <button type="submit">Submit application</button>
+</form>`,
+  ),
   // Next is a real submit button whose handler only moves to step 2, as in many React forms.
   "/multi": page(
     "Two-step application",
@@ -148,5 +161,5 @@ export function start(port = 0, out = join(fileURLToPath(new URL(".", import.met
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const s = await start(Number(process.argv[2] || 0), process.argv[3])
-  console.log(`test forms at ${s.url}/single /multi /enter /confirm /results; posts go to ${s.log}`)
+  console.log(`test forms at ${s.url}/single /clean /multi /enter /confirm /results; posts go to ${s.log}`)
 }

@@ -255,7 +255,7 @@ fn detail(s: &State, job: &Job, score: Option<&Score>, t: &Look) -> El {
     if let Some(run) = run {
         return content.child(working(s, run, t));
     }
-    let content = content.children(super::documents::sections(s, job, t));
+    let content = content.children(super::apply::sections(s, job, t)).children(super::documents::sections(s, job, t));
     match (job.status.as_str(), score) {
         ("unreadable", _) => content.child(unreadable(job, score, t)),
         ("failed", _) => content.child(failed(job, t)),
@@ -301,6 +301,7 @@ fn detail_header(s: &State, job: &Job, score: Option<&Score>, t: &Look) -> El {
                 .gap(space::S)
                 .flex_wrap()
                 .children(super::documents::prepare_button(s, job, score, t))
+                .children(super::apply::apply_button(s, job, t))
                 .child(look::secondary("Open the posting", On::Sheet).icon(&icons::EXTERNAL_LINK).small().build(t).key("open-posting").on_press_tx(move |_: &mut State, tx: &mut Tx| {
                     let _ = tx.open_url(&url);
                 }))
@@ -335,6 +336,8 @@ fn working(s: &State, run: &Run, t: &Look) -> El {
                 .child(look::body_2(
                     if waiting {
                         "The assistant needs an answer from you before it can carry on. Answer the question at the top of the screen."
+                    } else if run.status == crate::apply::HANDING_OVER {
+                        "Chrome shows the form. Finish anything marked for you and click Submit there, then click Continue in the bar Chrome shows."
                     } else {
                         "This usually takes a minute or two. You can keep using the app while it works; the result shows here when it is ready."
                     },

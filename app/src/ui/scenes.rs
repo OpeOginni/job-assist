@@ -4,9 +4,10 @@
 use rune::TextEdit;
 use serde_json::json;
 
+use crate::apply::Shown;
 use crate::chat::ChatMessage;
 use crate::state::{Phase, Question, QuestionField, Run, Screen, SignIn, State};
-use crate::store::{HistoryEntry, Job, Score};
+use crate::store::{Application, HistoryEntry, Job, LeftField, Score};
 
 pub type Scene = (&'static str, fn(&mut State));
 
@@ -208,6 +209,10 @@ pub const SCENES: &[Scene] = &[
         s.chat_busy = false;
         s.model_menu = true;
     }),
+    // ---- Applying ----
+    ("apply-review", |s| with_application(s, "filled", false)),
+    ("apply-needs-person", |s| with_application(s, "needs_person", true)),
+    ("apply-sent", |s| with_application(s, "submitted", true)),
     ("assistant-chat-collapsed", |s| {
         with_chat(s);
         s.sidebar_collapsed = true;
@@ -257,6 +262,43 @@ fn with_models(s: &mut State) {
     s.model = Some("gpt-6.2-sol".into());
 }
 
+/// A job whose form the assistant filled, in `state`; `left` adds the privacy tick-box it left.
+/// The screenshot is of the local test form in `tests/gate/`.
+fn with_application(s: &mut State, state: &str, left: bool) {
+    base(s);
+    with_jobs(s);
+    let status = if state == "submitted" { "sent" } else { "filled" };
+    s.jobs[0].0.status = status.into();
+    s.selected = Some("g1".into());
+    let mut app: Application = serde_json::from_value(json!({
+        "url": "https://moniepoint.com/careers/1/apply",
+        "state": state,
+        "fields": [
+            { "label": "First name", "value": "Amara", "kind": "text", "source": "cv:1" },
+            { "label": "Last name", "value": "Okafor", "kind": "text", "source": "cv:1" },
+            { "label": "Email", "value": "amara.okafor@example.com", "kind": "text", "source": "profile:email" },
+            { "label": "Phone", "value": "+234 800 000 0000", "kind": "text", "source": "cv:2" },
+            { "label": "Do you have the right to work in Nigeria?", "value": "Yes", "kind": "choice", "source": "answer:a1" },
+            { "label": "Salary expectation", "value": "4,500,000 NGN a year", "kind": "text", "source": "answer:a4" },
+            { "label": "CV / Resume", "value": "cv.pdf", "kind": "file", "source": "file:cv.pdf" },
+            { "label": "Cover letter", "value": "letter.pdf", "kind": "file", "source": "file:letter.pdf" }
+        ],
+        "left_for_you": [],
+        "submitted_by": null, "submitted_at": null, "confirmation": null
+    }))
+    .expect("fixture parses");
+    if left {
+        app.left_for_you.push(LeftField { label: "I agree to the privacy policy".into(), reason: "Legal tick-box: yours to tick.".into() });
+    }
+    if state == "submitted" {
+        app.submitted_by = Some("person".into());
+        app.submitted_at = Some("2026-12-07 14:32".into());
+        app.confirmation = Some("Thank you, Amara. We have received your application.".into());
+    }
+    let shot = crate::apply::decode_png(include_bytes!("assets/form-shot.png").to_vec());
+    s.application = Some(Shown { job_id: "g1".into(), app, shot });
+}
+
 /// Jobs "Find jobs" brought in: one pinned, one on LinkedIn, one waiting to be checked.
 fn with_found(s: &mut State) {
     let mut wise = job("w1", "Data Analyst, Payments", "Wise", "London", "found", "https://job-boards.eu.greenhouse.io/wise/jobs/4401");
@@ -283,6 +325,8 @@ fn base(s: &mut State) {
     s.runs.clear();
     s.questions.clear();
     s.error = None;
+    s.application = None;
+    s.submit_for_me = false;
     s.url = TextEdit::default();
     s.roles = TextEdit::new("Data Analyst, Reporting Analyst");
     s.locations = TextEdit::new("Remote, Lagos, London");
