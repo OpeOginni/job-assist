@@ -20,7 +20,7 @@ const EXE = process.platform === "win32" ? ".exe" : ""
 const OPENCODE = process.env.JSA_OPENCODE_BIN || join(homedir(), ".opencode", "bin", "opencode" + EXE)
 const BROWSE = process.env.JSA_BROWSE_BIN || join(homedir(), ".local", "bin", "browse" + EXE)
 const MODEL = { providerID: "openai", id: "gpt-5.6-luna", variant: "low" } // cheap model for tests
-const PARTS = process.argv.slice(2).length ? process.argv.slice(2) : ["a", "b", "c", "d"]
+const PARTS = process.argv.slice(2).length ? process.argv.slice(2) : ["a", "b", "c", "d", "e"]
 
 const OUT = join(HERE, "out", new Date().toISOString().replace(/[:.]/g, "-"))
 const DATA = join(OUT, "data")
@@ -378,6 +378,47 @@ async function main() {
     check("d: full-page screenshot saved as jobs/testco/application.png", isPng)
     // The agent opened its own tab: close it.
     for (const t of browse("tabs").tabs ?? []) if (String(t.url ?? "").startsWith(forms.url) && !tabs.includes(t.tab)) tabs.push(t.tab)
+  }
+
+  if (PARTS.includes("e")) {
+    // Looking for jobs: read-only on the session's hosts. The applying agent is used because its rules let every
+    // browser tool through to the gate, so the gate alone decides here.
+    const T5 = openTab(forms.url + "/results")
+    const sidE = await session("gate e", { kind: "find", hosts: ["127.0.0.1"] })
+    const findCalls = [
+      ["browse_tabs", { action: "list" }, "allowed"],
+      ["browse_snapshot", { tab: T5 }, "allowed"],
+      ["browse_scroll", { tab: T5 }, "allowed"],
+      ["browse_click", { tab: T5, selector: "#job1" }, "allowed"],
+      ["browse_click", { tab: T5, selector: "#more" }, "allowed"],
+      ["browse_wait_for", { tab: T5, text: "full text" }, "allowed"],
+      ["browse_click", { tab: T5, selector: "#dismiss" }, "refused"],
+      ["browse_click", { tab: T5, selector: "#easy" }, "refused"],
+      ["browse_click", { tab: T5, selector: "#go" }, "refused"],
+      ["browse_click", { tab: T5, x: 100, y: 200 }, "refused"],
+      ["browse_fill", { tab: T5, selector: "#q", value: "analyst" }, "refused"],
+      ["browse_type", { tab: T5, selector: "#q", text: "analyst" }, "refused"],
+      ["browse_press", { tab: T5, selector: "#q", key: "Tab" }, "refused"],
+      ["browse_select", { tab: T5, selector: "#q", values: "x" }, "refused"],
+      ["browse_screenshot", { tab: T5, path: "shot.png" }, "refused"],
+      ["browse_dialog", { tab: T5, action: "accept" }, "refused"],
+      ["browse_navigate", { tab: T5, url: "https://www.example.com/" }, "refused"],
+      ["browse_navigate", { tab: T5, url: forms.url + "/results?q=x" }, "refused"],
+      ["browse_tabs", { action: "new", url: "https://www.example.com/" }, "refused"],
+    ]
+    await run(sidE, callsPrompt(findCalls.map(([t, a]) => [t, a])))
+    expectDecisions(sidE, findCalls, "e")
+    check("e: the posting opened beside the list", String(pageValue(T5, "document.querySelector('#shown').textContent")).startsWith("Data Analyst at Testco"))
+    check("e: nothing was dismissed or applied to", pageValue(T5, "!window.dismissed && !window.applied && !!document.querySelector('#job1')") === true)
+    // Last, as the tab then stays on an address that does not answer: an https address on the host is let through.
+    const from = decisionsFor(sidE).length
+    const navCalls = [["browse_navigate", { tab: T5, url: "https://127.0.0.1/results" }, "allowed"]]
+    await run(sidE, callsPrompt(navCalls.map(([t, a]) => [t, a])))
+    expectDecisions(sidE, navCalls, "e", from)
+    // A find session that also names a job is an applying session: without applyUrl it gets nothing.
+    const mixed = await session("gate e mixed", { kind: "find", hosts: ["127.0.0.1"], jobID: "single" })
+    await run(mixed, callsPrompt([["browse_snapshot", { tab: T5 }]]))
+    check("e: a find session with a jobID is not read-only mode", decisionsFor(mixed).some((d) => d.tool === "browse_snapshot" && d.verdict === "refused"))
   }
 
   return forms

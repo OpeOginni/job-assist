@@ -16,6 +16,9 @@ include_dir = "0.7"
 uuid = { version = "1", features = ["v4"] }
 base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+pdf-extract = "0.12"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+url = "2"
 
 [target.'cfg(windows)'.build-dependencies]
 embed-resource = "3"

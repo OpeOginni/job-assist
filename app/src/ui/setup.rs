@@ -1,10 +1,11 @@
 //! First run: three steps that tick themselves off, then the person lands on Jobs.
 
-use rune::{El, col, row, text};
+use rune::{El, Tx, col, row, text};
 
 use super::icons;
 use super::look::{self, Brand, Look, On, READ_W, Tone, space, ty};
 use super::notices;
+use crate::browse;
 use crate::paths::APP_NAME;
 use crate::state::{self, Phase, SignIn, State};
 
@@ -13,8 +14,6 @@ use crate::state::{self, Phase, SignIn, State};
 enum Step {
     Done,
     ToDo,
-    /// Not built yet: shown so the person knows it is part of the plan.
-    ComingNext,
 }
 
 pub fn page(s: &State, t: &Look) -> El {
@@ -97,20 +96,33 @@ fn sign_in_action(s: &State, t: &Look) -> Option<El> {
     })
 }
 
-/// The browser extension step. It takes its state from `s.extension`; until the app can check
-/// the extension that is `None`, and the step says it is coming next.
+/// The browser extension step. The app checks every few seconds while this screen is open, so it
+/// ticks itself off once the extension is connected.
 fn extension_step(s: &State, t: &Look) -> El {
     let (status, action) = match s.extension {
         Some(true) => (Step::Done, None),
-        Some(false) => (Step::ToDo, Some(look::meta("Add it from the Chrome Web Store. This step ticks itself off once it is connected.", t))),
-        None => (Step::ComingNext, None),
+        connected => {
+            let add = look::primary("Add the extension").icon(&icons::EXTERNAL_LINK).build(t).on_press_tx(|_: &mut State, tx: &mut Tx| {
+                let _ = tx.open_url(browse::STORE_URL);
+            });
+            let note = if connected.is_none() { "Checking whether it is there" } else { "Add it from the Chrome Web Store. This step ticks itself off once it is connected." };
+            (Step::ToDo, Some(row().w_full().gap(space::M).center_y().flex_wrap().child(add).child(look::hint(note, t).w_fit().shrink())))
+        }
     };
-    step(2, Brand::Chrome, "Add the browser extension", "Lets the assistant fill in application forms for you in Chrome. Nothing is sent without your say.", status, action, t)
+    step(
+        2,
+        Brand::Chrome,
+        "Add the browser extension",
+        "Lets the assistant look for jobs on LinkedIn and Indeed and fill in application forms for you in Chrome. Nothing is sent without your say.",
+        status,
+        action,
+        t,
+    )
 }
 
 fn cv_step(s: &State, t: &Look) -> El {
     let status = if s.cv_saved() { Step::Done } else { Step::ToDo };
-    let about = "Paste the text of your CV. Every job is compared against it, and the assistant only says what your CV backs up.";
+    let about = "Choose your CV file, or paste its text. Every job is compared against it, and the assistant only says what your CV backs up.";
     if s.cv_saved() && !s.profile_changed() {
         let lines = s.cv.text.lines().filter(|l| !l.trim().is_empty()).count();
         let first = s.cv.text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default();
@@ -120,12 +132,17 @@ fn cv_step(s: &State, t: &Look) -> El {
     let action = col()
         .w_full()
         .gap(space::M)
+        .child(super::profile::choose_file(s, On::Sheet, t))
         .child(col().key("setup-cv").w_full().child(look::text_area(&s.cv, "Your CV", "Paste the text of your CV here", 7, |s: &mut State| &mut s.cv, t)))
         .child(
             row()
                 .gap(space::M)
                 .center_y()
-                .child(look::primary("Save my CV").icon(&icons::SAVE).build(t).on_press(|s: &mut State| if s.has_cv() { state::save_profile(s) }))
+                .child(look::primary("Save my CV").icon(&icons::SAVE).build(t).on_press(|s: &mut State| {
+                    if s.has_cv() {
+                        state::import_text(s, s.cv.text.clone());
+                    }
+                }))
                 .children(s.profile_note.as_ref().map(|e| look::status(Tone::Bad, false, &icons::CIRCLE_ALERT, e, t))),
         );
     step_with(3, mark_icon(&icons::FILE_USER, t), "Add your CV", about, status, Some(action), t)
@@ -145,10 +162,8 @@ fn step_with(n: u8, mark: El, title: &str, about: &str, status: Step, action: Op
     let tile = look::tile(mark, 40.0, t.c.well);
     let label = match status {
         Step::Done => look::chip("Done", Tone::Good, Some(&icons::CHECK), t),
-        Step::ComingNext => look::chip("Coming next", Tone::Quiet, Some(&icons::HOURGLASS), t),
         Step::ToDo => look::chip(&format!("Step {n}"), Tone::Accent, None, t),
     };
-    let dim = status == Step::ComingNext;
     let show_action = status != Step::Done || action.is_some();
     row()
         .key(format!("step-{n}"))
@@ -158,7 +173,7 @@ fn step_with(n: u8, mark: El, title: &str, about: &str, status: Step, action: Op
         .py(space::L)
         .gap(space::L)
         .items_start()
-        .child(if dim { tile.opacity(0.6) } else { tile })
+        .child(tile)
         .child(
             col()
                 .grow(1.0)
@@ -171,7 +186,7 @@ fn step_with(n: u8, mark: El, title: &str, about: &str, status: Step, action: Op
                         .gap(space::M)
                         .center_y()
                         .min_h(28.0)
-                        .child(look::line(title, ty::SECTION, if dim { t.c.ink_2 } else { t.c.ink }).grow(1.0))
+                        .child(look::line(title, ty::SECTION, t.c.ink).grow(1.0))
                         .child(label),
                 )
                 .child(look::body_2(about, t))

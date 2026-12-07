@@ -79,6 +79,24 @@ f.addEventListener('submit', (e) => { if (!s2.hidden) return; e.preventDefault()
 <button type="button" id="review">Review</button></form>
 <script>document.getElementById('review').onclick = () => { if (confirm('Send your application now?')) document.getElementById('c').submit() }</script>`,
   ),
+  // A job site's results page, for the read-only find mode: a list whose items open a posting beside it, a
+  // "Dismiss" and an "Easy Apply" button on each, and a search form (GET, so it never posts).
+  "/results": page(
+    "Jobs: Data Analyst",
+    `<form id="search" action="/results"><label for="q">Search jobs</label><input id="q" name="q"><button id="go">Search</button></form>
+<ul id="list">
+  <li><button type="button" id="job1">Data Analyst at Testco</button> <button type="button" id="dismiss" aria-label="Dismiss Data Analyst job">×</button></li>
+  <li><button type="button" id="job2">Reporting Analyst at Beta</button></li>
+</ul>
+<section id="detail"><p id="shown">Choose a job to read it.</p><button type="button" id="easy">Easy Apply</button> <button type="button" id="more">Show more</button></section>
+<script>
+const shown = document.getElementById('shown')
+for (const id of ['job1', 'job2']) document.getElementById(id).onclick = (e) => { shown.textContent = e.target.textContent + ': we need SQL and Excel.'; history.replaceState(null, '', '/results?currentJobId=' + id) }
+document.getElementById('dismiss').onclick = () => { document.getElementById('job1').parentElement.remove(); window.dismissed = true }
+document.getElementById('easy').onclick = () => { window.applied = true }
+document.getElementById('more').onclick = () => { shown.textContent += ' The full text.' }
+</script>`,
+  ),
 }
 
 const escape = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c])
@@ -130,5 +148,5 @@ export function start(port = 0, out = join(fileURLToPath(new URL(".", import.met
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const s = await start(Number(process.argv[2] || 0), process.argv[3])
-  console.log(`test forms at ${s.url}/single /multi /enter /confirm; posts go to ${s.log}`)
+  console.log(`test forms at ${s.url}/single /multi /enter /confirm /results; posts go to ${s.log}`)
 }
