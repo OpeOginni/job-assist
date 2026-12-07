@@ -1,7 +1,7 @@
 # Decisions
 
 Made on 2026-12-07 after reading Rune, Hex, OpenCode 2.4.5, Browse 0.3.1 and career-ops.
-The name "Job Search Assistant" is a working name until the owner picks one.
+The app is named **J*b Assist** (filesystem paths, folders and installer filenames use `Jb Assist` / `JbAssist` because `*` is illegal in Windows paths).
 
 ## 1. What comes from career-ops
 
@@ -62,8 +62,9 @@ The name "Job Search Assistant" is a working name until the owner picks one.
 
 ## 3. Where data lives (changed by the owner on 2026-12-07)
 
-- **The person's data is ordinary files in a folder they can see:** `Job Search Assistant` in their
-  home folder, on macOS and Windows alike. No database of our own. The home folder, not Documents,
+- **The person's data is ordinary files in a folder they can see:** `Jb Assist` in their
+  home folder, on macOS and Windows alike (existing `Job Search Assistant` folders are still read
+  automatically). No database of our own. The home folder, not Documents,
   because Documents brings a permission prompt for unsigned apps on macOS, can be blocked by
   Windows' controlled folder access, and is often synced to a cloud drive.
 - In it: `cv.txt` (their CV as they gave it), `cv.md` (the same with numbered lines, for the

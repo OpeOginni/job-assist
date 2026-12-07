@@ -2,8 +2,9 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleName</key><string>Job Search Assistant</string>
-  <key>CFBundleDisplayName</key><string>Job Search Assistant</string>
+  <key>CFBundleName</key><string>J*b Assist</string>
+  <key>CFBundleDisplayName</key><string>J*b Assist</string>
+  <key>LSHasLocalizedDisplayName</key><true/>
   <key>CFBundleIdentifier</key><string>app.jobsearchassistant</string>
   <key>CFBundleExecutable</key><string>job-search-assistant</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>

@@ -3,7 +3,10 @@
 
 use std::path::{Path, PathBuf};
 
-pub const APP_NAME: &str = "Job Search Assistant";
+pub const APP_NAME: &str = "J*b Assist";
+/// Filesystem-safe folder name (`*` is illegal in Windows paths).
+const DATA_DIR_NAME: &str = "Jb Assist";
+const LEGACY_DATA_DIR_NAME: &str = "Job Search Assistant";
 const DIR_NAME: &str = "JobSearchAssistant";
 
 #[derive(Clone, Debug)]
@@ -23,7 +26,13 @@ impl Paths {
         if let Some(root) = std::env::var_os("JSA_DATA_DIR").map(PathBuf::from) {
             return Paths::under(root.join("data"), root);
         }
-        let data = dirs::home_dir().map(|d| d.join(APP_NAME)).unwrap_or_else(|| PathBuf::from(APP_NAME));
+        let data = dirs::home_dir()
+            .map(|home| {
+                let next = home.join(DATA_DIR_NAME);
+                let legacy = home.join(LEGACY_DATA_DIR_NAME);
+                if !next.exists() && legacy.is_dir() { legacy } else { next }
+            })
+            .unwrap_or_else(|| PathBuf::from(DATA_DIR_NAME));
         let root = dirs::data_dir().map(|d| d.join(DIR_NAME)).unwrap_or_else(|| PathBuf::from(DIR_NAME));
         Paths::under(data, root)
     }
@@ -85,4 +94,18 @@ pub fn sidecar(name: &str) -> Option<PathBuf> {
     [home.join(".opencode").join("bin").join(&exe), home.join(".local").join("bin").join(&exe)]
         .into_iter()
         .find(|p| p.is_file())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn folder_names_are_windows_safe() {
+        const ILLEGAL: [char; 9] = ['<', '>', ':', '"', '/', '\\', '|', '?', '*'];
+        assert_eq!(APP_NAME, "J*b Assist");
+        for name in [DATA_DIR_NAME, LEGACY_DATA_DIR_NAME, DIR_NAME] {
+            assert!(!name.chars().any(|c| ILLEGAL.contains(&c)), "{name:?} contains a Windows-illegal character");
+        }
+    }
 }

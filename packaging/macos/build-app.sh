@@ -1,25 +1,30 @@
 #!/usr/bin/env bash
-# Builds "Job Search Assistant.app" and a .dmg for Apple silicon, ad-hoc signed (no certificate).
-#   packaging/macos/build-app.sh      -> dist/Job Search Assistant.app, dist/JobSearchAssistant-<version>-macos-arm64.dmg
+# Builds "Jb Assist.app" (displayed as "J*b Assist" in Finder/Dock) and a .dmg for Apple silicon, ad-hoc signed.
+#   packaging/macos/build-app.sh      -> dist/Jb Assist.app, dist/JbAssist-<version>-macos-arm64.dmg
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/../.." && pwd)"
-name="Job Search Assistant"
+name="Jb Assist"
+display_name="J*b Assist"
 target=aarch64-apple-darwin
 version="$(cd "$root" && cargo pkgid -p job-search-assistant | sed 's/.*[@#]//')"
 dist="$root/dist"
 app="$dist/$name.app"
-dmg="$dist/JobSearchAssistant-$version-macos-arm64.dmg"
+dmg="$dist/JbAssist-$version-macos-arm64.dmg"
 
 export MACOSX_DEPLOYMENT_TARGET=13.0
 (cd "$root" && cargo build --release -p job-search-assistant)
 [ -x "$root/sidecars/$target/opencode" ] && [ -x "$root/sidecars/$target/browse" ] || "$root/scripts/fetch-sidecars.sh" "$target"
 
 rm -rf "$app"
-mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/en.lproj"
 cp "$root/target/release/job-search-assistant" "$app/Contents/MacOS/"
 cp "$root/sidecars/$target/opencode" "$root/sidecars/$target/browse" "$app/Contents/MacOS/"
 cp "$root/packaging/macos/Info.plist" "$app/Contents/Info.plist"
+cat > "$app/Contents/Resources/en.lproj/InfoPlist.strings" <<EOF
+"CFBundleDisplayName" = "$display_name";
+"CFBundleName" = "$display_name";
+EOF
 cp "$root/assets/icon.icns" "$app/Contents/Resources/AppIcon.icns"
 cp "$root/THIRD_PARTY_NOTICES.md" "$app/Contents/Resources/"
 plist() { /usr/libexec/PlistBuddy -c "Set :$1 $2" "$app/Contents/Info.plist"; }
@@ -39,7 +44,7 @@ ditto "$app" "$staging/$name.app"
 ln -s /Applications "$staging/Applications"
 rm -f "$dmg"
 for attempt in 1 2 3 4 5; do  # hdiutil sometimes reports "resource busy" on CI machines
-  hdiutil create -quiet -fs APFS -format ULFO -volname "$name" -srcfolder "$staging" "$dmg" && break
+  hdiutil create -quiet -fs APFS -format ULFO -volname "$display_name" -srcfolder "$staging" "$dmg" && break
   [ "$attempt" -lt 5 ] || exit 1
   sleep 5
 done

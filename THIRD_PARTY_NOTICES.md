@@ -1,6 +1,6 @@
 # Third-Party Notices
 
-Job Search Assistant ships with the software, data, icons and fonts listed below. Their licence texts follow.
+J*b Assist ships with the software, data, icons and fonts listed below. Their licence texts follow.
 
 ## OpenCode 2.4.5 (`opencode`, the assistant's engine)
 

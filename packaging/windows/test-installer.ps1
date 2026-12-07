@@ -1,14 +1,14 @@
 # Checks a built installer on a throwaway Windows machine (CI): silent install, the app's
 # --self-test, a normal start with a screenshot, then a silent uninstall.
-#   packaging\windows\test-installer.ps1 -Installer dist\JobSearchAssistant-Setup-0.1.0-windows-x64.exe -Screenshot shot.png
+#   packaging\windows\test-installer.ps1 -Installer dist\JbAssist-Setup-0.1.0-windows-x64.exe -Screenshot shot.png
 param(
     [Parameter(Mandatory)] [string]$Installer,
     [Parameter(Mandatory)] [string]$Screenshot
 )
 $ErrorActionPreference = 'Stop'
-$app = Join-Path $env:LOCALAPPDATA 'Programs\Job Search Assistant'
+$app = Join-Path $env:LOCALAPPDATA 'Programs\Jb Assist'
 $exe = Join-Path $app 'job-search-assistant.exe'
-$shortcut = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Job Search Assistant.lnk'
+$shortcut = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Jb Assist.lnk'
 $work = New-Item -ItemType Directory -Force (Join-Path ([IO.Path]::GetTempPath()) 'jsa-installer-test')
 $env:JSA_DATA_DIR = Join-Path $work 'data'  # inherited by the app started below
 

@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-const USER_AGENT: &str = "JobSearchAssistant/0.1 (desktop app; reads public job boards)";
+const USER_AGENT: &str = "JbAssist/0.1 (desktop app; reads public job boards)";
 /// Pause between the pages of one board, and between two requests for one link.
 pub const PAUSE: Duration = Duration::from_millis(600);
 /// Greenhouse sends every description in one answer: a big board is tens of megabytes.

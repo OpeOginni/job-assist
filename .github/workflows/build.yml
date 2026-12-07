@@ -45,12 +45,12 @@ jobs:
       - name: Install, self-test, start, screenshot, uninstall
         shell: pwsh
         run: |
-          $installer = Get-ChildItem dist/JobSearchAssistant-Setup-*.exe | Select-Object -First 1
+          $installer = Get-ChildItem dist/JbAssist-Setup-*.exe | Select-Object -First 1
           packaging/windows/test-installer.ps1 -Installer $installer.FullName -Screenshot "$PWD/dist/windows-screenshot.png"
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: windows-installer
-          path: dist/JobSearchAssistant-Setup-*.exe
+          path: dist/JbAssist-Setup-*.exe
           if-no-files-found: error
       - uses: actions/upload-artifact@v7.0.2
         if: always()
@@ -74,7 +74,7 @@ jobs:
         run: packaging/macos/build-app.sh
       - name: Self-test the bundled app
         run: |
-          JSA_DATA_DIR="$RUNNER_TEMP/jsa" "dist/Job Search Assistant.app/Contents/MacOS/job-search-assistant" --self-test
+          JSA_DATA_DIR="$RUNNER_TEMP/jsa" "dist/Jb Assist.app/Contents/MacOS/job-search-assistant" --self-test
           grep -qx ok "$RUNNER_TEMP/jsa/logs/selftest.txt"
       - uses: actions/upload-artifact@v7.0.2
         with:

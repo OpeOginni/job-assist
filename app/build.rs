@@ -69,8 +69,8 @@ BEGIN
   BEGIN
     BLOCK "040904B0"
     BEGIN
-      VALUE "FileDescription", "Job Search Assistant"
-      VALUE "ProductName", "Job Search Assistant"
+      VALUE "FileDescription", "J*b Assist"
+      VALUE "ProductName", "J*b Assist"
       VALUE "FileVersion", "{version}"
       VALUE "ProductVersion", "{version}"
       VALUE "OriginalFilename", "job-search-assistant.exe"

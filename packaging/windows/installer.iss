@@ -1,7 +1,9 @@
-; Per-user installer for Job Search Assistant: no admin prompt, no choices to make.
+; Per-user installer for J*b Assist: no admin prompt, no choices to make.
 ; Built by packaging/windows/build-installer.ps1, which passes AppVersion, AppExe, Sidecars and OutputDir.
 
-#define AppName "Job Search Assistant"
+#define AppName "J*b Assist"
+; Filesystem-safe name for folders and Start menu shortcuts (`*` is illegal in Windows paths).
+#define SafeName "Jb Assist"
 #define ExeName "job-search-assistant.exe"
 
 [Setup]
@@ -14,7 +16,7 @@ PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
-DefaultDirName={localappdata}\Programs\{#AppName}
+DefaultDirName={localappdata}\Programs\{#SafeName}
 DisableDirPage=yes
 DisableProgramGroupPage=yes
 DisableReadyPage=yes
@@ -27,7 +29,7 @@ Compression=lzma2/max
 SolidCompression=yes
 CloseApplications=yes
 OutputDir={#OutputDir}
-OutputBaseFilename=JobSearchAssistant-Setup-{#AppVersion}-windows-x64
+OutputBaseFilename=JbAssist-Setup-{#AppVersion}-windows-x64
 
 [Files]
 Source: "{#AppExe}"; DestDir: "{app}"; DestName: "{#ExeName}"; Flags: ignoreversion
@@ -36,7 +38,7 @@ Source: "{#Sidecars}\browse.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{userprograms}\{#AppName}"; Filename: "{app}\{#ExeName}"
+Name: "{userprograms}\{#SafeName}"; Filename: "{app}\{#ExeName}"
 
 [Run]
 Filename: "{app}\{#ExeName}"; Description: "Open {#AppName}"; Flags: postinstall nowait skipifsilent
