@@ -17,11 +17,10 @@ fn ready(s: &State) -> bool {
 }
 
 pub fn page(s: &State, t: &Look) -> El {
-    let new_chat = (!s.chat_messages.is_empty()).then(|| {
-        let b = look::secondary("New chat", On::Canvas).icon(&icons::PLUS).disabled(s.chat_busy).build(t).key("new-chat");
-        if s.chat_busy { b } else { b.on_press(|s: &mut State| chat::clear(s)) }
+    // Once the chat has started, the conversation needs the room: the title goes.
+    let header = s.chat_messages.is_empty().then(|| {
+        look::page_header("Assistant", "Ask in plain words to find jobs by keywords, location, role or company, check links, or talk through your search.", None, t)
     });
-    let header = look::page_header("Assistant", "Ask in plain words to find jobs by keywords, location, role or company, check links, or talk through your search.", new_chat, t);
 
     let conversation = col()
         .key("conversation")
@@ -43,10 +42,10 @@ pub fn page(s: &State, t: &Look) -> El {
         .h_full()
         .min_h(0.0)
         .px(space::XL)
-        .pt(space::L + space::S)
+        .pt(if header.is_some() { space::L + space::S } else { space::S })
         .pb(space::L)
         .gap(space::L)
-        .child(header)
+        .children(header)
         .child(look::scroll_area_at_end("assistant-scroll", conversation, t))
         .child(composer(s, t))
 }
@@ -148,6 +147,11 @@ fn composer(s: &State, t: &Look) -> El {
     let can = ready(s) && !s.chat_input.text.trim().is_empty();
     let send = look::primary("Send").icon(&icons::SEND).disabled(!can).build(t).key("chat-send");
     let send = if can { send.on_press(|s: &mut State| chat::send(s, s.chat_input.text.clone())) } else { send };
+    // Starting over sits beside the composer, so it needs no header of its own.
+    let new_chat = (!s.chat_messages.is_empty()).then(|| {
+        let b = look::secondary("New chat", On::Canvas).icon(&icons::PLUS).disabled(s.chat_busy).build(t).key("new-chat");
+        if s.chat_busy { b } else { b.on_press(|s: &mut State| chat::clear(s)) }
+    });
     row()
         .key("composer")
         .w_full()
@@ -167,4 +171,5 @@ fn composer(s: &State, t: &Look) -> El {
             ),
         )
         .child(send)
+        .children(new_chat)
 }
