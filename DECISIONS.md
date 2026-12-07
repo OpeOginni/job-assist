@@ -39,6 +39,12 @@ The name "Job Search Assistant" is a working name until the owner picks one.
   an account, so the Profile screen says so in one line next to the tick-box.
 - **Applying to a job found there uses the same apply flow and submit gate** as any other form,
   whether "Apply" leads to the employer's site or stays on the job site.
+- **Natural-language chat and flexible search (added 2026-12-07):** alongside the structured buttons,
+  the person can message the assistant like a normal chat (on the Assistant screen, or by typing a
+  plain request into the Jobs bar) — e.g. *"find the best 10 SQL jobs in London"* or *"look for
+  remote product roles at Stripe or Monzo"*. The `ja-chat` skill turns the message into a structured
+  action (`chat-action.json`), and the app runs the real ATS feeds, enabled browser job sites, and
+  scoring itself — keeping every safety gate intact and never inventing postings.
 
 ## 2. Starting, talking to and stopping OpenCode
 
@@ -135,9 +141,10 @@ The name "Job Search Assistant" is a working name until the owner picks one.
 
 ## 9. Screens in the first version, and what is out
 
-- **Screens:** Setup (first run), Profile (CV and targets), Jobs (found and pasted, with scores),
-  Job (why it scored that way, CV and letter with preview and a "change this" box, apply and review),
-  Applications (status of each). Questions appear as a card on whichever screen is open.
+- **Screens:** Setup (first run), Jobs (found and pasted, with scores, CV/letter preview, and apply),
+  Assistant (plain-English chat to find jobs by keywords/location/role/company, check links, or talk
+  through the search), Applications (status of each and search), Profile (CV and targets). Questions
+  appear as a card on whichever screen is open.
 - **Checks before a document shows as ready:** the claim check (every line cites a CV line, profile
   field or saved answer, and its numbers, names and dates appear in what it cites), then a second
   reading by the model in a fresh session, then the anti-AI-speak pass, then the claim check again.
