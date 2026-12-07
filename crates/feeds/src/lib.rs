@@ -98,6 +98,8 @@ pub(crate) struct JobRef {
     pub id: String,
 }
 
+const PATH_WORDS: &[&str] = &["jobs", "embed", "job_app", "apply", "application", "j", "o", "c", "new"];
+
 pub(crate) fn job_ref(url: &str) -> Option<JobRef> {
     let url = Url::parse(url.trim()).ok()?;
     if !matches!(url.scheme(), "http" | "https") {
@@ -105,7 +107,13 @@ pub(crate) fn job_ref(url: &str) -> Option<JobRef> {
     }
     let host = url.host_str()?.to_ascii_lowercase();
     let host = host.strip_prefix("www.").unwrap_or(&host);
-    let path: Vec<&str> = url.path_segments()?.filter(|s| !s.is_empty()).collect();
+    // Fixed words in posting paths ("jobs", "apply", "j", ...) match in any case: "/acme/JOBS/123".
+    let path: Vec<String> = url
+        .path_segments()?
+        .filter(|s| !s.is_empty())
+        .map(|s| if PATH_WORDS.contains(&s.to_ascii_lowercase().as_str()) { s.to_ascii_lowercase() } else { s.to_string() })
+        .collect();
+    let path: Vec<&str> = path.iter().map(String::as_str).collect();
     greenhouse::job_ref(host, &path, &url)
         .or_else(|| lever::job_ref(host, &path))
         .or_else(|| ashby::job_ref(host, &path))
@@ -122,6 +130,11 @@ pub(crate) fn s(v: &Value, key: &str) -> String {
         Some(Value::Number(n)) => n.to_string(),
         _ => String::new(),
     }
+}
+
+/// A posting needs an id and a title: a feed entry without them is skipped, a single one is an error.
+pub(crate) fn complete(p: Posting) -> Option<Posting> {
+    (!p.id.is_empty() && !p.title.is_empty()).then_some(p)
 }
 
 pub(crate) fn date(text: &str) -> Option<String> {

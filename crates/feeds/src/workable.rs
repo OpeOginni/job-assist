@@ -4,7 +4,7 @@
 
 use serde_json::Value;
 
-use crate::{Board, JobRef, Posting, date, http, non_empty, s, text::html_to_text};
+use crate::{Board, JobRef, Posting, complete, date, http, non_empty, s, text::html_to_text};
 
 pub fn board(board: &Board) -> Result<Vec<Posting>, String> {
     let url = format!("https://apply.workable.com/api/v1/widget/accounts/{}?details=true", board.board);
@@ -13,7 +13,7 @@ pub fn board(board: &Board) -> Result<Vec<Posting>, String> {
 
 pub fn one(board: &Board, shortcode: &str) -> Result<Posting, String> {
     let url = format!("https://apply.workable.com/api/v2/accounts/{}/jobs/{shortcode}", board.board);
-    Ok(parse_job(&http::get_json(&url, http::POSTING_GONE)?, board))
+    parse_job(&http::get_json(&url, http::POSTING_GONE)?, board)
 }
 
 /// `apply.workable.com/j/{shortcode}` names no account; the page redirects to the one that does.
@@ -35,9 +35,9 @@ pub fn parse_board(json: &Value, board: &Board) -> Vec<Posting> {
     };
     let jobs = json.get("jobs").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
     jobs.iter()
-        .map(|j| {
+        .filter_map(|j| {
             let code = s(j, "shortcode");
-            Posting {
+            complete(Posting {
                 ats: "workable".into(),
                 board: board.board.clone(),
                 url: page(board, &code),
@@ -52,12 +52,12 @@ pub fn parse_board(json: &Value, board: &Board) -> Vec<Posting> {
                 remote: j.get("telecommuting").and_then(Value::as_bool),
                 description: html_to_text(&s(j, "description")),
                 posted: date(&s(j, "published_on")).or_else(|| date(&s(j, "created_at"))),
-            }
+            })
         })
         .collect()
 }
 
-pub fn parse_job(j: &Value, board: &Board) -> Posting {
+pub fn parse_job(j: &Value, board: &Board) -> Result<Posting, String> {
     let code = s(j, "shortcode");
     let mut html = s(j, "description");
     for (key, heading) in [("requirements", "Requirements"), ("benefits", "Benefits")] {
@@ -66,7 +66,7 @@ pub fn parse_job(j: &Value, board: &Board) -> Posting {
             html.push_str(&format!("<h3>{heading}</h3>{part}"));
         }
     }
-    Posting {
+    complete(Posting {
         ats: "workable".into(),
         board: board.board.clone(),
         url: page(board, &code),
@@ -78,7 +78,8 @@ pub fn parse_job(j: &Value, board: &Board) -> Posting {
         remote: j.get("remote").and_then(Value::as_bool),
         description: html_to_text(&html),
         posted: date(&s(j, "published")),
-    }
+    })
+    .ok_or_else(|| http::UNREADABLE.into())
 }
 
 fn company(board: &Board) -> String {

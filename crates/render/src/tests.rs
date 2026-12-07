@@ -183,6 +183,8 @@ fn normalize_ats_cases() {
         ("intel\u{00B7}lig\u{00E8}ncia", "intel\u{00B7}lig\u{00E8}ncia"),
         ("plain ASCII stays", "plain ASCII stays"),
         ("caf\u{00E9} na\u{00EF}ve", "caf\u{00E9} na\u{00EF}ve"),
+        ("\u{1F680} Shipped the tracker", "Shipped the tracker"),
+        ("Fast \u{26A1}\u{FE0F} and \u{2764}\u{FE0F} kind \u{1F468}\u{200D}\u{1F4BB}", "Fast and kind "),
     ];
     for (input, want) in cases {
         assert_eq!(normalize_ats(input), want, "input {input:?}");

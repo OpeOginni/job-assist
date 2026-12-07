@@ -3,7 +3,7 @@
 
 use serde_json::Value;
 
-use crate::{Board, JobRef, Posting, date, http, lever::is_uuid, non_empty, s, text::html_to_text};
+use crate::{Board, JobRef, Posting, complete, date, http, lever::is_uuid, non_empty, s, text::html_to_text};
 
 fn fetch(board: &Board, gone: &str) -> Result<Value, String> {
     http::get_json(&format!("https://api.ashbyhq.com/posting-api/job-board/{}?includeCompensation=true", board.board), gone)
@@ -20,7 +20,7 @@ pub fn one(board: &Board, id: &str) -> Result<Posting, String> {
 
 pub fn parse_board(json: &Value, board: &Board) -> Vec<Posting> {
     let jobs = json.get("jobs").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
-    jobs.iter().filter(|j| j.get("isListed").and_then(Value::as_bool) != Some(false)).map(|j| posting(j, board)).collect()
+    jobs.iter().filter(|j| j.get("isListed").and_then(Value::as_bool) != Some(false)).filter_map(|j| complete(posting(j, board))).collect()
 }
 
 fn posting(j: &Value, board: &Board) -> Posting {

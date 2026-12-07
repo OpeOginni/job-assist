@@ -3,7 +3,7 @@
 
 use serde_json::Value;
 
-use crate::{Board, JobRef, Posting, date, http, non_empty, s, text::html_to_text};
+use crate::{Board, JobRef, Posting, complete, date, http, non_empty, s, text::html_to_text};
 
 const PAGE: usize = 100;
 /// Twenty pages is 2,000 postings: more than a person reads, and twenty requests at a human pace.
@@ -34,12 +34,16 @@ pub fn board(board: &Board) -> Result<Vec<Posting>, String> {
 
 pub fn one(board: &Board, id: &str) -> Result<Posting, String> {
     let url = format!("https://api.smartrecruiters.com/v1/companies/{}/postings/{id}", board.board);
-    Ok(posting(&http::get_json(&url, http::POSTING_GONE)?, board))
+    parse_one(&http::get_json(&url, http::POSTING_GONE)?, board)
+}
+
+pub fn parse_one(json: &Value, board: &Board) -> Result<Posting, String> {
+    complete(posting(json, board)).ok_or_else(|| http::UNREADABLE.into())
 }
 
 pub fn parse_board(json: &Value, board: &Board) -> Vec<Posting> {
     let jobs = json.get("content").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
-    jobs.iter().map(|j| posting(j, board)).collect()
+    jobs.iter().filter_map(|j| complete(posting(j, board))).collect()
 }
 
 /// A list item or a single posting: the single posting adds `jobAd`, `postingUrl` and `applyUrl`.

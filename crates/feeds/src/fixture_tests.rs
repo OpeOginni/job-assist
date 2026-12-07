@@ -82,7 +82,7 @@ fn workable_board_and_job() {
     assert_eq!(p.posted.as_deref(), Some("2026-05-29"));
     assert_eq!(p.url, "https://apply.workable.com/huggingface/j/81B46579FE");
 
-    let one = workable::parse_job(&fixture("workable_job.json"), &board("workable", "huggingface", "Hugging Face"));
+    let one = workable::parse_job(&fixture("workable_job.json"), &board("workable", "huggingface", "Hugging Face")).unwrap();
     clean(&one);
     assert_eq!(one.title, p.title);
     assert_eq!(one.location, p.location);
@@ -161,4 +161,22 @@ fn recognises_posting_links() {
         assert!(job_ref(url).is_none(), "{url}");
         assert!(crate::posting_from_url(url).unwrap().is_none(), "{url}");
     }
+}
+
+#[test]
+fn postings_without_id_or_title() {
+    use serde_json::json;
+    let b = board("x", "acme", "Acme");
+    assert!(greenhouse::parse_board(&json!({"jobs": [{}]}), &b).is_empty());
+    assert!(lever::parse_board(&json!([{}]), &b).is_empty());
+    assert!(workable::parse_board(&json!({"jobs": [{}]}), &b).is_empty());
+    assert!(smartrecruiters::parse_board(&json!({"content": [{}]}), &b).is_empty());
+    assert!(recruitee::parse_board(&json!({"offers": [{}]}), &b).is_empty());
+    assert!(ashby::parse_board(&json!({"jobs": [{}]}), &b).is_empty());
+    assert!(greenhouse::parse_one(&json!({}), &b).is_err());
+    assert!(lever::parse_one(&json!({}), &b).is_err());
+    assert!(workable::parse_job(&json!({}), &b).is_err());
+    assert!(smartrecruiters::parse_one(&json!({}), &b).is_err());
+    assert!(recruitee::parse_one(&json!({"offer": null}), &b).is_err());
+    assert!(recruitee::parse_one(&json!({}), &b).is_err());
 }

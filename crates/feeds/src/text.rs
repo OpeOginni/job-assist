@@ -27,10 +27,23 @@ pub fn html_to_text(html: &str) -> String {
             }
             break;
         };
+        let tag_and_rest = &rest[open + 1..];
+        // A tag starts with a letter, `/`, `!` or `?`; any other `<` is text ("Salary < $100k").
+        if !tag_and_rest.starts_with(|c: char| c.is_ascii_alphabetic() || matches!(c, '/' | '!' | '?')) {
+            if skipping.is_none() {
+                out.text(&rest[..open + 1]);
+            }
+            rest = tag_and_rest;
+            continue;
+        }
         if skipping.is_none() {
             out.text(&rest[..open]);
         }
-        let tag_and_rest = &rest[open + 1..];
+        // A comment ends at `-->`, whatever `>` it holds.
+        if let Some(comment) = tag_and_rest.strip_prefix("!--") {
+            rest = comment.find("-->").map_or("", |end| &comment[end + 3..]);
+            continue;
+        }
         let Some(close) = tag_and_rest.find('>') else {
             if skipping.is_none() {
                 out.text(&rest[open..]);
@@ -53,11 +66,18 @@ pub fn html_to_text(html: &str) -> String {
             }
             continue;
         }
-        if !closing && SKIPPED.contains(&name.as_str()) && !tag.ends_with('/') {
+        // Browsers ignore the `/` in `<script/>`: skip to its closing tag when there is one.
+        let self_closed = tag.ends_with('/') && !rest.to_ascii_lowercase().contains(&format!("</{name}"));
+        if !closing && SKIPPED.contains(&name.as_str()) && !self_closed {
             skipping = Some(name);
         } else if name == "li" {
+            // An empty item leaves no dash behind.
+            if closing && out.current.trim() == "-" {
+                out.current.clear();
+            }
             out.break_line();
-            if !closing {
+            // A nested list's first item reuses the dash its parent left open.
+            if !closing && out.current.is_empty() {
                 out.current.push_str("- ");
             }
         } else if BLOCKS.contains(&name.as_str()) {
@@ -123,5 +143,24 @@ mod tests {
     #[test]
     fn plain_text_passes_through() {
         assert_eq!(html_to_text("Just text, 5 < 6."), "Just text, 5 < 6.");
+    }
+
+    #[test]
+    fn bare_angle_brackets_are_text() {
+        assert_eq!(html_to_text("<p>Salary < $100k</p>"), "Salary < $100k");
+        assert_eq!(html_to_text("&lt;p&gt;5 &lt; 6&lt;/p&gt;"), "5 < 6");
+        assert_eq!(html_to_text("< 3 years, > 99% uptime"), "< 3 years, > 99% uptime");
+    }
+
+    #[test]
+    fn nested_and_empty_list_items() {
+        assert_eq!(html_to_text("<ul><li><ul><li>Child</li></ul></li></ul>"), "- Child");
+        assert_eq!(html_to_text("<ul><li></li></ul><p>After</p>"), "After");
+    }
+
+    #[test]
+    fn comments_and_self_closed_scripts() {
+        assert_eq!(html_to_text("<!--[if gte mso 9]><xml>meta</xml><![endif]--><p>Role</p>"), "Role");
+        assert_eq!(html_to_text("<script type=\"text/javascript\"/>alert(1)</script><p>Role</p>"), "Role");
     }
 }

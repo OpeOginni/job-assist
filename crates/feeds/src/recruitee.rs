@@ -3,7 +3,7 @@
 
 use serde_json::Value;
 
-use crate::{Board, JobRef, Posting, date, http, s, text::html_to_text};
+use crate::{Board, JobRef, Posting, complete, date, http, s, text::html_to_text};
 
 pub fn board(board: &Board) -> Result<Vec<Posting>, String> {
     let json = http::get_json(&format!("https://{}.recruitee.com/api/offers/", board.board), http::BOARD_GONE)?;
@@ -12,12 +12,19 @@ pub fn board(board: &Board) -> Result<Vec<Posting>, String> {
 
 pub fn one(board: &Board, slug: &str) -> Result<Posting, String> {
     let json = http::get_json(&format!("https://{}.recruitee.com/api/offers/{slug}", board.board), http::POSTING_GONE)?;
-    json.get("offer").map(|o| posting(o, board)).ok_or_else(|| http::POSTING_GONE.into())
+    parse_one(&json, board)
+}
+
+pub fn parse_one(json: &Value, board: &Board) -> Result<Posting, String> {
+    match json.get("offer") {
+        Some(o) if !o.is_null() => complete(posting(o, board)).ok_or_else(|| http::UNREADABLE.into()),
+        _ => Err(http::POSTING_GONE.into()),
+    }
 }
 
 pub fn parse_board(json: &Value, board: &Board) -> Vec<Posting> {
     let offers = json.get("offers").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
-    offers.iter().filter(|o| matches!(s(o, "status").as_str(), "" | "published")).map(|o| posting(o, board)).collect()
+    offers.iter().filter(|o| matches!(s(o, "status").as_str(), "" | "published")).filter_map(|o| complete(posting(o, board))).collect()
 }
 
 fn posting(o: &Value, board: &Board) -> Posting {

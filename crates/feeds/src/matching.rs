@@ -16,7 +16,8 @@ pub fn matches(posting: &Posting, roles: &[String], locations: &[String], avoid:
     if avoid.iter().any(|a| !words(a).is_empty() && has_words(&posting.title, a)) {
         return false;
     }
-    let places: Vec<&String> = locations.iter().filter(|l| !words(l).is_empty()).collect();
+    // Places keep their stop words: "OR", "IN" and "AT" are state and country codes.
+    let places: Vec<&String> = locations.iter().filter(|l| !tokens(l).is_empty()).collect();
     places.is_empty()
         // A gap in the feed must not hide a real job.
         || (posting.location.trim().is_empty() && posting.remote.is_none())
@@ -24,31 +25,40 @@ pub fn matches(posting: &Posting, roles: &[String], locations: &[String], avoid:
 }
 
 fn location_fits(posting: &Posting, place: &str) -> bool {
-    let wanted = words(place);
+    // A place of one word keeps it whatever it is ("OR", "IN"). In a longer one ("Remote in
+    // Europe") the filler words are not required of the posting.
+    let all = tokens(place);
+    let wanted = if all.len() > 1 && !words(place).is_empty() { words(place) } else { all };
     if wanted.iter().any(|w| w == "remote") {
-        let is_remote = posting.remote == Some(true) || has_words(&posting.location, "remote");
+        // The location text only decides when the feed gives no flag: "London (No Remote)".
+        let is_remote = posting.remote.unwrap_or_else(|| has_words(&posting.location, "remote"));
         let rest: Vec<String> = wanted.into_iter().filter(|w| w != "remote").collect();
-        return is_remote && (rest.is_empty() || posting.location.trim().is_empty() || has_words(&posting.location, &rest.join(" ")));
+        return is_remote && (rest.is_empty() || posting.location.trim().is_empty() || contains_all(&posting.location, &rest));
     }
     if posting.location.trim().is_empty() {
         return true;
     }
-    has_words(&posting.location, place)
+    contains_all(&posting.location, &wanted)
 }
 
 /// Every significant word of `needle` appears as a whole word in `haystack`, ignoring case.
 /// A plural in the haystack still counts ("Analysts" has "Analyst").
+/// A two-letter word matches only itself ("LA" is not in "Las Vegas").
 pub(crate) fn has_words(haystack: &str, needle: &str) -> bool {
-    let hay = words(haystack);
-    words(needle).iter().all(|w| hay.iter().any(|h| h == w || h.strip_suffix('s') == Some(w.as_str())))
+    contains_all(haystack, &words(needle))
+}
+
+fn contains_all(haystack: &str, wanted: &[String]) -> bool {
+    let hay = tokens(haystack);
+    wanted.iter().all(|w| hay.iter().any(|h| h == w || (w.len() > 2 && h.strip_suffix('s') == Some(w.as_str()))))
 }
 
 fn words(text: &str) -> Vec<String> {
-    text.split(|c: char| !c.is_alphanumeric())
-        .filter(|w| !w.is_empty())
-        .map(str::to_lowercase)
-        .filter(|w| !STOP_WORDS.contains(&w.as_str()))
-        .collect()
+    tokens(text).into_iter().filter(|w| !STOP_WORDS.contains(&w.as_str())).collect()
+}
+
+fn tokens(text: &str) -> Vec<String> {
+    text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_lowercase).collect()
 }
 
 /// Same posting, same key, whatever tracking parameters the link carries.
@@ -73,16 +83,20 @@ pub fn dedupe_key(url: &str) -> String {
     {
         return format!("greenhouse:{id}");
     }
-    let kept: Vec<(String, String)> = parsed
+    let mut kept: Vec<(String, String)> = parsed
         .query_pairs()
         .filter(|(k, _)| !is_tracking(k))
         .map(|(k, v)| (k.into_owned(), v.into_owned()))
         .collect();
+    kept.sort();
     parsed.set_query(None);
     if !kept.is_empty() {
         parsed.query_pairs_mut().extend_pairs(kept);
     }
     parsed.set_fragment(None);
+    if parsed.scheme() == "http" {
+        let _ = parsed.set_scheme("https");
+    }
     let path = parsed.path().trim_end_matches('/').to_lowercase();
     parsed.set_path(if path.is_empty() { "/" } else { &path });
     let _ = parsed.set_host(parsed.host_str().map(|h| h.trim_start_matches("www.").to_string()).as_deref());
@@ -196,5 +210,67 @@ mod tests {
             "https://example.com/careers/job-42?id=7"
         );
         assert_eq!(dedupe_key("not a url"), "not a url");
+    }
+
+    #[test]
+    fn short_and_stop_word_locations() {
+        let none: Vec<String> = vec![];
+        assert!(!matches(&posting("x", "Berlin", None), &none, &v(&["OR"]), &none));
+        assert!(!matches(&posting("x", "Berlin", None), &none, &v(&["IN"]), &none));
+        assert!(!matches(&posting("x", "Berlin", None), &none, &v(&["AT"]), &none));
+        assert!(matches(&posting("x", "Portland, OR", None), &none, &v(&["OR"]), &none));
+        assert!(!matches(&posting("x", "Las Vegas, NV", None), &none, &v(&["LA"]), &none));
+        assert!(matches(&posting("x", "LA, CA", None), &none, &v(&["LA"]), &none));
+    }
+
+    #[test]
+    fn remote_flag_beats_location_text() {
+        let none: Vec<String> = vec![];
+        assert!(!matches(&posting("x", "London (No Remote)", Some(false)), &none, &v(&["Remote"]), &none));
+    }
+
+    #[test]
+    fn dedupe_key_edges() {
+        assert_eq!(dedupe_key("https://boards.greenhouse.io/anthropic/JOBS/123"), "greenhouse:123");
+        assert_eq!(dedupe_key("https://acme.com/job?a=1&b=2"), dedupe_key("https://acme.com/job?b=2&a=1"));
+        assert_eq!(dedupe_key("http://acme.com/job/1"), dedupe_key("https://acme.com/job/1"));
+        assert!(crate::job_ref("https://boards.greenhouse.io/embed/job_app?for=a/b&token=123").is_none());
+        assert!(crate::job_ref("https://boards.greenhouse.io/embed/job_app?for=acme_co-1&token=123").is_some());
+    }
+}
+
+#[cfg(test)]
+mod place_tests {
+    use super::*;
+
+    fn posting(location: &str, remote: Option<bool>) -> Posting {
+        Posting {
+            ats: "x".into(),
+            board: "x".into(),
+            id: "1".into(),
+            url: String::new(),
+            apply_url: String::new(),
+            company: "Acme".into(),
+            title: "Data Analyst".into(),
+            location: location.into(),
+            remote,
+            description: String::new(),
+            posted: None,
+        }
+    }
+
+    #[test]
+    fn filler_words_in_a_place_are_not_required() {
+        let roles = vec!["Data Analyst".to_string()];
+        assert!(matches(&posting("Remote, Europe", Some(true)), &roles, &["Remote in Europe".into()], &[]));
+        assert!(matches(&posting("City of London", None), &roles, &["London".into()], &[]));
+        assert!(!matches(&posting("London", None), &roles, &["City of London".into()], &[]));
+    }
+
+    #[test]
+    fn a_one_word_place_that_is_a_filler_word_still_filters() {
+        let roles = vec!["Data Analyst".to_string()];
+        assert!(matches(&posting("Portland, OR", None), &roles, &["OR".into()], &[]));
+        assert!(!matches(&posting("Berlin, Germany", None), &roles, &["OR".into()], &[]));
     }
 }

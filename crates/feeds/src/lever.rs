@@ -3,7 +3,7 @@
 
 use serde_json::Value;
 
-use crate::{Board, JobRef, Posting, http, non_empty, s, text::html_to_text};
+use crate::{Board, JobRef, Posting, complete, http, non_empty, s, text::html_to_text};
 
 fn api(board: &Board) -> &'static str {
     if board.region.as_deref() == Some("eu") { "https://api.eu.lever.co" } else { "https://api.lever.co" }
@@ -16,11 +16,15 @@ pub fn board(board: &Board) -> Result<Vec<Posting>, String> {
 
 pub fn one(board: &Board, id: &str) -> Result<Posting, String> {
     let json = http::get_json(&format!("{}/v0/postings/{}/{id}?mode=json", api(board), board.board), http::POSTING_GONE)?;
-    Ok(posting(&json, board))
+    parse_one(&json, board)
+}
+
+pub fn parse_one(json: &Value, board: &Board) -> Result<Posting, String> {
+    complete(posting(json, board)).ok_or_else(|| http::UNREADABLE.into())
 }
 
 pub fn parse_board(json: &Value, board: &Board) -> Vec<Posting> {
-    json.as_array().map(Vec::as_slice).unwrap_or_default().iter().map(|j| posting(j, board)).collect()
+    json.as_array().map(Vec::as_slice).unwrap_or_default().iter().filter_map(|j| complete(posting(j, board))).collect()
 }
 
 fn posting(j: &Value, board: &Board) -> Posting {

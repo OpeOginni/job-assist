@@ -58,7 +58,7 @@ pub fn render_letter(doc: &LetterDoc, sender: &CvDoc, date: &str, paper: Paper) 
 }
 
 /// Characters that applicant-tracking systems misread: smart quotes, long dashes, ellipsis,
-/// non-breaking and zero-width spaces, arrows. Applied to all text before rendering.
+/// non-breaking and zero-width spaces, arrows, emoji. Applied to all text before rendering.
 ///
 /// The map follows `normalizeTextForATS` in career-ops `generate-pdf.mjs`
 /// (https://github.com/santifer/career-ops, MIT licence).
@@ -72,6 +72,12 @@ pub fn normalize_ats(text: &str) -> String {
             continue;
         }
         skip_space = false;
+        // Emoji and their variation selectors: the bundled font has none, so they would print as
+        // empty boxes. "🚀 Shipped" becomes "Shipped".
+        if matches!(c, '\u{1F000}'..='\u{1FAFF}' | '\u{2600}'..='\u{27BF}' | '\u{2B00}'..='\u{2BFF}' | '\u{FE00}'..='\u{FE0F}' | '\u{20E3}' | '\u{E0000}'..='\u{E007F}') {
+            skip_space = out.is_empty() || out.ends_with(char::is_whitespace);
+            continue;
+        }
         // Characters that swallow the whitespace around them.
         let joined = match c {
             '\u{2192}' => Some(" to "),
