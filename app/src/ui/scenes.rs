@@ -1,7 +1,7 @@
 //! Named starting states for headless snapshots (`--scene NAME`). Each builds its state in
 //! memory; none starts the assistant or reads the person's data.
 
-use rune::TextEdit;
+use rune::{Pixels, TextEdit};
 use serde_json::json;
 
 use crate::apply::Shown;
@@ -247,7 +247,38 @@ pub const SCENES: &[Scene] = &[
         with_chat(s);
         s.sidebar_collapsed = true;
     }),
+    ("scored-good-logos", |s| {
+        base(s);
+        with_jobs(s);
+        s.selected = Some("g1".into());
+        s.logos.insert("g1".into(), sample_logo([24, 90, 219, 255], [56, 152, 255, 255]));
+        s.logos.insert("1c818c07a6".into(), sample_logo([99, 91, 255, 255], [148, 138, 255, 255]));
+    }),
 ];
+
+/// A crisp synthetic 96×96 geometric mark for offline logo-badge snapshots.
+fn sample_logo(primary: [u8; 4], accent: [u8; 4]) -> Pixels {
+    const N: usize = 96;
+    let mut rgba = vec![0u8; N * N * 4];
+    for y in 0..N {
+        for x in 0..N {
+            let dx = (x as i32 - 48).abs();
+            let dy = (y as i32 - 48).abs();
+            let color = if dx + dy <= 34 && dx + dy >= 14 {
+                Some(primary)
+            } else if dx <= 10 && dy <= 10 {
+                Some(accent)
+            } else {
+                None
+            };
+            if let Some(c) = color {
+                let i = (y * N + x) * 4;
+                rgba[i..i + 4].copy_from_slice(&c);
+            }
+        }
+    }
+    Pixels::from_rgba(N as u32, N as u32, rgba)
+}
 
 /// A search that came back with ranked jobs, then a follow-up still running.
 fn with_chat(s: &mut State) {

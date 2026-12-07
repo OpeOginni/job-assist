@@ -117,7 +117,7 @@ fn entry(job: &Job, score: Option<&Score>, s: &State, t: &Look) -> El {
         .py(space::M)
         .gap(space::M)
         .center_y()
-        .child(look::employer_tile(&employer, 32.0, t))
+        .child(look::employer_logo(&employer, s.logos.get(&job.id), 32.0, t))
         .child(
             col()
                 .grow(1.0)
@@ -161,7 +161,7 @@ fn results(s: &State, t: &Look) -> El {
         if i > 0 {
             rows = rows.child(look::rule(t).mx(space::M));
         }
-        rows = rows.child(hit_row(job, hit, t));
+        rows = rows.child(hit_row(s, job, hit, t));
     }
     col()
         .key("search-results")
@@ -171,7 +171,7 @@ fn results(s: &State, t: &Look) -> El {
         .child(rows)
 }
 
-fn hit_row(job: &Job, hit: &SearchHit, t: &Look) -> El {
+fn hit_row(s: &State, job: &Job, hit: &SearchHit, t: &Look) -> El {
     let id = job.id.clone();
     let employer = if job.company.is_empty() { job_name(job) } else { job.company.clone() };
     // The snippet in plain ink with the matched words in cobalt and bold.
@@ -194,7 +194,7 @@ fn hit_row(job: &Job, hit: &SearchHit, t: &Look) -> El {
         .py(space::M)
         .gap(space::M)
         .items_start()
-        .child(look::employer_tile(&employer, 32.0, t))
+        .child(look::employer_logo(&employer, s.logos.get(&job.id), 32.0, t))
         .child(
             col()
                 .grow(1.0)

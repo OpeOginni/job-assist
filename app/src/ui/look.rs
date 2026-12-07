@@ -881,6 +881,23 @@ pub fn notice(i: &'static Icon, tone: Tone, title: &str, about: Option<String>, 
         )
 }
 
+/// The employer's cached logo inside a crisp light badge so dark marks stay legible in dark mode,
+/// falling back to [`employer_tile`] when no logo is cached yet.
+pub fn employer_logo(name: &str, logo: Option<&Pixels>, size: f32, t: &Look) -> El {
+    let Some(px) = logo else {
+        return employer_tile(name, size, t);
+    };
+    let pad = (size * 0.14).round().max(3.0);
+    let inner = (size - pad * 2.0).max(12.0);
+    el().size(size, size)
+        .radius(if size >= 40.0 { 11.0 } else { radius::CONTROL - 2.0 })
+        .center()
+        .fill(if t.dark { hex("#F4F2ED") } else { hex("#FFFFFF") })
+        .border(1.0, t.c.line)
+        .a11y_hidden()
+        .child(el().size(inner, inner).pixels(px).a11y_hidden())
+}
+
 /// A rounded square with the company's first letter, its colour picked from a small palette by
 /// a hash of the name, so the same employer always looks the same.
 pub fn employer_tile(name: &str, size: f32, t: &Look) -> El {

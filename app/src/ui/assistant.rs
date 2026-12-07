@@ -137,7 +137,7 @@ fn job_row(s: &State, job: &crate::store::Job, score: Option<&crate::store::Scor
         .py(space::S)
         .gap(space::M)
         .center_y()
-        .child(look::employer_tile(&employer(job), 28.0, t))
+        .child(look::employer_logo(&employer(job), s.logos.get(&job.id), 28.0, t))
         .child(
             col()
                 .grow(1.0)

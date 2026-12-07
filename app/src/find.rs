@@ -231,6 +231,7 @@ struct SitePosting {
     title: String,
     location: String,
     description: String,
+    logo_url: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -317,6 +318,7 @@ fn save_site_postings(paths: &Paths, profile: &Profile, postings: Vec<SitePostin
             description: p.description,
             url: p.url,
             source: site_name(&p.site).to_owned(),
+            logo_url: p.logo_url.as_deref().and_then(crate::logo::safe_logo_url).unwrap_or_default(),
             ..Job::default()
         };
         match save_found(paths, job) {
@@ -416,6 +418,11 @@ pub fn read_pasted(client: &Client, model: &ModelRef, paths: &Paths, job_id: &st
     job.title = p.title;
     job.location = p.location;
     job.description = p.description;
+    if job.logo_url.is_empty()
+        && let Some(logo_url) = p.logo_url.as_deref().and_then(crate::logo::safe_logo_url)
+    {
+        job.logo_url = logo_url;
+    }
     if let Some(apply_url) = apply_url {
         job.apply_url = apply_url;
     }
@@ -1042,6 +1049,7 @@ mod tests {
             title: title.into(),
             location: location.into(),
             description: "SQL every day.".into(),
+            logo_url: None,
         };
         let q = SearchQuery { limit: 5, roles: vec!["Data Analyst".into()], seniority: "junior".into(), avoid: vec!["sales".into()], locations: vec!["London".into()], ..SearchQuery::default() };
         let postings = vec![

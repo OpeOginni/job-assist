@@ -38,7 +38,7 @@ The app is a well-set document about your job search: warm paper, a few white sh
 - `dotted`: facts on one line split by middots (`Moniepoint · Lagos, hybrid`), instead of an icon per fact.
 - `rail`, `rail_item`, `rail_icon_button`: the sidebar and its items. Collapses to an icon-only rail with hover tooltips. The selected item is a raised tab (white with a soft lift in light, the well in dark) with the cobalt bar. The app's mark and name sit on one line when expanded, with no tagline.
 - `notice`: an icon in a tinted circle with words beside it. No coloured box.
-- `employer_tile`: company initial on a colour hashed from the name.
+- `employer_logo` / `employer_tile`: the company's cached logo (`jobs/<id>/logo.png`) on a crisp light badge so dark marks read cleanly in dark mode, falling back to the company initial on a colour hashed from the name.
 - `brand_mark`, `app_mark`, `empty_state`, `page_header`, `section`, `meter`, `tile`.
 
 ## Rules a change must keep
@@ -49,5 +49,5 @@ The app is a well-set document about your job search: warm paper, a few white sh
 4. Hierarchy from size, weight and space before boxes or colour.
 5. Reading screens are one column at most 760 wide. In Jobs, the list is rows on the canvas with inset hairlines and the detail is one sheet; inside it, the header (employer, utilities, title, main actions on one row) ends in a hairline, then sections are separated by space and a title.
 6. An icon always has a label or accessible name beside it, and colour is never the only signal.
-7. Brand marks only name the thing itself; never redraw a logo. No images are fetched at run time.
+7. Brand marks only name the thing itself; never redraw a logo. Employer logos are fetched once off the UI thread and cached per job in `jobs/<id>/logo.png`; nothing is fetched while drawing.
 8. Light and dark follow the system; there is no theme setting.

@@ -243,7 +243,7 @@ fn list_row(s: &State, job: &Job, score: Option<&Score>, t: &Look) -> El {
         .py(space::M)
         .gap(space::M)
         .items_start()
-        .child(look::employer_tile(&employer(job), 28.0, t).mt(2.0))
+        .child(look::employer_logo(&employer(job), s.logos.get(&job.id), 28.0, t).mt(2.0))
         .child(
             col()
                 .grow(1.0)
@@ -298,7 +298,7 @@ fn detail_header(s: &State, job: &Job, score: Option<&Score>, t: &Look) -> El {
         .center_y()
         .flex_wrap()
         // Wide enough for the tile and a name; narrower, the buttons wrap under it.
-        .child(row().grow(1.0).shrink().min_w(192.0).gap(space::M).center_y().child(look::employer_tile(&employer(job), 40.0, t)).child(who))
+        .child(row().grow(1.0).shrink().min_w(192.0).gap(space::M).center_y().child(look::employer_logo(&employer(job), s.logos.get(&job.id), 40.0, t)).child(who))
         .child(row().key("job-utilities").gap(6.0).center_y().children(utilities(s, job, score, t)));
     // The site it came from, unless it already names the employer above.
     let site = if job.company.is_empty() { String::new() } else { source_name(job) };

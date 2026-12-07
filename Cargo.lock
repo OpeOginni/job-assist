@@ -2458,6 +2458,7 @@ dependencies = [
  "chrono",
  "dirs",
  "embed-resource",
+ "image",
  "include_dir",
  "jsa-checks",
  "jsa-doc",

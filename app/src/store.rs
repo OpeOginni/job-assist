@@ -46,6 +46,9 @@ pub struct Job {
     /// The conversation that filled the application form, so handing it over or submitting it
     /// happens in the same conversation and browser tab.
     pub apply_session: String,
+    /// Optional employer logo image URL, supplied by the assistant when reading the posting.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub logo_url: String,
 }
 
 impl Job {
@@ -73,6 +76,7 @@ pub struct Score {
     pub company: String,
     pub title: String,
     pub location: String,
+    pub logo_url: Option<String>,
     pub score: f32,
     pub summary: String,
     pub requirements: Vec<Requirement>,

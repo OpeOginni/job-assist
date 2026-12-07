@@ -6,6 +6,7 @@ mod browse;
 mod chat;
 mod find;
 mod import;
+mod logo;
 mod opencode;
 mod paths;
 mod prepare;

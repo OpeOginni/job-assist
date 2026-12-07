@@ -56,7 +56,9 @@ Copy:
   adverts. A snapshot can leave long text out and say so ("text blocks are not shown"): take it
   again without `compact` and with a higher `maxItems` until the whole description is there. A
   posting is kept only with its description; one whose text will not load is left out;
-- `url`: the posting's own address in the short form above, without tracking parameters.
+- `url`: the posting's own address in the short form above, without tracking parameters;
+- `logo_url` (optional): a direct `https://` URL for the company's logo if the posting page shows
+  one, or `null`.
 
 ## browse-found.json
 
@@ -69,7 +71,8 @@ Copy:
       "company": "Acme",
       "title": "Data Analyst",
       "location": "London, England, United Kingdom (Hybrid)",
-      "description": "The full posting text."
+      "description": "The full posting text.",
+      "logo_url": "https://media.licdn.com/dms/image/example/company-logo_200_200/0"
     }
   ],
   "blocked": [

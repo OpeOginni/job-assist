@@ -71,6 +71,7 @@ The app is named **J*b Assist** (filesystem paths, folders and installer filenam
   checks), `profile.json`, `answers.json`, and `jobs/`, one folder per job named after the employer
   and role, such as `jobs/Stripe-Data-Analyst-3f2a/`.
 - A job folder holds `job.json` (posting, status, history), `Job posting.txt`, `score.json`,
+  optional `logo.png` (cached employer logo from `logo_url` or the employer's domain),
   `cv.json` and `cv.pdf`, `letter.json` and `letter.pdf`, and after applying `application.json`,
   `application.png` and `What was sent.txt` (every field and value, with the date).
 - **The tracker is the `jobs` folder.** The app lists what is there. Deleting a folder by hand

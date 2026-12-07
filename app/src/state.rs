@@ -1,15 +1,16 @@
 //! App state and the work that changes it. Anything slow runs on a thread and comes back
 //! through `AppHandle::update`, because Rune draws and handles input on one thread.
 
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::time::Duration;
 
-use rune::{AppHandle, TextEdit, Tx};
+use rune::{AppHandle, Pixels, TextEdit, Tx};
 use serde_json::{Value, json};
 
 use crate::opencode::{self, Client, ModelRef, Server};
 use crate::paths::Paths;
-use crate::{apply, chat, find, import, prepare};
+use crate::{apply, chat, find, import, logo, prepare};
 use crate::store::{self, HistoryEntry, Job, Profile, Score, SearchHit};
 
 pub enum Phase {
@@ -150,6 +151,9 @@ pub struct State {
     /// composer's model menu is open.
     pub models: Vec<(ModelRef, String)>,
     pub model_menu: bool,
+    /// Cached employer logos by job id, and `(job_id, url)` pairs already attempted this session.
+    pub logos: HashMap<String, Pixels>,
+    pub logos_tried: HashSet<(String, String)>,
 }
 
 impl State {
@@ -221,12 +225,15 @@ impl State {
             chat_progress: String::new(),
             models: Vec::new(),
             model_menu: false,
+            logos: HashMap::new(),
+            logos_tried: HashSet::new(),
             paths,
         };
         let chat = chat::load(&s.paths);
         s.chat_messages = chat.messages;
         s.chat_session = chat.session_id;
         s.saved = s.profile_texts();
+        logo::sync(&mut s);
         if let Some(id) = s.selected.clone() {
             prepare::show(&mut s, &id);
             apply::show(&mut s, &id);
@@ -330,6 +337,7 @@ impl State {
         if !self.search_query.text.trim().is_empty() {
             self.search_hits = self.paths.search(&self.search_query.text);
         }
+        logo::sync(self);
     }
 }
 
@@ -695,6 +703,10 @@ impl State {
         if self.run_for(job_id).is_none() {
             match self.paths.rename_job(&mut job) {
                 Ok(Some(new)) => {
+                    if let Some(px) = self.logos.remove(job_id) {
+                        self.logos.insert(new.clone(), px);
+                    }
+                    self.logos_tried.retain(|(id, _)| id != job_id);
                     self.chat_renamed(job_id, &new);
                     if self.selected.as_deref() == Some(job_id) {
                         self.reload_jobs();
@@ -733,6 +745,11 @@ impl State {
                     if job.location.is_empty() {
                         job.location = score.location.clone();
                     }
+                    if job.logo_url.is_empty()
+                        && let Some(url) = score.logo_url.as_deref().and_then(logo::safe_logo_url)
+                    {
+                        job.logo_url = url;
+                    }
                     format!("Scored {:.1}", score.score)
                 }
             },
@@ -770,6 +787,8 @@ pub fn delete_job(s: &mut State, job_id: &str) {
     s.runs.retain(|r| r.job_id != job_id);
     s.questions.retain(|q| !sessions.contains(&q.session));
     s.jobs.retain(|(job, _)| job.id != job_id);
+    s.logos.remove(job_id);
+    s.logos_tried.retain(|(id, _)| id != job_id);
     s.search_hits.retain(|hit| hit.job_id != job_id);
     s.steps.retain(|(id, _)| id != job_id);
     s.prepare_failed.retain(|f| f.job_id != job_id);

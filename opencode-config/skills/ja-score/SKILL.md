@@ -48,6 +48,15 @@ The task names a job folder, `jobs/<id>/`. Write `jobs/<id>/score.json`, and
    of work, a qualification) and is `missing` or thinly `partial`. Leave out what the CV already
    answers and general qualities. Each question has the form
    "Have you worked with X, or done anything close to it?", with X in the posting's words.
+7. Set `logo_url` so the app can show the company's mark beside the job:
+   - If the posting page includes a direct `https://` URL for the employer's logo image (for
+     example in JSON-LD `hiringOrganization.logo`, a company logo `<img>`, or an
+     `apple-touch-icon`), copy that exact URL.
+   - Otherwise, if you know the employer's official website domain (such as `moniepoint.com`,
+     `stripe.com`, `oxfam.org.uk`), set `logo_url` to
+     `https://www.google.com/s2/favicons?domain=<domain>&sz=128`.
+   - Set `logo_url` to `null` if you are not sure of the employer's domain. Never guess or invent
+     a domain.
 
 ## score.json
 
@@ -56,6 +65,7 @@ The task names a job folder, `jobs/<id>/`. Write `jobs/<id>/score.json`, and
   "company": "Acme",
   "title": "Data Analyst",
   "location": "Berlin or remote",
+  "logo_url": "https://www.google.com/s2/favicons?domain=acme.com&sz=128",
   "score": 4.1,
   "summary": "Two plain sentences for the person: why this fits or does not.",
   "requirements": [
