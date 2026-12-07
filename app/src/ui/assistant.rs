@@ -12,10 +12,6 @@ use crate::state::{Phase, State};
 
 const STARTERS: &[&str] = &["Find the best 10 jobs for my CV", "Find remote roles in London", "Look for jobs at Monzo, Wise or Stripe", "Which of my saved jobs fits me best?"];
 
-fn ready(s: &State) -> bool {
-    matches!(s.phase, Phase::Ready) && s.signed_in && !s.chat_busy
-}
-
 pub fn page(s: &State, t: &Look) -> El {
     // Once the chat has started, the conversation needs the room: the title goes.
     let header = s.chat_messages.is_empty().then(|| {
@@ -51,7 +47,7 @@ pub fn page(s: &State, t: &Look) -> El {
 }
 
 fn empty(s: &State, t: &Look) -> El {
-    let can = ready(s);
+    let can = chat::ready(s);
     let starters = STARTERS.iter().enumerate().map(|(i, words)| {
         let b = look::secondary(*words, On::Canvas).disabled(!can).build(t).key(format!("starter-{i}"));
         if can { b.on_press(move |s: &mut State| chat::send(s, (*words).to_owned())) } else { b }
@@ -161,7 +157,7 @@ fn progress(s: &State, t: &Look) -> El {
 
 /// The T3-style composer: the message on top; New chat, the model and Send underneath.
 fn composer(s: &State, t: &Look) -> El {
-    let can = ready(s) && !s.chat_input.text.trim().is_empty();
+    let can = chat::ready(s) && !s.chat_input.text.trim().is_empty();
     let send = look::primary("Send").small().disabled(!can).build(t).key("chat-send");
     let send = if can { send.on_press(|s: &mut State| chat::send(s, s.chat_input.text.clone())) } else { send };
     let model = look::secondary(chat::model_name(s), On::Sheet)
@@ -184,7 +180,7 @@ fn composer(s: &State, t: &Look) -> El {
         (2, 10),
         |s: &mut State| &mut s.chat_input,
         Box::new(|s: &mut State, _: &mut Tx| {
-            if ready(s) {
+            if chat::ready(s) {
                 chat::send(s, s.chat_input.text.clone());
             }
         }),

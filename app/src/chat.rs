@@ -67,17 +67,21 @@ struct Settings {
     model: Option<String>,
 }
 
-/// The model to use and the ones there are: the person's pick when it is still offered, else
+/// The model to use and the ones there are: the person's pick from `settings.json` when it is
+/// still offered (or the list could not be read, as can happen just after signing in), else
 /// `default`. `JSA_MODEL` (test runs) always wins.
-pub fn chosen_model(client: &Client, default: Option<String>) -> (Option<String>, Vec<(String, String)>) {
+pub fn chosen_model(client: &Client, paths: &Paths, default: Option<String>) -> (Option<String>, Vec<(String, String)>) {
     let Some(default) = default else { return (None, Vec::new()) };
     let models = newest_models(client.models().unwrap_or_default());
-    let picked: Option<String> = read_json::<Settings>(&Paths::new().data.join("settings.json")).ok().and_then(|s| s.model);
-    let model = match picked {
-        Some(m) if std::env::var_os("JSA_MODEL").is_none() && models.iter().any(|(id, _)| *id == m) => m,
+    (Some(pick_model(paths, &models, default)), models)
+}
+
+fn pick_model(paths: &Paths, models: &[(String, String)], default: String) -> String {
+    let picked: Option<String> = read_json::<Settings>(&paths.data.join("settings.json")).ok().and_then(|s| s.model);
+    match picked {
+        Some(m) if std::env::var_os("JSA_MODEL").is_none() && (models.is_empty() || models.iter().any(|(id, _)| *id == m)) => m,
         _ => default,
-    };
-    (Some(model), models)
+    }
 }
 
 /// Only the newest version of each model: "gpt-6.2-sol" hides "gpt-6.1-sol" and "gpt-6-sol",
@@ -134,6 +138,49 @@ fn text_of(v: &Value) -> Option<String> {
     v.as_str().map(str::trim).filter(|x| !x.is_empty()).map(str::to_owned)
 }
 
+/// How many links one message can add.
+const MAX_URLS: usize = 10;
+
+/// The links the assistant may add: each a single `http`/`https` address, each once, at most
+/// [`MAX_URLS`], none pointing at this computer or the local network unless
+/// `JSA_ALLOW_LOCAL_URLS=1` (local tests).
+fn check_list(urls: Vec<String>) -> Vec<String> {
+    let allow_local = std::env::var("JSA_ALLOW_LOCAL_URLS").is_ok_and(|v| v == "1");
+    let mut out: Vec<String> = Vec::new();
+    for url in urls {
+        let Some(url) = state::job_url(&url) else { continue };
+        if (!allow_local && is_local(&url)) || out.iter().any(|u| jsa_feeds::dedupe_key(u) == jsa_feeds::dedupe_key(&url)) {
+            continue;
+        }
+        out.push(url);
+        if out.len() == MAX_URLS {
+            break;
+        }
+    }
+    out
+}
+
+/// Whether a link points at this computer or a private or link-local network.
+fn is_local(url: &str) -> bool {
+    let Ok(u) = url::Url::parse(url) else { return true };
+    match u.host() {
+        None => true,
+        Some(url::Host::Domain(d)) => {
+            let d = d.trim_end_matches('.').to_ascii_lowercase();
+            d == "localhost" || d.ends_with(".localhost")
+        }
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback() || ip.is_private() || ip.is_link_local() || ip.is_unspecified(),
+        Some(url::Host::Ipv6(ip)) => {
+            let first = ip.segments()[0];
+            ip.is_loopback()
+                || ip.is_unspecified()
+                || (first & 0xfe00) == 0xfc00
+                || (first & 0xffc0) == 0xfe80
+                || ip.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback() || v4.is_private() || v4.is_link_local() || v4.is_unspecified())
+        }
+    }
+}
+
 impl Action {
     fn from_value(a: &Value) -> Action {
         match a["kind"].as_str().unwrap_or_default() {
@@ -147,7 +194,7 @@ impl Action {
                 avoid: strings(&a["avoid"]),
                 use_sites: a["use_sites"].as_bool().unwrap_or(true),
             }),
-            "check_urls" => Action::CheckUrls(strings(&a["urls"]).into_iter().filter(|u| u.starts_with("http://") || u.starts_with("https://")).collect()),
+            "check_urls" => Action::CheckUrls(check_list(strings(&a["urls"]))),
             "prepare" => match text_of(&a["job_id"]) {
                 Some(job_id) => Action::Prepare { job_id, direction: text_of(&a["direction"]) },
                 None => Action::None,
@@ -296,10 +343,18 @@ fn converse(client: &Client, model: &str, paths: &Paths, session: Option<String>
         client.prompt(&session, text, "ja-chat")?;
     }
     client.wait(&session)?;
+    if client.outcome(&session)? != "succeeded" {
+        return Err("The assistant stopped before it finished. Please try again.".into());
+    }
     let file = std::fs::read_to_string(&out).ok();
-    let said = if file.is_none() { last_reply(client, &session) } else { String::new() };
+    let said = if usable_action(file.as_deref()) { String::new() } else { last_reply(client, &session) };
     let (reply, action) = parse_action(file.as_deref(), &said);
     Ok((session, reply, action))
+}
+
+/// Whether `chat-action.json` parses and says something: a reply or an action.
+fn usable_action(file: Option<&str>) -> bool {
+    file.and_then(|f| serde_json::from_str::<Value>(f).ok()).is_some_and(|v| text_of(&v["reply"]).is_some() || Action::from_value(&v["action"]) != Action::None)
 }
 
 /// The assistant's last words in a session, for when it wrote no file.
@@ -384,20 +439,24 @@ fn with_profile(mut q: SearchQuery, profile: &store::Profile) -> SearchQuery {
     q
 }
 
-/// Adds each link like a pasted one and points the chat at the jobs.
+/// Adds each link like a pasted one and points the chat at the jobs. The Jobs bar's draft stays.
 fn check_urls(s: &mut State, urls: &[String]) {
-    let mut ids = Vec::new();
+    let mut ids: Vec<String> = Vec::new();
     let mut notes = Vec::new();
     for url in urls {
-        s.url = TextEdit::new(url);
         s.error = None;
-        state::add_job(s);
-        match s.error.take() {
-            Some(e) => notes.push(format!("{url}: {e}")),
-            None => ids.extend(s.selected.clone()),
+        match state::add_job_url(s, url) {
+            Ok(id) => {
+                if !ids.contains(&id) {
+                    ids.push(id);
+                }
+                // Kept, but its check could not start.
+                notes.extend(s.error.take().map(|e| format!("{url}: {e}")));
+            }
+            Err(e) => notes.push(format!("{url}: {e}")),
         }
     }
-    s.url = TextEdit::default();
+    s.error = None;
     let text = match ids.len() {
         0 => "None of those links could be added.",
         1 => "Added. It shows here once it is checked.",
@@ -407,42 +466,73 @@ fn check_urls(s: &mut State, urls: &[String]) {
 }
 
 fn run_prepare(s: &mut State, job_id: &str, direction: Option<String>) {
-    if !s.paths.load_jobs().iter().any(|(job, _)| job.id == job_id) {
+    let jobs = s.paths.load_jobs();
+    let Some((job, score)) = jobs.iter().find(|(job, _)| job.id == job_id) else {
         s.chat_say(ChatMessage::assistant("I could not find that job in your list. Open it from Jobs and press Prepare there."));
         return;
+    };
+    let say = |s: &mut State, text: &str| s.chat_say(ChatMessage { job_ids: vec![job_id.to_owned()], ..ChatMessage::assistant(text) });
+    if !s.cv_saved() {
+        return say(s, "Save your CV on the Profile screen first, then I can prepare this application.");
+    }
+    let scored = !matches!(job.status.as_str(), "new" | "found" | "unreadable" | "failed") && score.as_ref().is_some_and(|sc| sc.error.is_none() && sc.check().is_ok());
+    if !scored {
+        return say(s, "This job has not been checked against your CV yet. Open it and press Check this job first.");
+    }
+    if s.run_for(job_id).is_some() {
+        return say(s, "I am already working on this job. Open it to follow along.");
     }
     s.error = None;
     prepare::start(s, job_id, direction);
     let notes: Vec<String> = s.error.take().into_iter().collect();
-    s.chat_say(ChatMessage { job_ids: vec![job_id.to_owned()], notes, ..ChatMessage::assistant("Open the job to follow along.") });
+    let text = if notes.is_empty() && s.run_for(job_id).is_some() { "Preparing your CV and letter. Open the job to follow along." } else { "I could not start preparing this application." };
+    s.chat_say(ChatMessage { job_ids: vec![job_id.to_owned()], notes, ..ChatMessage::assistant(text) });
 }
 
-fn merge(list: &mut Vec<String>, add: &[String]) {
-    for a in add {
-        if !list.iter().any(|x| x.eq_ignore_ascii_case(a)) {
-            list.push(a.clone());
+/// Adds the entries not in the list yet, split on commas and new lines like the Profile form.
+/// Whether anything was added.
+fn merge(list: &mut Vec<String>, add: &[String]) -> bool {
+    let mut changed = false;
+    for a in add.iter().flat_map(|a| store::split_list(a)) {
+        if !list.iter().any(|x| x.eq_ignore_ascii_case(&a)) {
+            list.push(a);
+            changed = true;
         }
     }
+    changed
 }
 
-/// Adds to the saved profile and shows the new values on the Profile screen.
+/// Adds to the saved profile and shows the changed fields on the Profile screen. Unsaved edits
+/// to the other fields stay as they are.
 pub fn update_profile(s: &mut State, roles: &[String], locations: &[String], companies: &[String], avoid: &[String], seniority: Option<&str>) -> Result<(), String> {
     let mut profile = s.paths.load_profile();
-    merge(&mut profile.target_roles, roles);
-    merge(&mut profile.locations, locations);
-    merge(&mut profile.companies, companies);
-    merge(&mut profile.avoid, avoid);
-    if let Some(level) = seniority.map(str::trim).filter(|l| !l.is_empty()) {
-        profile.seniority = level.to_owned();
-    }
+    let changed = [
+        merge(&mut profile.target_roles, roles),
+        merge(&mut profile.locations, locations),
+        match seniority.map(str::trim).filter(|l| !l.is_empty() && *l != profile.seniority) {
+            Some(level) => {
+                profile.seniority = level.to_owned();
+                true
+            }
+            None => false,
+        },
+        merge(&mut profile.companies, companies),
+        merge(&mut profile.avoid, avoid),
+    ];
     s.paths.save_profile(&profile)?;
-    s.roles = TextEdit::new(profile.target_roles.join(", "));
-    s.locations = TextEdit::new(profile.locations.join(", "));
-    s.seniority = TextEdit::new(&profile.seniority);
-    s.companies = TextEdit::new(profile.companies.join(", "));
-    s.avoid = TextEdit::new(profile.avoid.join(", "));
-    let texts = s.profile_texts();
-    s.saved[1..].clone_from_slice(&texts[1..]);
+    // In the order of `State::profile_texts`, after the CV.
+    let texts = [profile.target_roles.join(", "), profile.locations.join(", "), profile.seniority.clone(), profile.companies.join(", "), profile.avoid.join(", ")];
+    for (i, text) in texts.into_iter().enumerate().filter(|(i, _)| changed[*i]) {
+        let field = match i {
+            0 => &mut s.roles,
+            1 => &mut s.locations,
+            2 => &mut s.seniority,
+            3 => &mut s.companies,
+            _ => &mut s.avoid,
+        };
+        *field = TextEdit::new(&text);
+        s.saved[i + 1] = text;
+    }
     Ok(())
 }
 
@@ -471,25 +561,40 @@ pub enum BarRoute {
     Nothing,
 }
 
+/// A single job link is checked; anything else, a link with a question or several links too,
+/// goes to the Assistant.
 pub fn bar_route(text: &str) -> BarRoute {
     let t = text.trim();
     if t.is_empty() {
         BarRoute::Nothing
-    } else if t.starts_with("http://") || t.starts_with("https://") {
+    } else if state::job_url(t).is_some() {
         BarRoute::Link
     } else {
         BarRoute::Chat(t.to_owned())
     }
 }
 
-/// The Jobs bar: a link is checked as before; anything else goes to the Assistant.
+/// Whether the assistant can take a message now: the engine is up, the person is signed in, and
+/// it is not answering another.
+pub fn ready(s: &State) -> bool {
+    matches!(s.phase, state::Phase::Ready) && s.signed_in && !s.chat_busy
+}
+
+/// The Jobs bar: a link is checked as before; anything else goes to the Assistant. When the
+/// assistant cannot take it now, the words wait in its composer (or stay in the bar when the
+/// composer holds a draft of its own) instead of being lost.
 pub fn submit_bar(s: &mut State) {
     match bar_route(&s.url.text) {
         BarRoute::Link => state::add_job(s),
         BarRoute::Chat(text) => {
-            s.url = TextEdit::default();
             s.screen = state::Screen::Assistant;
-            send(s, text);
+            if ready(s) {
+                s.url = TextEdit::default();
+                send(s, text);
+            } else if s.chat_input.text.trim().is_empty() {
+                s.url = TextEdit::default();
+                s.chat_input = TextEdit::new(&text);
+            }
         }
         BarRoute::Nothing => {}
     }
@@ -583,28 +688,130 @@ mod tests {
     fn jobs_bar_routes() {
         assert_eq!(bar_route("https://jobs.example/1"), BarRoute::Link);
         assert_eq!(bar_route("  http://jobs.example/1 "), BarRoute::Link);
+        assert_eq!(bar_route("HTTPS://jobs.example/1"), BarRoute::Link);
         assert_eq!(bar_route("Find 10 remote data analyst jobs in London"), BarRoute::Chat("Find 10 remote data analyst jobs in London".into()));
         assert_eq!(bar_route("   "), BarRoute::Nothing);
+        // A link with a question, or several links, is for the assistant.
+        assert_eq!(bar_route("https://jobs.example/1 is this a good fit?"), BarRoute::Chat("https://jobs.example/1 is this a good fit?".into()));
+        assert_eq!(bar_route("https://jobs.example/1\nhttps://jobs.example/2"), BarRoute::Chat("https://jobs.example/1\nhttps://jobs.example/2".into()));
+        assert_eq!(bar_route("https://"), BarRoute::Chat("https://".into()));
 
         let paths = temp_paths();
         let mut s = State::open(paths.clone(), None);
-        s.chat_messages.clear();
-        s.url = TextEdit::new("Find remote roles in London");
-        submit_bar(&mut s);
-        assert_eq!(s.screen, state::Screen::Assistant);
-        assert!(s.url.text.is_empty());
-        assert_eq!(s.chat_messages[0], ChatMessage::user("Find remote roles in London"));
-        // No engine in tests: the assistant says so instead of hanging.
-        assert_eq!(s.chat_messages[1].role, "assistant");
-        assert!(!s.chat_busy);
-        assert_eq!(load(&paths).messages.len(), 2);
-
         s.screen = state::Screen::Jobs;
         s.url = TextEdit::new("https://job-boards.greenhouse.io/example/jobs/1");
         submit_bar(&mut s);
         assert_eq!(s.screen, state::Screen::Jobs);
-        assert_eq!(s.chat_messages.len(), 2);
+        assert!(s.chat_messages.is_empty());
         assert_eq!(paths.load_jobs().len(), 1);
+        assert!(s.url.text.is_empty());
+    }
+
+    #[test]
+    fn jobs_bar_keeps_words_when_the_assistant_cannot_answer() {
+        let paths = temp_paths();
+        // Not signed in: the words wait in the composer and nothing is written to the chat.
+        let mut s = State::open(paths.clone(), None);
+        s.url = TextEdit::new("Find remote roles in London");
+        submit_bar(&mut s);
+        assert_eq!(s.screen, state::Screen::Assistant);
+        assert!(s.url.text.is_empty());
+        assert_eq!(s.chat_input.text, "Find remote roles in London");
+        assert!(s.chat_messages.is_empty() && !paths.data.join("chat.json").exists());
+
+        // Busy, with a draft in the composer: the words stay in the bar.
+        s.phase = state::Phase::Ready;
+        s.signed_in = true;
+        s.chat_busy = true;
+        s.screen = state::Screen::Jobs;
+        s.url = TextEdit::new("And in Leeds?");
+        submit_bar(&mut s);
+        assert_eq!(s.screen, state::Screen::Assistant);
+        assert_eq!((s.url.text.as_str(), s.chat_input.text.as_str()), ("And in Leeds?", "Find remote roles in London"));
+        assert!(s.chat_messages.is_empty());
+    }
+
+    #[test]
+    fn check_urls_are_safe_single_and_few() {
+        let list = |urls: &[&str]| check_list(urls.iter().map(|u| u.to_string()).collect());
+        assert_eq!(list(&["HTTPS://a.example/1", "ftp://a.example/2", "https://a.example/1 two", "javascript:alert(1)", "https://"]), vec!["HTTPS://a.example/1"]);
+        for local in [
+            "http://localhost:8080/x",
+            "http://app.localhost/x",
+            "http://127.0.0.1/x",
+            "http://127.9.9.9/x",
+            "http://[::1]/x",
+            "http://169.254.169.254/latest",
+            "http://10.1.2.3/x",
+            "http://192.168.0.1/x",
+            "http://172.16.0.1/x",
+            "http://172.31.255.255/x",
+            "http://0.0.0.0/x",
+            "http://[::ffff:127.0.0.1]/x",
+            "http://[fe80::1]/x",
+        ] {
+            assert!(list(&[local]).is_empty(), "{local}");
+        }
+        assert_eq!(list(&["http://172.32.0.1/x"]).len(), 1, "public");
+        // The same posting twice, once with tracking, is added once.
+        assert_eq!(list(&["https://jobs.example/1", "https://jobs.example/1?utm_source=x", "https://jobs.example/1"]), vec!["https://jobs.example/1"]);
+        let many: Vec<String> = (0..30).map(|i| format!("https://jobs.example/{i}")).collect();
+        assert_eq!(check_list(many).len(), MAX_URLS);
+
+        // Two links to one job point the chat at it once, and the bar's draft stays.
+        let paths = temp_paths();
+        let mut s = State::open(paths.clone(), None);
+        s.url = TextEdit::new("my draft");
+        check_urls(&mut s, &["https://jobs.example/1".into(), "https://jobs.example/1?utm_source=x".into()]);
+        assert_eq!(s.url.text, "my draft");
+        assert_eq!(paths.load_jobs().len(), 1);
+        assert_eq!(s.chat_messages.last().unwrap().job_ids.len(), 1);
+    }
+
+    #[test]
+    fn a_turn_without_a_usable_file_falls_back_to_the_words() {
+        assert!(!usable_action(None));
+        assert!(!usable_action(Some("{not json")));
+        assert!(!usable_action(Some(r#"{"reply":"  ","action":{"kind":"none"}}"#)));
+        assert!(usable_action(Some(r#"{"reply":"Hi","action":{"kind":"none"}}"#)));
+        assert!(usable_action(Some(r#"{"action":{"kind":"check_urls","urls":["https://a.example/1"]}}"#)));
+    }
+
+    #[test]
+    fn prepare_waits_for_a_cv_and_a_score() {
+        let paths = temp_paths();
+        let mut s = State::open(paths.clone(), None);
+        let job = store::Job { id: "Acme-Analyst-1a2b".into(), status: "found".into(), ..store::Job::default() };
+        paths.save_job(&job).unwrap();
+        run_prepare(&mut s, &job.id, None);
+        assert!(s.chat_messages.last().unwrap().text.contains("CV"), "{:?}", s.chat_messages);
+        s.saved[0] = "My CV".into();
+        run_prepare(&mut s, &job.id, None);
+        assert!(s.chat_messages.last().unwrap().text.contains("not been checked"));
+        paths.update_job(&job.id, |j| j.status = "scored".into()).unwrap();
+        let score = store::Score { title: "Analyst".into(), summary: "Good".into(), score: 4.0, ..store::Score::default() };
+        write_json(&paths.job_dir(&job.id).join("score.json"), &score).unwrap();
+        s.runs.push(state::Run { job_id: job.id.clone(), session: String::new(), status: "Working".into() });
+        run_prepare(&mut s, &job.id, None);
+        assert!(s.chat_messages.last().unwrap().text.contains("already working"));
+        s.runs.clear();
+        // No engine in tests: it says it could not start, with why.
+        run_prepare(&mut s, &job.id, None);
+        let last = s.chat_messages.last().unwrap();
+        assert!(last.text.contains("could not start") && !last.notes.is_empty(), "{last:?}");
+    }
+
+    #[test]
+    fn a_saved_model_survives_signing_in_again() {
+        let paths = temp_paths();
+        let models = vec![("gpt-a".to_owned(), "A".to_owned()), ("gpt-b".to_owned(), "B".to_owned())];
+        assert_eq!(pick_model(&paths, &models, "gpt-a".into()), "gpt-a");
+        write_json(&paths.data.join("settings.json"), &json!({ "model": "gpt-b" })).unwrap();
+        if std::env::var_os("JSA_MODEL").is_none() {
+            assert_eq!(pick_model(&paths, &models, "gpt-a".into()), "gpt-b");
+            assert_eq!(pick_model(&paths, &[], "gpt-a".into()), "gpt-b", "the list could not be read yet");
+            assert_eq!(pick_model(&paths, &models[..1], "gpt-a".into()), "gpt-a", "no longer offered");
+        }
     }
 
     #[test]
@@ -646,6 +853,23 @@ mod tests {
         assert_eq!(p.seniority, "junior");
         assert_eq!(s.companies.text, "Monzo, Wise");
         assert!(!s.profile_changed());
+    }
+
+    #[test]
+    fn profile_updates_keep_other_unsaved_edits() {
+        let paths = temp_paths();
+        paths.save_profile(&store::Profile { target_roles: vec!["Data Analyst".into()], ..store::Profile::default() }).unwrap();
+        let mut s = State::open(paths.clone(), None);
+        s.roles = TextEdit::new("Data Analyst, BI Analyst");
+        s.locations = TextEdit::new("Lagos");
+        update_profile(&mut s, &[], &[], &["Monzo, Wise".into(), "Stripe\nwise".into()], &[], None).unwrap();
+        assert_eq!(paths.load_profile().companies, vec!["Monzo", "Wise", "Stripe"]);
+        assert_eq!(s.companies.text, "Monzo, Wise, Stripe");
+        assert_eq!(s.saved[4], "Monzo, Wise, Stripe");
+        // Untouched fields keep the person's unsaved edits, still unsaved.
+        assert_eq!((s.roles.text.as_str(), s.saved[1].as_str()), ("Data Analyst, BI Analyst", "Data Analyst"));
+        assert_eq!((s.locations.text.as_str(), s.saved[2].as_str()), ("Lagos", ""));
+        assert!(s.profile_changed());
     }
 }
 
