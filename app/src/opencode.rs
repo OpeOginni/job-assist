@@ -144,7 +144,7 @@ impl Client {
         self.call("POST", path, Some(&body), false)
     }
 
-    #[allow(dead_code, reason = "for approving a submit (DECISIONS.md, section 6)")]
+    /// Changes a conversation; the app uses it to approve a submit (DECISIONS.md, section 6).
     pub fn patch(&self, path: &str, body: Value) -> Result<Value, String> {
         self.call("PATCH", path, Some(&body), false)
     }

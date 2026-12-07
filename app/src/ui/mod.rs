@@ -5,6 +5,7 @@
 //! The look is "Paper and Ink"; see `STYLE.md` and `look.rs`.
 
 mod applications;
+mod apply;
 mod assistant;
 pub mod documents;
 mod icons;

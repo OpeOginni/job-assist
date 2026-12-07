@@ -43,6 +43,9 @@ pub struct Job {
     pub apply_url: String,
     /// Kept at the top of the Jobs list.
     pub pinned: bool,
+    /// The conversation that filled the application form, so handing it over or submitting it
+    /// happens in the same conversation and browser tab.
+    pub apply_session: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Default, Debug)]
@@ -505,32 +508,43 @@ fn slug(text: &str) -> String {
     ascii.split_whitespace().collect::<Vec<_>>().join("-")
 }
 
-#[derive(Deserialize, Default)]
+/// What the applying agent wrote about one application form (`application.json`, see the
+/// `ja-apply` skill). Unknown keys are kept when the app writes it back.
+#[derive(Serialize, Deserialize, Clone, Default, Debug, PartialEq)]
 #[serde(default)]
-struct Application {
-    url: String,
-    fields: Vec<SentField>,
-    left_for_you: Vec<LeftField>,
-    submitted_at: Option<String>,
+pub struct Application {
+    pub url: String,
+    /// `filled`, `needs_person`, `handed_over`, `submitted` or `failed`.
+    pub state: String,
+    pub fields: Vec<SentField>,
+    pub left_for_you: Vec<LeftField>,
+    pub screenshot: Option<String>,
+    /// `person` or `assistant`.
+    pub submitted_by: Option<String>,
+    pub submitted_at: Option<String>,
+    pub confirmation: Option<String>,
+    #[serde(flatten)]
+    pub other: serde_json::Map<String, Value>,
 }
 
-#[derive(Deserialize, Default)]
+#[derive(Serialize, Deserialize, Clone, Default, Debug, PartialEq)]
 #[serde(default)]
-struct SentField {
-    label: String,
-    value: String,
+pub struct SentField {
+    pub label: String,
+    pub value: String,
+    pub kind: String,
+    pub source: String,
 }
 
-#[derive(Deserialize, Default)]
+#[derive(Serialize, Deserialize, Clone, Default, Debug, PartialEq)]
 #[serde(default)]
-struct LeftField {
-    label: String,
-    reason: String,
+pub struct LeftField {
+    pub label: String,
+    pub reason: String,
 }
 
 /// Turns the job's `application.json` into `What was sent.txt`: the date, the link, every field
 /// with its value, then what was left for the person.
-#[allow(dead_code, reason = "for the interface, not wired yet")]
 pub fn write_what_was_sent(job_dir: &Path) -> Result<(), String> {
     let app: Application = read_json(&job_dir.join("application.json"))?;
     let date = app.submitted_at.filter(|d| !d.trim().is_empty()).unwrap_or_else(today);
@@ -544,7 +558,7 @@ pub fn write_what_was_sent(job_dir: &Path) -> Result<(), String> {
             text.push_str(&format!("{}: {}\n", left.label.trim(), left.reason.trim()));
         }
     }
-    std::fs::write(job_dir.join("What was sent.txt"), text).map_err(|e| e.to_string())
+    replace_file(&job_dir.join("What was sent.txt"), text.as_bytes())
 }
 
 impl Paths {

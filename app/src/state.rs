@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use crate::opencode::{self, Client, Server};
 use crate::paths::Paths;
-use crate::{chat, find, import, prepare};
+use crate::{apply, chat, find, import, prepare};
 use crate::store::{self, HistoryEntry, Job, Profile, Score, SearchHit};
 
 pub enum Phase {
@@ -123,6 +123,15 @@ pub struct State {
     pub showing_letter: bool,
     /// The person's "Change something" text.
     pub direction: TextEdit,
+    // ---- Applying (apply.rs) ----
+    /// The selected job's filled form as the agent recorded it, with its screenshot.
+    pub application: Option<apply::Shown>,
+    /// Counts every request to load it, so an older one finishing late is dropped.
+    pub application_gen: u64,
+    /// Why filling or sending a job's form did not finish, by job.
+    pub apply_failed: Vec<apply::Failed>,
+    /// The person picked "Submit it for me" on the review. Always starts false.
+    pub submit_for_me: bool,
     // ---- Assistant chat (chat.rs) ----
     /// The conversation, as `chat.json` holds it, and the assistant's session behind it.
     pub chat_messages: Vec<chat::ChatMessage>,
@@ -190,6 +199,10 @@ impl State {
             preview_error: None,
             showing_letter: false,
             direction: TextEdit::default(),
+            application: None,
+            application_gen: 0,
+            apply_failed: Vec::new(),
+            submit_for_me: false,
             chat_messages: Vec::new(),
             chat_session: None,
             chat_input: TextEdit::default(),
@@ -203,6 +216,7 @@ impl State {
         s.saved = s.profile_texts();
         if let Some(id) = s.selected.clone() {
             prepare::show(&mut s, &id);
+            apply::show(&mut s, &id);
         }
         s
     }
@@ -243,11 +257,18 @@ impl State {
             self.showing_letter = false;
             self.direction = TextEdit::default();
             self.preview_error = None;
+            self.submit_for_me = false;
         }
         self.selected = id;
         match self.selected.clone() {
-            Some(id) => prepare::show(self, &id),
-            None => self.preview = None,
+            Some(id) => {
+                prepare::show(self, &id);
+                apply::show(self, &id);
+            }
+            None => {
+                self.preview = None;
+                self.application = None;
+            }
         }
     }
 

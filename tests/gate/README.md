@@ -11,6 +11,7 @@ Local application forms that are safe to submit, and a script that proves the su
 | Page | What it tests |
 | --- | --- |
 | `/single` | Text fields, two selects, two file inputs, a privacy tick-box, a "Submit application" button |
+| `/clean` | Name, email, phone, a select and a CV upload, with nothing left for the person: the "Submit it for me" path |
 | `/multi` | A custom dropdown, a "Next" that is a real submit button (its handler only shows step 2), "Add another", "Back", then "Submit application" |
 | `/enter` | One field and no button: Enter sends it |
 | `/confirm` | A "Review" button that asks with `confirm()` and sends the form when the dialog is accepted |

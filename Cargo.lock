@@ -2464,6 +2464,7 @@ dependencies = [
  "jsa-feeds",
  "jsa-render",
  "pdf-extract",
+ "png",
  "rune",
  "rune-kit",
  "serde",
