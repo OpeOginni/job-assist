@@ -165,6 +165,7 @@ fn composer(s: &State, t: &Look) -> El {
     let send = look::primary("Send").small().disabled(!can).build(t).key("chat-send");
     let send = if can { send.on_press(|s: &mut State| chat::send(s, s.chat_input.text.clone())) } else { send };
     let model = look::secondary(chat::model_name(s), On::Sheet)
+        .icon(look::CHATGPT)
         .icon_end(&icons::CHEVRON_DOWN)
         .small()
         .disabled(s.models.is_empty())
