@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use crate::opencode::{self, Client, Server};
 use crate::paths::Paths;
-use crate::{find, import, prepare};
+use crate::{chat, find, import, prepare};
 use crate::store::{self, HistoryEntry, Job, Profile, Score, SearchHit};
 
 pub enum Phase {
@@ -53,6 +53,7 @@ pub enum Screen {
     Jobs,
     Applications,
     Profile,
+    Assistant,
 }
 
 pub struct State {
@@ -118,6 +119,15 @@ pub struct State {
     pub showing_letter: bool,
     /// The person's "Change something" text.
     pub direction: TextEdit,
+    // ---- Assistant chat (chat.rs) ----
+    /// The conversation, as `chat.json` holds it, and the assistant's session behind it.
+    pub chat_messages: Vec<chat::ChatMessage>,
+    pub chat_session: Option<String>,
+    /// What the person is typing to the assistant.
+    pub chat_input: TextEdit,
+    /// The assistant is answering or running what was asked; what it is doing now.
+    pub chat_busy: bool,
+    pub chat_progress: String,
 }
 
 impl State {
@@ -125,6 +135,7 @@ impl State {
         State::open(Paths::new(), handle)
     }
 
+    /// The state for the data in `paths`.
     pub fn open(paths: Paths, handle: Option<AppHandle<State>>) -> State {
         let _ = paths.ensure();
         let profile = paths.load_profile();
@@ -173,8 +184,16 @@ impl State {
             preview: None,
             showing_letter: false,
             direction: TextEdit::default(),
+            chat_messages: Vec::new(),
+            chat_session: None,
+            chat_input: TextEdit::default(),
+            chat_busy: false,
+            chat_progress: String::new(),
             paths,
         };
+        let chat = chat::load(&s.paths);
+        s.chat_messages = chat.messages;
+        s.chat_session = chat.session_id;
         s.saved = s.profile_texts();
         if let Some(id) = s.selected.clone() {
             prepare::show(&mut s, &id);
@@ -271,7 +290,8 @@ pub fn boot(handle: AppHandle<State>) {
 /// Deletes every conversation in the app's data folder that no job folder refers to, such as
 /// those of a job folder the person deleted by hand. Returns the ids it deleted.
 pub fn sweep_sessions(client: &Client, paths: &Paths) -> Result<Vec<String>, String> {
-    let keep = paths.job_sessions();
+    let mut keep = paths.job_sessions();
+    keep.extend(chat::session(paths));
     let stray: Vec<String> = client.list_sessions()?.into_iter().filter(|id| !keep.contains(id)).collect();
     for id in &stray {
         client.delete_session(id)?;
@@ -587,8 +607,13 @@ impl State {
         }
         if self.run_for(job_id).is_none() {
             match self.paths.rename_job(&mut job) {
-                Ok(Some(new)) if self.selected.as_deref() == Some(job_id) => self.selected = Some(new),
-                Ok(_) => {}
+                Ok(Some(new)) => {
+                    if self.selected.as_deref() == Some(job_id) {
+                        self.selected = Some(new.clone());
+                    }
+                    self.chat_renamed(job_id, &new);
+                }
+                Ok(None) => {}
                 Err(e) => self.error = Some(format!("The job's folder could not be renamed: {e}")),
             }
         }

@@ -4,6 +4,7 @@
 use rune::TextEdit;
 use serde_json::json;
 
+use crate::chat::ChatMessage;
 use crate::state::{Phase, Question, QuestionField, Run, Screen, SignIn, State};
 use crate::store::{HistoryEntry, Job, Score};
 
@@ -188,7 +189,39 @@ pub const SCENES: &[Scene] = &[
         let at = snippet.find("Salary").unwrap_or(0);
         s.search_hits = vec![crate::store::SearchHit { job_id: "s1".into(), file: "what was sent", snippet, matches: std::iter::once(at..at + 6).collect() }];
     }),
+    // ---- Assistant chat ----
+    ("assistant-empty", |s| {
+        base(s);
+        with_jobs(s);
+        s.screen = Screen::Assistant;
+        s.chat_messages.clear();
+    }),
+    ("assistant-chat", with_chat),
+    ("assistant-chat-collapsed", |s| {
+        with_chat(s);
+        s.sidebar_collapsed = true;
+    }),
 ];
+
+/// A search that came back with ranked jobs, then a follow-up still running.
+fn with_chat(s: &mut State) {
+    base(s);
+    with_jobs(s);
+    with_found(s);
+    s.screen = Screen::Assistant;
+    s.chat_messages = vec![
+        ChatMessage::user("Find the best 3 data analyst jobs at Stripe, Monzo or Acme Analytics"),
+        ChatMessage::assistant("Looking for up to 3 data analyst jobs at Stripe, Monzo and Acme Analytics, and on LinkedIn and Indeed."),
+        ChatMessage {
+            job_ids: vec!["g1".into(), "m1".into(), "1c818c07a6".into()],
+            notes: vec!["We can't search Acme Analytics's jobs yet. You can still paste links to them.".into()],
+            ..ChatMessage::assistant("Here are the best 3 I found, best fit first.")
+        },
+        ChatMessage::user("Also look for remote SQL roles in London"),
+    ];
+    s.chat_busy = true;
+    s.chat_progress = "Checking 2 of 5 jobs against your CV".into();
+}
 
 /// Jobs "Find jobs" brought in: one pinned, one on LinkedIn, one waiting to be checked.
 fn with_found(s: &mut State) {

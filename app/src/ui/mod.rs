@@ -5,6 +5,7 @@
 //! The look is "Paper and Ink"; see `STYLE.md` and `look.rs`.
 
 mod applications;
+mod assistant;
 mod documents;
 mod icons;
 mod jobs;
@@ -38,6 +39,7 @@ fn shell(s: &State, t: &Look) -> El {
         Screen::Jobs => jobs::page(s, t),
         Screen::Applications => applications::page(s, t),
         Screen::Profile => profile::page(s, t),
+        Screen::Assistant => assistant::page(s, t),
     };
     let panel = col().key("panel").role("main").grow(1.0).shrink().min_w(0.0).h_full().min_h(0.0).child(page);
     row().key("window").w_full().h_full().fill(t.c.canvas).child(sidebar(s, t)).child(panel)
@@ -129,6 +131,7 @@ fn sidebar(s: &State, t: &Look) -> El {
         .role("list")
         .gap(2.0)
         .child(nav_item(s, Screen::Jobs, "Jobs", &icons::BRIEFCASE, (jobs > 0).then(|| jobs.to_string()), collapsed, t))
+        .child(nav_item(s, Screen::Assistant, "Assistant", &icons::MESSAGE_SQUARE, None, collapsed, t))
         .child(nav_item(s, Screen::Applications, "Applications", &icons::LIST_CHECKS, None, collapsed, t))
         .child(nav_item(s, Screen::Profile, "Profile", &icons::USER_ROUND, None, collapsed, t));
 

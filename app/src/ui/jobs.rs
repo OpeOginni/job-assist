@@ -6,6 +6,7 @@ use rune::{El, Icon, Tx, col, row, text};
 use super::icons;
 use super::look::{self, Brand, Look, On, Tone, WIDE_W, space, ty};
 use super::notices;
+use crate::chat;
 use crate::state::{self, Phase, Run, State};
 use crate::store::{Job, Requirement, Score};
 
@@ -59,7 +60,12 @@ pub fn page(s: &State, t: &Look) -> El {
 
 /// The main action: paste a link, press the button.
 fn add_bar(s: &State, t: &Look) -> El {
-    let button = look::primary("Check this job").icon(&icons::SEARCH).build(t).on_press(|s: &mut State| state::add_job(s));
+    // A sentence goes to the Assistant, so the button says so.
+    let button = match chat::bar_route(&s.url.text) {
+        chat::BarRoute::Chat(_) => look::primary("Ask").icon(&icons::SEND),
+        _ => look::primary("Check this job").icon(&icons::SEARCH),
+    };
+    let button = button.build(t).on_press(|s: &mut State| chat::submit_bar(s));
     row()
         .key("add-job")
         .w_full()
@@ -67,9 +73,9 @@ fn add_bar(s: &State, t: &Look) -> El {
         .center_y()
         .child(
             col().key("job-url").grow(1.0).shrink().min_w(0.0).child(
-                look::input(&s.url, "Link to a job posting", "Paste a link to a job posting, like https://…", On::Canvas)
+                look::input(&s.url, "Paste a job link or ask the assistant", "Paste a job link, or ask like \"Find 10 remote data analyst jobs in London\"", On::Canvas)
                     .leading(&icons::LINK)
-                    .build(|s: &mut State| &mut s.url, Some(Box::new(|s: &mut State, _: &mut Tx| state::add_job(s))), t),
+                    .build(|s: &mut State| &mut s.url, Some(Box::new(|s: &mut State, _: &mut Tx| chat::submit_bar(s))), t),
             ),
         )
         .child(button)
@@ -122,7 +128,7 @@ fn host(job: &Job) -> String {
 }
 
 /// Who the employer is, for the tile: the company, else the site the link is on.
-fn employer(job: &Job) -> String {
+pub fn employer(job: &Job) -> String {
     if job.company.is_empty() { host(job) } else { job.company.clone() }
 }
 

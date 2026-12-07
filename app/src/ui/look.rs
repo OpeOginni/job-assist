@@ -307,6 +307,15 @@ pub fn rule(t: &Look) -> El {
 /// A vertically scrolling area. The bar shows while the pointer is over it or it scrolls, so a
 /// mouse without a wheel (common on Windows) still has a thumb to drag.
 pub fn scroll_area(key: &str, content: El, t: &Look) -> El {
+    scroll_area_with(key, content, false, t)
+}
+
+/// A scrolling area that stays at its end as content arrives, like a conversation.
+pub fn scroll_area_at_end(key: &str, content: El, t: &Look) -> El {
+    scroll_area_with(key, content, true, t)
+}
+
+fn scroll_area_with(key: &str, content: El, stick_bottom: bool, t: &Look) -> El {
     let style = ScrollBarStyle::scroll_view(&t.kit).thumb(t.c.line_strong).thumb_hover(t.c.hint);
     col()
         .key(key.to_owned())
@@ -314,7 +323,7 @@ pub fn scroll_area(key: &str, content: El, t: &Look) -> El {
         .grow(1.0)
         .shrink()
         .min_h(0.0)
-        .scroll(ScrollSpec { stick_bottom: false })
+        .scroll(ScrollSpec { stick_bottom })
         .child(content)
         .scroll_bar_styled(style)
         .grow(1.0)

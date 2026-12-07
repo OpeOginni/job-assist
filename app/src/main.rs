@@ -2,6 +2,7 @@
 #![cfg_attr(all(target_os = "windows", not(debug_assertions)), windows_subsystem = "windows")]
 
 mod browse;
+mod chat;
 mod find;
 mod import;
 mod opencode;
