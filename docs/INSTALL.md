@@ -51,6 +51,8 @@ job list are kept.
 - **Windows:** Settings > Apps > Installed apps, find **Job Search Assistant**, click **...** and
   **Uninstall**.
 
-Your data stays on the computer after removal, in case you reinstall. To delete it too, remove
-the folder `JobSearchAssistant` from `~/Library/Application Support` (Mac) or from
-`%APPDATA%` (Windows: paste `%APPDATA%` into the File Explorer address bar).
+Your files stay on the computer after removal, in case you reinstall: your CV, letters and job
+list are in the **Job Search Assistant** folder in your home folder (on Windows, `C:\Users\<your name>`).
+The app's own settings and sign-in are in a folder named `JobSearchAssistant`, in
+`~/Library/Application Support` on a Mac and in `%APPDATA%` on Windows (paste `%APPDATA%` into the
+File Explorer address bar). Delete both folders to remove everything.
