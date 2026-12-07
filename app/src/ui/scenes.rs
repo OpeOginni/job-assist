@@ -1,0 +1,269 @@
+//! Named starting states for headless snapshots (`--scene NAME`). Each builds its state in
+//! memory; none starts the assistant or reads the person's data.
+
+use rune::TextEdit;
+use serde_json::json;
+
+use crate::state::{Phase, Question, QuestionField, Run, Screen, SignIn, State};
+use crate::store::{HistoryEntry, Job, Score};
+
+pub type Scene = (&'static str, fn(&mut State));
+
+pub const SCENES: &[Scene] = &[
+    ("first-run", |s| {
+        base(s);
+        s.signed_in = false;
+        set_cv(s, "", true);
+        s.setup_open = true;
+    }),
+    ("first-run-cv", |s| {
+        base(s);
+        s.signed_in = false;
+        s.sign_in = SignIn::Waiting;
+        set_cv(s, CV, false);
+        s.setup_open = true;
+    }),
+    ("setup-done", |s| {
+        base(s);
+        s.setup_open = true;
+    }),
+    ("starting", |s| {
+        base(s);
+        s.phase = Phase::Starting;
+        s.signed_in = false;
+    }),
+    ("start-failed", |s| {
+        base(s);
+        s.phase = Phase::Failed("The bundled server did not answer within 30 seconds.".into());
+        s.signed_in = false;
+        with_jobs(s);
+    }),
+    ("signed-out", |s| {
+        base(s);
+        s.signed_in = false;
+        s.setup_open = true;
+    }),
+    ("ready-empty", base),
+    ("checking", |s| {
+        base(s);
+        with_jobs(s);
+        s.jobs.insert(0, (job("n1", "", "", "", "new", "https://www.careers.example.org/jobs/4411-junior-data-analyst"), None));
+        s.runs.push(Run { job_id: "n1".into(), session: "ses1".into(), status: "Reading the job posting".into() });
+        s.selected = Some("n1".into());
+    }),
+    ("scored-good", |s| {
+        base(s);
+        with_jobs(s);
+        s.selected = Some("g1".into());
+    }),
+    ("scored-maybe", |s| {
+        base(s);
+        with_jobs(s);
+        s.selected = Some("m1".into());
+    }),
+    ("scored-skip", |s| {
+        base(s);
+        with_jobs(s);
+        s.selected = Some("1c818c07a6".into());
+    }),
+    ("unreadable", |s| {
+        base(s);
+        with_jobs(s);
+        s.selected = Some("u1".into());
+    }),
+    ("failed", |s| {
+        base(s);
+        with_jobs(s);
+        s.selected = Some("f1".into());
+    }),
+    ("question", |s| {
+        base(s);
+        with_jobs(s);
+        s.runs.push(Run { job_id: "m1".into(), session: "ses2".into(), status: "Waiting for your answer".into() });
+        s.selected = Some("m1".into());
+        s.questions.push(Question {
+            session: "ses2".into(),
+            form: "form1".into(),
+            fields: vec![QuestionField {
+                key: "sql".into(),
+                title: "Have you used SQL outside the school records database, for example in a course or a personal project?".into(),
+                options: vec!["Yes, in a course".into(), "Yes, in a project of my own".into(), "No".into()],
+                answer: TextEdit::default(),
+            }],
+        });
+    }),
+    ("error", |s| {
+        base(s);
+        with_jobs(s);
+        s.selected = Some("g1".into());
+        s.error = Some("Paste the full link to the job, starting with https://".into());
+    }),
+    ("profile", |s| {
+        base(s);
+        with_jobs(s);
+        s.screen = Screen::Profile;
+    }),
+    ("profile-unsaved", |s| {
+        base(s);
+        s.screen = Screen::Profile;
+        s.avoid = TextEdit::new("sales roles, on-site outside Lagos or London, night shifts");
+    }),
+    ("applications", |s| {
+        base(s);
+        with_jobs(s);
+        s.jobs.push((job("s1", "Junior BI Analyst", "Paystack", "Lagos", "sent", "https://paystack.com/careers/1"), None));
+        s.jobs.push((job("x1", "Operations Analyst", "Kuda", "Remote", "interview_booked", "https://kuda.com/careers/2"), None));
+        s.runs.push(Run { job_id: "n1".into(), session: "ses1".into(), status: "Reading your CV and profile".into() });
+        s.jobs.push((job("n1", "", "", "", "new", "https://jobs.example.com/88"), None));
+        s.screen = Screen::Applications;
+    }),
+    ("applications-empty", |s| {
+        base(s);
+        s.screen = Screen::Applications;
+    }),
+];
+
+/// Signed in, CV saved, nothing else: the state everything else starts from.
+fn base(s: &mut State) {
+    s.phase = Phase::Ready;
+    s.signed_in = true;
+    s.sign_in = SignIn::Idle;
+    s.setup_open = false;
+    s.screen = Screen::Jobs;
+    s.jobs.clear();
+    s.selected = None;
+    s.runs.clear();
+    s.questions.clear();
+    s.error = None;
+    s.url = TextEdit::default();
+    s.roles = TextEdit::new("Data Analyst, Reporting Analyst");
+    s.locations = TextEdit::new("Remote, Lagos, London");
+    s.seniority = TextEdit::new("junior");
+    s.companies = TextEdit::default();
+    s.avoid = TextEdit::new("sales roles, on-site outside Lagos or London");
+    set_cv(s, CV, true);
+}
+
+fn set_cv(s: &mut State, cv: &str, saved: bool) {
+    s.cv = TextEdit::new(cv);
+    let texts = s.profile_texts();
+    s.saved = if saved { texts } else { [String::new(), texts[1].clone(), texts[2].clone(), texts[3].clone(), texts[4].clone(), texts[5].clone()] };
+    s.profile_note = None;
+}
+
+fn job(id: &str, title: &str, company: &str, location: &str, status: &str, url: &str) -> Job {
+    let note = match status {
+        "failed" => "The assistant stopped before it finished. Please try again.",
+        "unreadable" => "The page asks you to sign in before it shows the job.",
+        _ => "",
+    };
+    Job {
+        id: id.into(),
+        url: url.into(),
+        company: company.into(),
+        title: title.into(),
+        location: location.into(),
+        source: "pasted".into(),
+        status: status.into(),
+        added: "2026-12-07".into(),
+        history: if status == "new" { Vec::new() } else { vec![HistoryEntry { date: "2026-12-07".into(), status: status.into(), note: note.into() }] },
+        ..Job::default()
+    }
+}
+
+fn with_jobs(s: &mut State) {
+    let good: Score = serde_json::from_value(json!({
+        "company": "Moniepoint", "title": "Reporting Analyst, Customer Operations", "location": "Lagos, hybrid", "score": 4.6,
+        "summary": "Your Excel tracker, SQL attendance reports and Looker Studio dashboard match the day-to-day work of this role closely. The level and location fit what you are looking for.",
+        "requirements": [
+            {"requirement": "Build and maintain recurring reports in Excel or Google Sheets", "importance": "critical", "match": "strong", "evidence": "Built a termly results tracker in Excel used by 14 teachers to spot students falling behind."},
+            {"requirement": "Write SQL to pull data from internal databases", "importance": "critical", "match": "strong", "evidence": "Wrote SQL queries against the school records database to produce attendance reports for the principal."},
+            {"requirement": "Dashboards in Looker Studio, Power BI or Tableau", "importance": "high", "match": "strong", "evidence": "Produced a monthly dashboard in Looker Studio."},
+            {"requirement": "Explain findings to people without a data background", "importance": "high", "match": "strong", "evidence": "Teaching, presenting to non-technical audiences."},
+            {"requirement": "Experience in financial services", "importance": "preferred", "match": "missing", "evidence": "No financial services experience shown."}
+        ],
+        "concerns": ["The posting asks for two days a week in the Yaba office."],
+        "gaps": ["Have you worked with customer or transaction data, or anything close to it?"],
+        "error": null
+    }))
+    .expect("fixture parses");
+    let maybe: Score = serde_json::from_value(json!({
+        "company": "Oxfam GB", "title": "Data Analyst (Programme Impact)", "location": "London or remote in the UK", "score": 3.4,
+        "summary": "Your reporting and data cleaning work fits the analysis side of this role. It asks for statistics and survey data you do not show, and remote work is limited to the UK.",
+        "requirements": [
+            {"requirement": "Clean and analyse programme data in Excel or Python", "importance": "critical", "match": "strong", "evidence": "Cleaned donation records in Excel and Python (pandas)."},
+            {"requirement": "Statistical analysis of survey data", "importance": "critical", "match": "partial", "evidence": "BSc Mathematics, University of Lagos (2017)"},
+            {"requirement": "Right to work in the UK", "importance": "critical", "match": "missing", "evidence": "Your CV does not say whether you can work in the UK."}
+        ],
+        "concerns": ["Remote work is only open to people living in the UK.", "The posting mentions occasional travel to programme countries."],
+        "gaps": ["Have you analysed survey results, for example from student or parent surveys?", "Do you have the right to work in the UK?"],
+        "error": null
+    }))
+    .expect("fixture parses");
+    let skip: Score = serde_json::from_str(STRIPE).expect("fixture parses");
+    let unreadable = Score { error: Some("The page asks you to sign in before it shows the job.".into()), ..Score::default() };
+
+    s.jobs = vec![
+        (job("g1", "Reporting Analyst, Customer Operations", "Moniepoint", "Lagos, hybrid", "scored", "https://moniepoint.com/careers/1"), Some(good)),
+        (job("m1", "Data Analyst (Programme Impact)", "Oxfam GB", "London or remote in the UK", "scored", "https://jobs.oxfam.org.uk/2"), Some(maybe)),
+        (job("1c818c07a6", "AMER Data Analyst - Sales Strategy and Operations", "Stripe", "Remote in United States", "scored", "https://stripe.com/jobs/search?gh_jid=8354566"), Some(skip)),
+        (job("u1", "", "", "", "unreadable", "https://www.linkedin-like.example/jobs/view/3921"), Some(unreadable)),
+        (job("f1", "", "", "", "failed", "https://careers.example.net/roles/77"), None),
+    ];
+}
+
+const CV: &str = "Amara Okafor
+Lagos, Nigeria | amara.okafor@example.com | +234 800 000 0000
+
+SUMMARY
+Secondary school maths teacher moving into data analysis. Six years of teaching and two years of building reports for school leadership.
+
+EXPERIENCE
+Mathematics Teacher, Greenfield College, Lagos (2018 - 2024)
+Taught maths to classes of 30 to 35 students aged 13 to 17.
+Built a termly results tracker in Excel used by 14 teachers to spot students falling behind.
+Wrote SQL queries against the school records database to produce attendance reports for the principal.
+Ran weekly after-school coding club teaching Python basics to 20 students.
+
+Data Volunteer, Lagos Food Bank (2023 - 2024)
+Cleaned donation records in Excel and Python (pandas) and produced a monthly dashboard in Looker Studio.
+
+EDUCATION
+BSc Mathematics, University of Lagos (2017)
+Google Data Analytics Certificate (2023)
+
+SKILLS
+Excel, SQL, Python (pandas), Looker Studio, teaching, presenting to non-technical audiences
+";
+
+/// A real result from the scoring skill.
+const STRIPE: &str = r#"{
+  "company": "Stripe", "title": "AMER Data Analyst - Sales Strategy and Operations", "location": "Remote in United States", "score": 2.4,
+  "summary": "Your reporting, SQL and dashboard work are relevant to this data analyst role, but you do not show several of its required sales operations and technical skills. The US-only remote location and sales focus also conflict with what you are looking for.",
+  "requirements": [
+    {"requirement": "Data analysis for sales strategy and operations", "importance": "critical", "match": "partial", "evidence": "Built a termly results tracker in Excel used by 14 teachers to spot students falling behind."},
+    {"requirement": "Three to five years of experience in relevant analytics, strategy or operations domains", "importance": "critical", "match": "partial", "evidence": "Secondary school maths teacher moving into data analysis. Six years of teaching and two years of building reports for school leadership."},
+    {"requirement": "Analytical skills and a structured approach to business problems", "importance": "critical", "match": "partial", "evidence": "Built a termly results tracker in Excel used by 14 teachers to spot students falling behind."},
+    {"requirement": "Collaborate with stakeholders and communicate insights to non-technical audiences", "importance": "critical", "match": "partial", "evidence": "Excel, SQL, Python (pandas), Looker Studio, teaching, presenting to non-technical audiences"},
+    {"requirement": "Initiate and complete structured analytical projects", "importance": "critical", "match": "partial", "evidence": "Built a termly results tracker in Excel used by 14 teachers to spot students falling behind."},
+    {"requirement": "Salesforce or other CRM experience", "importance": "critical", "match": "missing", "evidence": "No Salesforce or other CRM experience shown."},
+    {"requirement": "Intermediate to advanced SQL", "importance": "critical", "match": "partial", "evidence": "Wrote SQL queries against the school records database to produce attendance reports for the principal."},
+    {"requirement": "Strong Google Sheets or Excel modeling", "importance": "critical", "match": "partial", "evidence": "Built a termly results tracker in Excel used by 14 teachers to spot students falling behind."},
+    {"requirement": "Analyze large imperfect data sets and create scalable reports, dashboards or ad-hoc analyses", "importance": "critical", "match": "partial", "evidence": "Cleaned donation records in Excel and Python (pandas) and produced a monthly dashboard in Looker Studio."},
+    {"requirement": "Sales forecasting, planning and operational processes", "importance": "high", "match": "missing", "evidence": "No sales forecasting, planning or operations experience shown."},
+    {"requirement": "BI visualization tools", "importance": "preferred", "match": "strong", "evidence": "Cleaned donation records in Excel and Python (pandas) and produced a monthly dashboard in Looker Studio."},
+    {"requirement": "Interest in applying AI tools to analytical and operational workflows", "importance": "preferred", "match": "missing", "evidence": "No interest in applying AI tools is shown."}
+  ],
+  "concerns": [
+    "You are in Lagos, but the role is remote in the United States.",
+    "You want to avoid sales roles; this analyst role supports sales strategy and operations.",
+    "You are targeting junior roles, while this role asks for three to five years of relevant experience."
+  ],
+  "gaps": [
+    "Have you worked with sales strategy and operations analysis, or done anything close to it?",
+    "Have you worked in analytics, strategy or operations for three to five years, or done anything close to it?",
+    "Have you worked with Salesforce or another CRM, or done anything close to it?",
+    "Have you worked with large imperfect data sets and scalable reporting, or done anything close to it?"
+  ],
+  "error": null
+}"#;

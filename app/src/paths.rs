@@ -1,4 +1,5 @@
-//! Where the app keeps things. One folder per person, hidden from them by the UI.
+//! Where the app keeps things. The person's data is a folder they can see (DECISIONS.md,
+//! section 3); OpenCode's own files stay in the system's app-data folder.
 
 use std::path::{Path, PathBuf};
 
@@ -18,12 +19,18 @@ pub struct Paths {
 
 impl Paths {
     pub fn new() -> Paths {
-        let root = std::env::var_os("JSA_DATA_DIR")
-            .map(PathBuf::from)
-            .or_else(|| dirs::data_dir().map(|d| d.join(DIR_NAME)))
-            .unwrap_or_else(|| PathBuf::from(DIR_NAME));
+        // Tests keep everything under one folder.
+        if let Some(root) = std::env::var_os("JSA_DATA_DIR").map(PathBuf::from) {
+            return Paths::under(root.join("data"), root);
+        }
+        let data = dirs::home_dir().map(|d| d.join(APP_NAME)).unwrap_or_else(|| PathBuf::from(APP_NAME));
+        let root = dirs::data_dir().map(|d| d.join(DIR_NAME)).unwrap_or_else(|| PathBuf::from(DIR_NAME));
+        Paths::under(data, root)
+    }
+
+    fn under(data: PathBuf, root: PathBuf) -> Paths {
         Paths {
-            data: root.join("data"),
+            data,
             oc_config: root.join("opencode").join("config"),
             oc_home: root.join("opencode").join("home"),
             logs: root.join("logs"),

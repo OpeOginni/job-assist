@@ -1,0 +1,835 @@
+//! Paper and Ink: the app's visual system, and the only place colours, radii, shadows and type
+//! sizes are defined. Screens build from the pieces here and use its names. `STYLE.md` beside
+//! this file says what the style is and which rules a change must keep.
+//!
+//! rune-kit is still used for what it does well (text editing, the spinner, scroll bars); its
+//! palette is overwritten with ours so those pieces wear the same ink. Every visible control is
+//! drawn here from Rune primitives.
+
+use std::cell::OnceCell;
+
+use rune::{Color, El, Icon, Pixels, ScrollSpec, Shadow, TextEdit, TextStyle, Tx, col, el, icon, row, text};
+use rune_kit::{Kit, Loader, ScrollBar, ScrollBarStyle, TextArea, TextInput};
+
+use super::icons;
+
+// ---- Tokens -------------------------------------------------------------------------------------
+
+/// Spacing, on a 4-point grid. Gaps between things are 8, 12, 20 or 32.
+pub mod space {
+    pub const XS: f32 = 4.0;
+    pub const S: f32 = 8.0;
+    pub const M: f32 = 12.0;
+    pub const L: f32 = 20.0;
+    pub const XL: f32 = 32.0;
+    /// Inside a sheet.
+    pub const SHEET: f32 = 24.0;
+}
+
+/// Corner radii.
+pub mod radius {
+    /// Buttons, inputs, rows, tiles.
+    pub const CONTROL: f32 = 10.0;
+    /// Sheets.
+    pub const SHEET: f32 = 18.0;
+}
+
+/// Control heights.
+pub const CONTROL_H: f32 = 38.0;
+pub const CONTROL_H_SMALL: f32 = 30.0;
+/// Status chips.
+pub const CHIP_H: f32 = 24.0;
+
+/// Icon sizes: the two there are.
+pub const ICON: f32 = 18.0;
+pub const ICON_SMALL: f32 = 14.0;
+/// A brand mark standing for a product in a tile (sign-in, the extension).
+pub const BRAND_MARK: f32 = 22.0;
+
+/// Reading width: setup, profile and applications are one column no wider than this.
+pub const READ_W: f32 = 760.0;
+/// The widest the jobs list and detail grow together.
+pub const WIDE_W: f32 = 1160.0;
+
+/// Type, all in the bundled Inter. Hierarchy comes from size, weight and space first.
+pub mod ty {
+    use rune::TextStyle;
+    /// A screen's title.
+    pub const TITLE: TextStyle = TextStyle::new(26.0, 600.0).lh(32.0).tracking(-0.5);
+    /// A section's title, a sheet's heading, a question.
+    pub const SECTION: TextStyle = TextStyle::new(18.0, 600.0).lh(25.0).tracking(-0.2);
+    /// Reading text.
+    pub const BODY: TextStyle = TextStyle::new(14.5, 400.0).lh(22.0);
+    /// A row's name, a field's name.
+    pub const BODY_STRONG: TextStyle = TextStyle::new(14.5, 560.0).lh(21.0);
+    /// Buttons, chips' bigger sibling, nav items.
+    pub const LABEL: TextStyle = TextStyle::new(13.5, 520.0).lh(18.0);
+    /// The app's name in the sidebar.
+    pub const LABEL_STRONG: TextStyle = TextStyle::new(13.5, 620.0).lh(18.0).tracking(-0.1);
+    /// Hints, meta lines, captions, eyebrows.
+    pub const META: TextStyle = TextStyle::new(12.5, 400.0).lh(18.0);
+    pub const META_STRONG: TextStyle = TextStyle::new(12.5, 560.0).lh(18.0);
+    /// The score, the one big number.
+    pub const SCORE: TextStyle = TextStyle::new(44.0, 600.0).lh(46.0).tracking(-1.2).features("'tnum' 1");
+    /// A number in a chip or a list.
+    pub const FIGURE: TextStyle = TextStyle::new(13.5, 600.0).lh(18.0).features("'tnum' 1");
+}
+
+fn hex(s: &str) -> Color {
+    rune::color::hex(s).expect("a valid colour")
+}
+
+/// A status colour: ink for words and icons, a soft tint behind them.
+#[derive(Clone, Copy, Debug)]
+pub struct Tint {
+    pub fg: Color,
+    pub bg: Color,
+}
+
+/// Every colour on screen, for light or dark.
+#[derive(Clone, Copy, Debug)]
+pub struct Palette {
+    /// The warm paper the window is.
+    pub canvas: Color,
+    /// Raised sheets.
+    pub sheet: Color,
+    /// The sidebar: a deeper paper, set off from the canvas by a hairline.
+    pub rail: Color,
+    pub rail_hover: Color,
+    /// Inputs, hover and selection.
+    pub well: Color,
+    pub well_hover: Color,
+    pub well_press: Color,
+    /// Hairlines.
+    pub line: Color,
+    /// An outline that must read as an edge (a choice at rest).
+    pub line_strong: Color,
+    /// Text.
+    pub ink: Color,
+    pub ink_2: Color,
+    pub hint: Color,
+    /// The primary button.
+    pub ink_hover: Color,
+    pub ink_press: Color,
+    pub on_ink: Color,
+    /// Cobalt: selection, focus, links, "this needs you".
+    pub accent: Color,
+    pub accent_tint: Color,
+    pub good: Tint,
+    pub caution: Tint,
+    pub bad: Tint,
+    pub neutral: Tint,
+    /// Shadow colour (light only).
+    pub shade: Color,
+}
+
+impl Palette {
+    pub fn light() -> Self {
+        Palette {
+            canvas: hex("#F5F3EE"),
+            sheet: hex("#FFFFFF"),
+            rail: hex("#ECE9E2"),
+            rail_hover: hex("#E3DFD6"),
+            well: hex("#EFECE6"),
+            well_hover: hex("#E7E3DB"),
+            well_press: hex("#DFDAD0"),
+            line: hex("#E7E3DC"),
+            line_strong: hex("#D3CEC4"),
+            ink: hex("#1B1A17"),
+            ink_2: hex("#5E5B54"),
+            hint: hex("#8C887F"),
+            ink_hover: hex("#34322D"),
+            ink_press: hex("#000000"),
+            on_ink: hex("#F5F3EE"),
+            accent: hex("#2F5BEA"),
+            accent_tint: hex("#EAEFFD"),
+            good: Tint { fg: hex("#1E7348"), bg: hex("#E4F2E9") },
+            caution: Tint { fg: hex("#8F5300"), bg: hex("#FBF0DC") },
+            bad: Tint { fg: hex("#B42318"), bg: hex("#FCE9E6") },
+            neutral: Tint { fg: hex("#5E5B54"), bg: hex("#E9E5DE") },
+            shade: hex("#1B1A17"),
+        }
+    }
+
+    pub fn dark() -> Self {
+        Palette {
+            canvas: hex("#151412"),
+            sheet: hex("#1E1D1A"),
+            rail: hex("#1C1B18"),
+            rail_hover: hex("#25241F"),
+            well: hex("#2A2925"),
+            well_hover: hex("#33312D"),
+            well_press: hex("#3B3934"),
+            line: hex("#2F2D29"),
+            line_strong: hex("#46433D"),
+            ink: hex("#EDEAE3"),
+            ink_2: hex("#AAA69D"),
+            hint: hex("#7F7B72"),
+            ink_hover: hex("#FFFFFF"),
+            ink_press: hex("#D6D2C9"),
+            on_ink: hex("#151412"),
+            accent: hex("#86A2FF"),
+            accent_tint: hex("#222B45"),
+            good: Tint { fg: hex("#7BD19F"), bg: hex("#1D3226") },
+            caution: Tint { fg: hex("#EBBE6E"), bg: hex("#3A2F19") },
+            bad: Tint { fg: hex("#F3968B"), bg: hex("#3E211D") },
+            neutral: Tint { fg: hex("#AAA69D"), bg: hex("#312F2B") },
+            shade: hex("#000000"),
+        }
+    }
+}
+
+/// The look for one window: our palette, and a kit dressed in it for the pieces kept from
+/// rune-kit.
+pub struct Look {
+    pub dark: bool,
+    pub c: Palette,
+    pub kit: Kit,
+}
+
+impl Look {
+    pub fn new(dark: bool) -> Self {
+        let c = if dark { Palette::dark() } else { Palette::light() };
+        let mut kit = Kit::neutral(dark);
+        // The kit draws text editing, the spinner and scroll bars; give them our ink.
+        kit.c.text_base = c.ink;
+        kit.c.text_strong = c.ink;
+        kit.c.text_muted = c.ink_2;
+        kit.c.text_faint = c.hint;
+        kit.c.text_accent = c.accent;
+        kit.c.icon_base = c.ink;
+        kit.c.icon_muted = c.ink_2;
+        kit.c.icon_faint = c.hint;
+        kit.c.border_focus = c.accent;
+        kit.c.border_base = c.line;
+        kit.c.border_weak = c.line;
+        Look { dark, c, kit }
+    }
+}
+
+/// What a control sits on. Rule: a control's fill always differs from the fill behind it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum On {
+    Canvas,
+    Sheet,
+}
+
+/// What a status, chip or line is saying, so colour always means the same thing.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Tone {
+    Good,
+    Caution,
+    Bad,
+    /// Needs the person: cobalt.
+    Accent,
+    Quiet,
+}
+
+impl Tone {
+    pub fn tint(self, t: &Look) -> Tint {
+        match self {
+            Tone::Good => t.c.good,
+            Tone::Caution => t.c.caution,
+            Tone::Bad => t.c.bad,
+            Tone::Accent => Tint { fg: t.c.accent, bg: t.c.accent_tint },
+            Tone::Quiet => t.c.neutral,
+        }
+    }
+}
+
+/// A sheet's soft two-layer shadow in light mode; in dark, a hairline does the job.
+fn lift(e: El, t: &Look, strength: f32) -> El {
+    if t.dark {
+        e.border(1.0, t.c.line)
+    } else {
+        e.box_shadow(Shadow { y: 1.0, blur: 2.0, color: t.c.shade.alpha(0.05 * strength), ..Shadow::default() })
+            .box_shadow(Shadow { y: 6.0, blur: 20.0, color: t.c.shade.alpha(0.05 * strength), ..Shadow::default() })
+    }
+}
+
+// ---- Text ---------------------------------------------------------------------------------------
+
+/// Wrapping text in one style and colour. Every block of words goes through here, so none runs
+/// off the edge.
+pub fn words(content: impl Into<String>, style: TextStyle, color: Color) -> El {
+    text(content.into()).font(style).color(color).wrap().w_full().min_w(0.0)
+}
+
+pub fn body(content: impl Into<String>, t: &Look) -> El {
+    words(content, ty::BODY, t.c.ink)
+}
+
+/// Secondary reading text.
+pub fn body_2(content: impl Into<String>, t: &Look) -> El {
+    words(content, ty::BODY, t.c.ink_2)
+}
+
+pub fn hint(content: impl Into<String>, t: &Look) -> El {
+    words(content, ty::META, t.c.hint)
+}
+
+pub fn meta(content: impl Into<String>, t: &Look) -> El {
+    words(content, ty::META, t.c.ink_2)
+}
+
+/// A section's title.
+pub fn heading(content: impl Into<String>, t: &Look) -> El {
+    words(content, ty::SECTION, t.c.ink).role("heading").level(2)
+}
+
+/// One line that ends in "…" when it does not fit.
+pub fn line(content: impl Into<String>, style: TextStyle, color: Color) -> El {
+    text(content.into()).font(style).color(color).truncate().min_w(0.0).shrink()
+}
+
+/// An icon in a colour; decoration, so assistive tech skips it (its words carry the meaning).
+pub fn glyph(i: &'static Icon, size: f32, color: Color) -> El {
+    icon(i, size).color(color).a11y_hidden()
+}
+
+/// An icon and a few words on one line: meta lines, statuses.
+pub fn with_icon(i: &'static Icon, content: impl Into<String>, style: TextStyle, color: Color, icon_color: Color) -> El {
+    row().gap(6.0).center_y().min_w(0.0).shrink().child(glyph(i, ICON_SMALL, icon_color)).child(line(content, style, color))
+}
+
+// ---- Surfaces -----------------------------------------------------------------------------------
+
+/// A raised white sheet on the canvas: radius 18, padding 24.
+pub fn sheet(t: &Look) -> El {
+    lift(col().w_full().radius(radius::SHEET).fill(t.c.sheet).padding(space::SHEET).gap(space::L), t, 1.0)
+}
+
+/// A hairline between rows.
+pub fn rule(t: &Look) -> El {
+    el().w_full().h(1.0).fill(t.c.line).a11y_hidden()
+}
+
+/// A vertically scrolling area. The bar shows while the pointer is over it or it scrolls, so a
+/// mouse without a wheel (common on Windows) still has a thumb to drag.
+pub fn scroll_area(key: &str, content: El, t: &Look) -> El {
+    let style = ScrollBarStyle::scroll_view(&t.kit).thumb(t.c.line_strong).thumb_hover(t.c.hint);
+    col()
+        .key(key.to_owned())
+        .w_full()
+        .grow(1.0)
+        .shrink()
+        .min_h(0.0)
+        .scroll(ScrollSpec { stick_bottom: false })
+        .child(content)
+        .scroll_bar_styled(style)
+        .grow(1.0)
+        .shrink()
+        .min_h(0.0)
+}
+
+// ---- Buttons ------------------------------------------------------------------------------------
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind {
+    /// Filled ink: the one thing to do next.
+    Primary,
+    /// Everything else that is a button.
+    Secondary,
+    /// Text and icon only; the well shows on hover.
+    Quiet,
+}
+
+/// A button. Build with [`primary`], [`secondary`] or [`quiet`], then `.icon`, `.small`, and
+/// `.press`/`.press_tx`/`.busy`.
+pub struct Button {
+    label: String,
+    kind: Kind,
+    on: On,
+    icon: Option<&'static Icon>,
+    trailing: bool,
+    small: bool,
+    busy: bool,
+    disabled: bool,
+}
+
+pub fn primary(label: impl Into<String>) -> Button {
+    Button { label: label.into(), kind: Kind::Primary, on: On::Sheet, icon: None, trailing: false, small: false, busy: false, disabled: false }
+}
+
+pub fn secondary(label: impl Into<String>, on: On) -> Button {
+    Button { label: label.into(), kind: Kind::Secondary, on, icon: None, trailing: false, small: false, busy: false, disabled: false }
+}
+
+pub fn quiet(label: impl Into<String>) -> Button {
+    Button { label: label.into(), kind: Kind::Quiet, on: On::Sheet, icon: None, trailing: false, small: false, busy: false, disabled: false }
+}
+
+impl Button {
+    /// An icon before the label.
+    pub fn icon(mut self, i: &'static Icon) -> Self {
+        self.icon = Some(i);
+        self
+    }
+    /// An icon after the label (a forward arrow).
+    pub fn icon_end(mut self, i: &'static Icon) -> Self {
+        self.icon = Some(i);
+        self.trailing = true;
+        self
+    }
+    pub fn small(mut self) -> Self {
+        self.small = true;
+        self
+    }
+    /// Working: a spinner instead of the icon, and no press.
+    pub fn busy(mut self, busy: bool) -> Self {
+        self.busy = busy;
+        self
+    }
+
+    /// Shown but not usable yet; say nearby what would make it usable.
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    pub fn build(self, t: &Look) -> El {
+        let c = &t.c;
+        let (h, px, icon_size) = if self.small { (CONTROL_H_SMALL, space::M, ICON_SMALL) } else { (CONTROL_H, 16.0, ICON) };
+        let (fg, fill, hover, press) = match (self.kind, self.on) {
+            (Kind::Primary, _) => (c.on_ink, c.ink, c.ink_hover, c.ink_press),
+            (Kind::Secondary, On::Canvas) => (c.ink, c.sheet, c.sheet, c.well),
+            (Kind::Secondary, On::Sheet) => (c.ink, c.well, c.well_hover, c.well_press),
+            (Kind::Quiet, _) => (c.ink, c.well.alpha(0.0), c.well, c.well_press),
+        };
+        let mark = if self.busy {
+            Some(spinner(icon_size, fg, t))
+        } else {
+            self.icon.map(|i| glyph(i, icon_size, fg))
+        };
+        let label = text(self.label.clone()).font(ty::LABEL).color(fg).single_line();
+        let mut b = row()
+            .role("button")
+            .label(self.label)
+            .h(h)
+            .px(if self.kind == Kind::Quiet { space::M.min(px) } else { px })
+            .gap(space::S)
+            .center()
+            .self_start()
+            .radius(radius::CONTROL)
+            .fill(fill);
+        b = if self.trailing { b.child(label).children(mark) } else { b.children(mark).child(label) };
+        if self.kind == Kind::Secondary && self.on == On::Canvas {
+            b = lift(b.border(1.0, c.line), t, 0.8).hover_border(c.line_strong);
+        }
+        if self.busy {
+            return b.aria_disabled(true);
+        }
+        if self.disabled {
+            return b.opacity(0.4).aria_disabled(true);
+        }
+        b.focusable(true).hover_fill(hover).press_fill(press).focus_ring(2.0, 2.0, c.accent)
+    }
+}
+
+// ---- Fields -------------------------------------------------------------------------------------
+
+/// A field's frame: the well on a sheet, white with a hairline on the canvas; no border on the
+/// sheet; a cobalt ring while focused.
+fn field_frame(on: On, t: &Look) -> El {
+    let c = &t.c;
+    let e = col().w_full().radius(radius::CONTROL).focus_within_ring(2.0, 1.0, c.accent).clip_rounded(radius::CONTROL);
+    match on {
+        On::Sheet => e.fill(c.well),
+        On::Canvas => lift(e.fill(c.sheet).border(1.0, c.line), t, 0.6),
+    }
+}
+
+/// What Return in a field does.
+pub type Submit<S> = Box<dyn Fn(&mut S, &mut Tx)>;
+
+/// A one-line text field. The kit edits; we draw.
+pub struct Input<'a> {
+    edit: &'a TextEdit,
+    label: String,
+    placeholder: String,
+    on: On,
+    leading: Option<&'static Icon>,
+    trailing: Option<El>,
+}
+
+pub fn input<'a>(edit: &'a TextEdit, label: impl Into<String>, placeholder: impl Into<String>, on: On) -> Input<'a> {
+    Input { edit, label: label.into(), placeholder: placeholder.into(), on, leading: None, trailing: None }
+}
+
+impl Input<'_> {
+    pub fn leading(mut self, i: &'static Icon) -> Self {
+        self.leading = Some(i);
+        self
+    }
+    /// Something at the field's end, inside it (a send button).
+    pub fn trailing(mut self, e: El) -> Self {
+        self.trailing = Some(e);
+        self
+    }
+    pub fn build<S: 'static>(
+        self,
+        get: impl for<'b> Fn(&'b mut S) -> &'b mut TextEdit + 'static,
+        submit: Option<Submit<S>>,
+        t: &Look,
+    ) -> El {
+        let mut field = TextInput::new(self.edit)
+            .plain()
+            .width(None)
+            .height(CONTROL_H)
+            .text_style(ty::BODY)
+            .label(self.label)
+            .placeholder(self.placeholder)
+            .on_edit(get);
+        if let Some(i) = self.leading {
+            field = field.leading(glyph(i, ICON_SMALL, t.c.hint));
+        }
+        if let Some(f) = submit {
+            field = field.on_submit(move |s: &mut S, tx: &mut Tx| f(s, tx));
+        }
+        let pad_l = if self.leading.is_some() { 4.0 } else { 6.0 };
+        let mut frame = field_frame(self.on, t).child(
+            row()
+                .w_full()
+                .pl(pad_l)
+                .pr(if self.trailing.is_some() { 4.0 } else { 6.0 })
+                .gap(space::S)
+                .center_y()
+                .child(col().grow(1.0).shrink().min_w(0.0).child(field.build(&t.kit)))
+                .children(self.trailing),
+        );
+        frame = frame.min_h(CONTROL_H);
+        frame
+    }
+}
+
+/// A text area: the well, no border, a cobalt ring while focused.
+pub fn text_area<S: 'static>(
+    edit: &TextEdit,
+    label: &str,
+    placeholder: &str,
+    rows: usize,
+    get: impl for<'b> Fn(&'b mut S) -> &'b mut TextEdit + 'static,
+    t: &Look,
+) -> El {
+    field_frame(On::Sheet, t).padding(6.0).child(
+        TextArea::new(edit).plain().width(None).label(label.to_owned()).placeholder(placeholder.to_owned()).rows(rows).on_edit(get).build(&t.kit),
+    )
+}
+
+// ---- Choice -------------------------------------------------------------------------------------
+
+/// An answer option: a pill with a radio ring. At rest it is filled and outlined so it never
+/// blends into the sheet; picked, it turns cobalt and the ring fills with a check.
+pub fn choice(label: &str, picked: bool, t: &Look) -> El {
+    let c = &t.c;
+    let ring = if picked {
+        el().size(18.0, 18.0).radius(9.0).center().fill(c.accent).child(glyph(&icons::CHECK, ICON_SMALL - 2.0, c.sheet).icon_stroke_scale(1.4))
+    } else {
+        el().size(18.0, 18.0).radius(9.0).fill(c.sheet).border(1.5, c.line_strong)
+    };
+    let e = row()
+        .role("radio")
+        .label(label.to_owned())
+        .checked(picked)
+        .focusable(true)
+        .h(CONTROL_H)
+        .pl(10.0)
+        .pr(16.0)
+        .gap(10.0)
+        .center_y()
+        .radius(CONTROL_H / 2.0)
+        .child(ring)
+        .child(text(label.to_owned()).font(ty::LABEL).color(if picked { c.accent } else { c.ink }).single_line())
+        .focus_ring(2.0, 2.0, c.accent);
+    if picked {
+        e.fill(c.accent_tint).border(1.5, c.accent)
+    } else {
+        e.fill(c.well).border(1.0, c.line_strong).hover_fill(c.well_hover).hover_border(c.hint).press_fill(c.well_press)
+    }
+}
+
+// ---- Chips, rows, notices -----------------------------------------------------------------------
+
+/// A status chip: tinted, fully round, 24 high. Says something; never pressable.
+pub fn chip(label: &str, tone: Tone, i: Option<&'static Icon>, t: &Look) -> El {
+    let tint = tone.tint(t);
+    row()
+        .h(CHIP_H)
+        .px(if i.is_some() { 8.0 } else { 10.0 })
+        .gap(5.0)
+        .center_y()
+        .self_start()
+        .radius(CHIP_H / 2.0)
+        .fill(tint.bg)
+        .children(i.map(|i| glyph(i, ICON_SMALL, tint.fg)))
+        .child(text(label.to_owned()).font(ty::META_STRONG).color(tint.fg).single_line())
+}
+
+/// Something is happening: a turning ring in a colour.
+pub fn spinner(size: f32, color: Color, t: &Look) -> El {
+    el().size(size, size).center().a11y_hidden().child(Loader::new().size(size - 2.0).color(color).build(&t.kit))
+}
+
+/// A small status: an icon (or a spinner while busy) and a few words, in a tone.
+pub fn status(tone: Tone, busy: bool, i: &'static Icon, label: &str, t: &Look) -> El {
+    let fg = if tone == Tone::Quiet { t.c.ink_2 } else { tone.tint(t).fg };
+    let mark = if busy { spinner(ICON_SMALL, fg, t) } else { glyph(i, ICON_SMALL, fg) };
+    row().gap(6.0).center_y().min_w(0.0).shrink().child(el().size(ICON_SMALL, ICON_SMALL).center().child(mark)).child(line(label, ty::META_STRONG, fg))
+}
+
+/// A list row: the well on hover; selected, the well and a cobalt bar at the start.
+pub fn list_row(selected: bool, t: &Look) -> El {
+    let c = &t.c;
+    let r = row().w_full().radius(radius::CONTROL).focusable(true).focus_ring(2.0, 0.0, c.accent).press_fill(c.well_press);
+    if selected {
+        r.fill(c.well).hover_fill(c.well).child(el().absolute(0.0, 10.0).w(3.0).h(20.0).radius(1.5).fill(c.accent).a11y_hidden())
+    } else {
+        r.fill(c.well.alpha(0.0)).hover_fill(c.well)
+    }
+}
+
+/// A rounded square holding a mark: a step's product, the question's icon.
+pub fn tile(content: El, size: f32, fill: Color) -> El {
+    el().size(size, size).radius(radius::CONTROL).center().fill(fill).a11y_hidden().child(content)
+}
+
+/// A number in a tinted chip: a score in a list.
+pub fn figure_chip(figure: String, tone: Tone, t: &Look) -> El {
+    let tint = tone.tint(t);
+    el().h(CHIP_H).min_w(40.0).px(space::S).center().radius(CHIP_H / 2.0).fill(tint.bg).child(text(figure).font(ty::FIGURE).color(tint.fg))
+}
+
+/// How full something is, as a short bar: the score out of five.
+pub fn meter(fraction: f32, tone: Tone, t: &Look) -> El {
+    const W: f32 = 132.0;
+    el().w(W).h(6.0).radius(3.0).fill(t.c.well).a11y_hidden().child(el().w(W * fraction.clamp(0.0, 1.0)).h(6.0).radius(3.0).fill(tone.tint(t).fg))
+}
+
+/// A number in a small cobalt circle, for an ordered list.
+pub fn count_dot(n: usize, t: &Look) -> El {
+    el().size(24.0, 24.0).radius(12.0).center().fill(t.c.accent_tint).a11y_hidden().child(text(n.to_string()).font(ty::META_STRONG).color(t.c.accent))
+}
+
+/// A spinner in a well circle, where a notice's icon would be.
+pub fn busy_dot(t: &Look) -> El {
+    el().size(36.0, 36.0).radius(18.0).center().fill(t.c.well).child(spinner(ICON, t.c.ink_2, t))
+}
+
+/// The sidebar: the rail tone with a hairline on its inner edge.
+pub fn rail(t: &Look) -> El {
+    col().h_full().fill(t.c.rail).border_sides([0.0, 1.0, 0.0, 0.0], t.c.line)
+}
+
+/// A sidebar item. Selected, it is a raised tab (white with a soft lift in light, the well in
+/// dark) with the cobalt bar; at rest, the rail darkens on hover.
+pub fn rail_item(selected: bool, t: &Look) -> El {
+    let c = &t.c;
+    let r = row().w_full().radius(radius::CONTROL).focusable(true).focus_ring(2.0, 0.0, c.accent);
+    if selected {
+        let tab = if t.dark { r.fill(c.well) } else { lift(r.fill(c.sheet), t, 0.7) };
+        tab.child(el().absolute(0.0, 10.0).w(3.0).h(20.0).radius(1.5).fill(c.accent).a11y_hidden())
+    } else {
+        r.fill(c.rail.alpha(0.0)).hover_fill(c.rail_hover).press_fill(c.well_press)
+    }
+}
+
+/// An icon in a tinted circle.
+pub fn icon_dot(i: &'static Icon, tone: Tone, t: &Look) -> El {
+    let tint = tone.tint(t);
+    el().size(36.0, 36.0).radius(18.0).center().fill(tint.bg).child(glyph(i, ICON, tint.fg))
+}
+
+/// A notice: an icon in a tinted circle, a title, words, and optional actions. No box of its own;
+/// it sits on whatever surface holds it.
+pub fn notice(i: &'static Icon, tone: Tone, title: &str, about: Option<String>, actions: Option<El>, t: &Look) -> El {
+    row()
+        .role(if matches!(tone, Tone::Bad) { "alert" } else { "status" })
+        .w_full()
+        .gap(14.0)
+        .items_start()
+        .child(icon_dot(i, tone, t))
+        .child(
+            col()
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .gap(2.0)
+                .pt(7.0)
+                .child(words(title, ty::BODY_STRONG, t.c.ink))
+                .children(about.map(|a| body_2(a, t)))
+                .children(actions.map(|a| a.mt(space::M))),
+        )
+}
+
+/// A rounded square with the company's first letter, its colour picked from a small palette by
+/// a hash of the name, so the same employer always looks the same.
+pub fn employer_tile(name: &str, size: f32, t: &Look) -> El {
+    const LIGHT: [(&str, &str); 6] =
+        [("#E3ECFB", "#2A4FA8"), ("#E4F2E9", "#1E6B45"), ("#FBEBDD", "#94501C"), ("#F1E6F7", "#6E3A8C"), ("#E2F1F2", "#1D6A70"), ("#F6E5E8", "#9A3348")];
+    const DARK: [(&str, &str); 6] =
+        [("#22304D", "#A9C1FF"), ("#1F3528", "#94D8AE"), ("#3B2C1F", "#F0BE91"), ("#33263D", "#D5B1EA"), ("#1C3436", "#8FD3D8"), ("#3A2228", "#F0A9B7")];
+    let trimmed = name.trim();
+    let letter = trimmed.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "?".into());
+    let hash = trimmed.to_lowercase().bytes().fold(2166136261u32, |h, b| (h ^ b as u32).wrapping_mul(16777619));
+    let (bg, fg) = if t.dark { DARK } else { LIGHT }[hash as usize % 6];
+    el().size(size, size)
+        .radius(if size >= 40.0 { 12.0 } else { radius::CONTROL - 2.0 })
+        .center()
+        .fill(hex(bg))
+        .a11y_hidden()
+        .child(text(letter).font(TextStyle::new((size * 0.44).round(), 620.0)).color(hex(fg)))
+}
+
+/// A small square with a letter, for a brand whose mark the app does not carry.
+pub fn letter_mark(letter: char, size: f32, t: &Look) -> El {
+    el().size(size, size)
+        .radius((size * 0.28).round())
+        .center()
+        .fill(t.c.well_hover)
+        .a11y_hidden()
+        .child(text(letter.to_string()).font(TextStyle::new((size * 0.62).round(), 700.0)).color(t.c.ink_2))
+}
+
+/// What an empty screen says: an icon, what goes here, how it gets here, and the next step.
+pub fn empty_state(i: &'static Icon, title: &str, about: &str, action: Option<El>, t: &Look) -> El {
+    col()
+        .key("empty")
+        .w_full()
+        .max_w(420.0)
+        .self_center()
+        .items_center()
+        .gap(space::S)
+        .py(space::XL)
+        .child(el().size(56.0, 56.0).radius(18.0).center().fill(t.c.sheet).child(glyph(i, ICON, t.c.ink_2)).mb(space::S))
+        .child(words(title, ty::SECTION, t.c.ink).align(rune::Align::Center))
+        .child(words(about, ty::BODY, t.c.ink_2).align(rune::Align::Center))
+        .children(action.map(|a| a.self_center().mt(space::M)))
+}
+
+/// A screen's title, a sentence saying what it is for, and its actions on the right.
+pub fn page_header(title: &str, about: &str, actions: Option<El>, t: &Look) -> El {
+    col()
+        .key("page-header")
+        .w_full()
+        .gap(6.0)
+        .child(
+            row()
+                .w_full()
+                .gap(space::L)
+                .center_y()
+                .child(words(title, ty::TITLE, t.c.ink).role("heading").level(1).grow(1.0).shrink())
+                .children(actions),
+        )
+        .child(words(about, ty::BODY, t.c.ink_2))
+}
+
+/// A section: a title, an optional line saying what it is for, then its content. Separated
+/// from the one before by space, not a box.
+pub fn section(key: &str, title: &str, about: Option<&str>, content: El, t: &Look) -> El {
+    col()
+        .key(key.to_owned())
+        .w_full()
+        .gap(space::M)
+        .child(col().w_full().gap(4.0).child(heading(title, t)).children(about.map(|a| meta(a, t))))
+        .child(content)
+}
+
+// ---- Brands -------------------------------------------------------------------------------------
+
+/// A product the app names by its mark: where a job came from, or what a setup step uses.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Brand {
+    LinkedIn,
+    Indeed,
+    Greenhouse,
+    Lever,
+    Ashby,
+    Workable,
+    SmartRecruiters,
+    Recruitee,
+    ChatGpt,
+    Chrome,
+}
+
+impl Brand {
+    pub fn name(self) -> &'static str {
+        match self {
+            Brand::LinkedIn => "LinkedIn",
+            Brand::Indeed => "Indeed",
+            Brand::Greenhouse => "Greenhouse",
+            Brand::Lever => "Lever",
+            Brand::Ashby => "Ashby",
+            Brand::Workable => "Workable",
+            Brand::SmartRecruiters => "SmartRecruiters",
+            Brand::Recruitee => "Recruitee",
+            Brand::ChatGpt => "ChatGPT",
+            Brand::Chrome => "Chrome",
+        }
+    }
+
+    /// The job sites, matched on a name as `Job.source` writes it.
+    pub fn job_site(name: &str) -> Option<Brand> {
+        let n: String = name.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase();
+        [Brand::LinkedIn, Brand::Indeed, Brand::Greenhouse, Brand::Lever, Brand::Ashby, Brand::Workable, Brand::SmartRecruiters, Brand::Recruitee]
+            .into_iter()
+            .find(|b| n == b.name().to_lowercase())
+    }
+
+    /// The job site a link is on, from its host (and Greenhouse's embed parameter).
+    pub fn from_url(url: &str) -> Option<Brand> {
+        let rest = url.split("://").nth(1).unwrap_or(url);
+        let host = rest.split(['/', '?', '#']).next().unwrap_or_default().to_lowercase();
+        let on = |domain: &str| host == domain || host.ends_with(&format!(".{domain}"));
+        Some(match () {
+            _ if on("linkedin.com") => Brand::LinkedIn,
+            _ if on("indeed.com") => Brand::Indeed,
+            _ if on("greenhouse.io") || rest.contains("gh_jid=") => Brand::Greenhouse,
+            _ if on("lever.co") => Brand::Lever,
+            _ if on("ashbyhq.com") => Brand::Ashby,
+            _ if on("workable.com") => Brand::Workable,
+            _ if on("smartrecruiters.com") => Brand::SmartRecruiters,
+            _ if on("recruitee.com") => Brand::Recruitee,
+            _ => return None,
+        })
+    }
+}
+
+/// The ChatGPT mark, for a button that signs in with it (it takes the button's text colour).
+pub const CHATGPT: &Icon = &icons::brand::OPENAI;
+
+/// A brand's mark at `size`: the Simple Icons mark in the brand's colour where the set has it,
+/// otherwise a neutral square with its first letter. Never a redrawn logo.
+pub fn brand_mark(b: Brand, size: f32, t: &Look) -> El {
+    let (mark, light, dark): (&'static Icon, &str, &str) = match b {
+        Brand::Indeed => (&icons::brand::INDEED, "#003A9B", "#8FB0FF"),
+        Brand::Greenhouse => (&icons::brand::GREENHOUSE, "#24A47F", "#4CC59F"),
+        Brand::Chrome => (&icons::brand::GOOGLECHROME, "#4285F4", "#7DA9F7"),
+        // OpenAI shows its mark in black or white, so it takes the ink.
+        Brand::ChatGpt => return glyph(&icons::brand::OPENAI, size, t.c.ink),
+        other => return letter_mark(other.name().chars().next().unwrap_or('?'), size, t),
+    };
+    glyph(mark, size, hex(if t.dark { dark } else { light }))
+}
+
+// ---- The app's mark -----------------------------------------------------------------------------
+
+thread_local! {
+    static MARK: OnceCell<Pixels> = const { OnceCell::new() };
+}
+
+/// The app's own mark (`assets/icon.png`, decoded at 96 px ahead of time).
+pub fn app_mark(size: f32) -> El {
+    let px = MARK.with(|m| m.get_or_init(|| Pixels::from_rgba(96, 96, include_bytes!("assets/mark-96.rgba").to_vec())).clone());
+    el().size(size, size).pixels(&px).a11y_hidden()
+}
+
+/// "2026-12-07" as "7 Dec".
+pub fn short_date(date: &str) -> String {
+    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let mut parts = date.split('-');
+    let (_, Some(m), Some(d)) = (parts.next(), parts.next(), parts.next()) else { return date.to_owned() };
+    match (m.parse::<usize>(), d.parse::<u32>()) {
+        (Ok(m @ 1..=12), Ok(d)) => format!("{d} {}", MONTHS[m - 1]),
+        _ => date.to_owned(),
+    }
+}

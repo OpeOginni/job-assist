@@ -224,6 +224,47 @@ impl Client {
         v["id"].as_str().map(str::to_owned).ok_or_else(|| format!("No session id in {v}"))
     }
 
+    pub fn delete_session(&self, session: &str) -> Result<(), String> {
+        self.delete(&format!("/api/session/{session}")).map(|_| ())
+    }
+
+    /// Stop whatever the assistant is doing in a session.
+    pub fn interrupt(&self, session: &str) -> Result<(), String> {
+        self.post(&format!("/api/session/{session}/interrupt"), json!({})).map(|_| ())
+    }
+
+    /// Every top-level conversation in this app's data folder, and no other folder: with
+    /// `JSA_SHARED_LOGIN` the server holds the developer's other projects too.
+    pub fn list_sessions(&self) -> Result<Vec<String>, String> {
+        let mut ids = Vec::new();
+        let mut cursor: Option<String> = None;
+        loop {
+            let request = self.http.get(format!("{}/api/session", self.base)).header("Authorization", &self.auth).header("x-opencode-directory", &self.dir);
+            let request = match &cursor {
+                Some(c) => request.query("cursor", c),
+                None => request.query("directory", &self.dir).query("parentID", "null").query("limit", "200"),
+            };
+            let mut response = request.call().map_err(|e| e.to_string())?;
+            let status = response.status().as_u16();
+            let page: Value = response.body_mut().read_json().map_err(|e| e.to_string())?;
+            if status >= 400 {
+                return Err(format!("GET /api/session failed ({status}): {page}"));
+            }
+            let items = page["data"].as_array().cloned().unwrap_or_default();
+            // The filter is checked again here, so a server that ignored it deletes nothing else.
+            ids.extend(
+                items
+                    .iter()
+                    .filter(|s| s["location"]["directory"] == self.dir.as_str() && s["parentID"].is_null())
+                    .filter_map(|s| s["id"].as_str().map(str::to_owned)),
+            );
+            match page["cursor"]["next"].as_str() {
+                Some(next) if !items.is_empty() => cursor = Some(next.to_owned()),
+                _ => return Ok(ids),
+            }
+        }
+    }
+
     pub fn prompt(&self, session: &str, text: &str, skill: &str) -> Result<(), String> {
         self.post(&format!("/api/session/{session}/prompt"), json!({ "text": text, "skills": [{ "id": skill }] })).map(|_| ())
     }

@@ -18,6 +18,7 @@ fn main() {
     let _ = rune::set_app_icon(include_bytes!("../../assets/icon.png").as_slice());
     let mut spec = AppSpec::new(paths::APP_NAME, (1080.0, 760.0), || State::new(None), ui::view);
     spec.min_size = Some((860.0, 560.0));
+    spec.scenes = ui::scenes::SCENES;
     let app = App::new(spec);
     let handle = app.handle();
     let for_state = handle.clone();
