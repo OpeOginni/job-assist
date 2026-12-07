@@ -6,6 +6,12 @@
 //! XDG variables at its own folders, and OpenCode passes its environment on to the helper, so the
 //! helper is given the person's own folders back. It then finds the relay and pairing the person's
 //! browser extension already uses.
+//!
+//! Nothing of Browse's is left running by the app on quit. `browse status` is a short command, and
+//! `browse mcp` is OpenCode's child on a pipe: it ends when OpenCode is stopped (`opencode::Server`
+//! is dropped) and its stdin closes. The relay it talks to is the person's own, shared with any
+//! other agent they set Browse up for, so the app never stops it; Browse has no command that stops
+//! the relay short of uninstalling. The extension's native host belongs to Chrome.
 
 use std::path::PathBuf;
 use std::process::Command;

@@ -10,6 +10,8 @@
 //   submitAllowed  true once the person chose "Submit it for me". Before that, anything that can send a form is
 //                  refused. After it, only the submit click goes through and nothing can change the filled values.
 //
+// In an applying session the agent may write one file: jobs/<jobID>/application.json. Every other edit is refused.
+//
 // Browse tools arrive here as browse_<tool> (direct calls and calls nested in Code Mode alike). Every tool not
 // listed below is refused, so a new Browse tool stays shut until someone decides where it belongs.
 // Runs inside the opencode binary's Bun with Node built-ins only.
@@ -83,6 +85,13 @@ const sameUrl = (a, b) => {
     return false
   }
 }
+
+// A job id is one folder name, as the app's `paths::job_id_ok`: not empty, not hidden, no separators.
+const jobIdOk = (id) => typeof id === "string" && id !== "" && !id.startsWith(".") && !/[\/\\:\0]/.test(id)
+
+// Tools that write files, and where each names its file.
+const EDITS = { edit: "filePath", write: "filePath", multiedit: "filePath" }
+const PATCHES = new Set(["patch", "apply_patch"])
 
 const inside = (dir, file) => {
   const rel = relative(dir, file)
@@ -189,7 +198,7 @@ export default {
       const meta = session?.metadata
       const jobID = meta?.jobID
       if (jobID === undefined && meta?.kind === "find" && Array.isArray(meta.hosts) && meta.hosts.length > 0) return decideFind(tool, input, meta.hosts)
-      if (typeof jobID !== "string" || !/^[A-Za-z0-9_-]+$/.test(jobID) || typeof meta.applyUrl !== "string")
+      if (!jobIdOk(jobID) || typeof meta.applyUrl !== "string")
         return "The browser is only available in an application session started by the app."
       const approved = meta.submitAllowed === true
       const root = session?.location?.directory
@@ -282,7 +291,29 @@ export default {
       return "This browser action is not available while applying."
     }
 
+    // An applying session writes only its own job's record, however the path is spelled.
+    const decideEdit = (tool, input, session) => {
+      const meta = session?.metadata
+      if (meta?.jobID === undefined) return true
+      const jobID = meta.jobID
+      const root = session?.location?.directory
+      const only = `Write only jobs/${jobID}/application.json.`
+      if (!jobIdOk(jobID) || !root) return only
+      if (PATCHES.has(tool)) return only
+      const path = input[EDITS[tool]]
+      if (typeof path !== "string" || path.includes("\0")) return only
+      return resolve(root, path) === resolve(root, "jobs", jobID, "application.json") || only
+    }
+
     await ctx.tool.hook("execute.before", async (event) => {
+      if (EDITS[event.tool] || PATCHES.has(event.tool)) {
+        const input = event.input && typeof event.input === "object" ? event.input : {}
+        const session = await ctx.session.get({ sessionID: event.sessionID }).catch(() => null)
+        const verdict = decideEdit(event.tool, input, session)
+        log({ sessionID: event.sessionID, tool: event.tool, path: input[EDITS[event.tool]], verdict: verdict === true ? "allowed" : "refused" })
+        if (verdict !== true) throw new Error(`Refused by the app: ${verdict}`)
+        return
+      }
       if (!event.tool.startsWith("browse_")) return
       const tool = event.tool.slice("browse_".length)
       const input = event.input && typeof event.input === "object" ? event.input : (event.input = {})

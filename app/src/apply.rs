@@ -30,17 +30,29 @@ pub struct Shown {
     pub shot: Option<Pixels>,
 }
 
-/// Why filling or sending did not finish. `setup`: the browser extension is not connected, so
-/// the fix is in Setup.
+/// Why filling or sending did not finish, and at which step. `setup`: the browser extension is
+/// not connected, so the fix is in Setup.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Failed {
     pub job_id: String,
     pub problem: String,
     pub setup: bool,
+    pub step: Step,
+}
+
+impl Failed {
+    /// The notice's title, in the words of the step that stopped.
+    pub fn title(&self) -> &'static str {
+        match self.step {
+            Step::Fill => "Filling the form did not finish",
+            Step::HandOver => "Opening the form for you did not finish",
+            Step::Submit => "Submitting the form did not finish",
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Step {
+pub enum Step {
     Fill,
     HandOver,
     Submit,
@@ -102,6 +114,21 @@ pub fn read_application(dir: &Path) -> Result<Application, String> {
     Ok(app)
 }
 
+/// The job was sent, or its record says so: nothing more is filled, prepared or sent for it.
+pub fn already_sent(paths: &Paths, job_id: &str) -> bool {
+    paths.load_job(job_id).is_ok_and(|job| job.status == "sent")
+        || read_json::<Application>(&paths.job_dir(job_id).join("application.json")).is_ok_and(|app| app.state == "submitted")
+}
+
+/// Refuses a step for a sent job, saying why. True when refused.
+fn refuse_sent(s: &mut State, job_id: &str) -> bool {
+    let sent = already_sent(&s.paths, job_id);
+    if sent {
+        s.error = Some("This application was already sent.".into());
+    }
+    sent
+}
+
 /// Whether the job can be filled now: checked documents, not sent, nothing running.
 pub fn can_fill(s: &State, job: &crate::store::Job) -> bool {
     job.status != "sent" && s.run_for(&job.id).is_none() && !shown(s, &job.id).is_some_and(|a| a.state == "submitted") && has_documents(&s.paths.job_dir(&job.id))
@@ -114,7 +141,7 @@ pub fn shown<'a>(s: &'a State, job_id: &str) -> Option<&'a Application> {
 
 /// Starts filling the job's application form in the person's browser.
 pub fn start_fill(s: &mut State, job_id: &str) {
-    if s.run_for(job_id).is_some() {
+    if s.run_for(job_id).is_some() || refuse_sent(s, job_id) {
         return;
     }
     if !has_documents(&s.paths.job_dir(job_id)) {
@@ -126,7 +153,7 @@ pub fn start_fill(s: &mut State, job_id: &str) {
 
 /// "I'll submit it myself": the tab comes to the front and the person sends it. Never approves.
 pub fn hand_over(s: &mut State, job_id: &str) {
-    if s.run_for(job_id).is_none() {
+    if s.run_for(job_id).is_none() && !refuse_sent(s, job_id) {
         start(s, job_id, Step::HandOver);
     }
 }
@@ -134,7 +161,7 @@ pub fn hand_over(s: &mut State, job_id: &str) {
 /// "Submit it for me": refused while anything is left for the person; otherwise the app marks
 /// the conversation approved and the agent clicks submit once.
 pub fn approve_and_submit(s: &mut State, job_id: &str) {
-    if s.run_for(job_id).is_some() {
+    if s.run_for(job_id).is_some() || refuse_sent(s, job_id) {
         return;
     }
     let app = match read_application(&s.paths.job_dir(job_id)) {
@@ -151,32 +178,41 @@ pub fn approve_and_submit(s: &mut State, job_id: &str) {
     start(s, job_id, Step::Submit);
 }
 
-/// "I submitted it": the person sent the form in Chrome and says so.
+/// "I submitted it": the person sent the form in Chrome and says so. A second press does nothing.
 pub fn mark_sent(s: &mut State, job_id: &str) {
-    if s.run_for(job_id).is_some() {
+    if s.run_for(job_id).is_some() || already_sent(&s.paths, job_id) {
         return;
     }
-    if let Err(e) = record_sent(&s.paths, job_id, "person") {
-        s.error = Some(format!("Could not record that you sent it: {e}"));
+    s.apply_failed.retain(|f| f.job_id != job_id);
+    match record_sent(&s.paths, job_id, "person") {
+        // On screen at once, so the buttons that sent it are gone before the next press.
+        Ok(()) => {
+            let sent = read_json::<Application>(&s.paths.job_dir(job_id).join("application.json"));
+            if let (Ok(app), Some(shown)) = (sent, s.application.as_mut().filter(|a| a.job_id == job_id)) {
+                shown.app = app;
+            }
+        }
+        Err(e) => s.error = Some(format!("Could not record that you sent it: {e}")),
     }
     s.reload_jobs();
     show(s, job_id);
 }
 
 /// Marks the application submitted: who and when in `application.json`, `What was sent.txt`,
-/// and the job's status. Nothing when the job is gone.
+/// and the job's status. `by` is the app's own knowledge of who sent it, never the agent's.
+/// Nothing when the job is gone, and nothing again when it is already recorded as sent.
 pub fn record_sent(paths: &Paths, job_id: &str, by: &str) -> Result<(), String> {
-    paths.load_job(job_id)?;
+    if paths.load_job(job_id)?.status == "sent" {
+        return Ok(());
+    }
     let dir = paths.job_dir(job_id);
     let file = dir.join("application.json");
     let mut value: Value = read_json(&file)?;
     let Some(map) = value.as_object_mut() else { return Err("The record of the form is not usable.".into()) };
     map.insert("state".into(), json!("submitted"));
-    if !map.get("submitted_by").and_then(Value::as_str).is_some_and(|b| b == "person" || b == "assistant") {
-        map.insert("submitted_by".into(), json!(by));
-    }
+    map.insert("submitted_by".into(), json!(by));
     map.insert("submitted_at".into(), json!(chrono::Local::now().format("%Y-%m-%d %H:%M").to_string()));
-    let who = if map["submitted_by"] == "assistant" { "Submitted by the assistant" } else { "Submitted by you" };
+    let who = if by == "assistant" { "Submitted by the assistant" } else { "Submitted by you" };
     write_json_in_place(&file, &value)?;
     write_what_was_sent(&dir)?;
     paths.update_job(job_id, |job| {
@@ -229,6 +265,10 @@ fn finish(s: &mut State, job_id: &str, step: Step, result: Outcome) {
         return;
     };
     match result {
+        // Only sending records a send. `settle` already refuses a fill that says so.
+        Ok(app) if app.state == "submitted" && step == Step::Fill => {
+            s.apply_failed.push(Failed { job_id: job_id.to_owned(), problem: FILL_SAID_SENT.into(), setup: false, step });
+        }
         Ok(app) if app.state == "submitted" => {
             let by = if step == Step::Submit { "assistant" } else { "person" };
             if let Err(e) = record_sent(&s.paths, job_id, by) {
@@ -249,7 +289,7 @@ fn finish(s: &mut State, job_id: &str, step: Step, result: Outcome) {
                 }
             }
         }
-        Err((problem, setup)) => s.apply_failed.push(Failed { job_id: job_id.to_owned(), problem, setup }),
+        Err((problem, setup)) => s.apply_failed.push(Failed { job_id: job_id.to_owned(), problem, setup, step }),
     }
     s.reload_jobs();
     if s.selected.as_deref() == Some(job_id) {
@@ -271,7 +311,7 @@ impl Work {
     fn run(&self, step: Step, session: &str) -> Outcome {
         match step {
             Step::Fill => self.fill(),
-            Step::HandOver => self.step(session, "Step: hand over."),
+            Step::HandOver => self.hand_over(session),
             Step::Submit => self.submit(session),
         }
     }
@@ -285,17 +325,12 @@ impl Work {
     }
 
     fn fill(&self) -> Outcome {
-        if let BrowseStatus::Missing | BrowseStatus::NotConnected { .. } = browse::status() {
-            return Err((
-                "Chrome is not connected to the app, so the assistant cannot open the form. Open Setup and connect the browser extension, then try again.".into(),
-                true,
-            ));
-        }
-        let job = self.paths.load_job(&self.id).map_err(|_| ("The job is gone.".to_owned(), false))?;
-        let url = if job.apply_url.trim().is_empty() { job.url.trim().to_owned() } else { job.apply_url.trim().to_owned() };
-        if !(url.starts_with("https://") || url.starts_with("http://")) {
+        connected()?;
+        let job = self.paths.load_job(&self.id).map_err(|_| gone())?;
+        let address = if job.apply_url.trim().is_empty() { &job.url } else { &job.apply_url };
+        let Some(url) = crate::state::job_url(address) else {
             return Err(("This job has no link to an application form.".into(), false));
-        }
+        };
         let fail = |e: String| (e, false);
         let session = self
             .client
@@ -308,51 +343,179 @@ impl Work {
         }).is_err()
         {
             let _ = self.client.delete_session(&session);
-            return Err(("The job is gone.".into(), false));
+            return Err(gone());
         }
         // The last fill's record is not this fill's.
         let _ = std::fs::remove_file(self.dir().join("application.json"));
         let _ = std::fs::remove_file(self.dir().join("application.png"));
-        self.step(&session, &format!("Step: fill. Job folder: jobs/{}/. Application address: {url}", self.id))
-    }
-
-    fn submit(&self, session: &str) -> Outcome {
-        self.approve(session, true).map_err(|e| (format!("The app could not approve sending: {e}"), false))?;
-        let result = self.step(session, "Step: submit.");
-        // Approval is for one send: whatever happened, the gate shuts again.
-        let _ = self.approve(session, false);
+        let result = self.step(&session, Step::Fill, &format!("Step: fill. Job folder: jobs/{}/. Application address: {url}", self.id), None);
+        // Deleted while the form was being filled: its conversation goes too.
+        if self.gone() {
+            let _ = self.client.delete_session(&session);
+        }
         result
     }
 
-    /// Sets `submitAllowed` on the conversation, through the server API only the app can use.
-    fn approve(&self, session: &str, allowed: bool) -> Result<(), String> {
-        let path = format!("/api/session/{session}");
-        let mut metadata = self.client.get(&path)?["metadata"].clone();
-        if metadata["jobID"] != self.id.as_str() {
-            return Err("this conversation is not this job's".into());
+    fn hand_over(&self, session: &str) -> Outcome {
+        connected()?;
+        let before = self.snapshot()?;
+        // Never handed over with sending approved.
+        self.shut(session)?;
+        self.step(session, Step::HandOver, "Step: hand over.", Some(&before))
+    }
+
+    fn submit(&self, session: &str) -> Outcome {
+        connected()?;
+        let before = self.snapshot()?;
+        if self.gone() {
+            return Err(gone());
         }
-        metadata["submitAllowed"] = json!(allowed);
-        self.client.patch(&path, json!({ "metadata": metadata }))?;
-        if self.client.get(&path)?["metadata"]["submitAllowed"] != allowed {
-            return Err("the change did not stick".into());
-        }
-        Ok(())
+        // Approval is for one send: whatever happens from here, even a panic, the gate shuts again.
+        let mut gate = Gate { work: self, session, open: true };
+        set_submit_allowed(&self.client, &self.id, session, true).map_err(|e| (format!("The app could not approve sending: {e}"), false))?;
+        let result = self.step(session, Step::Submit, "Step: submit.", Some(&before));
+        gate.open = false;
+        self.shut(session)?;
+        result.map_err(|(e, setup)| {
+            // It may have gone: never back to "filled", where it could be approved again.
+            let mut failed = before.clone();
+            failed["state"] = json!("failed");
+            let _ = write_json_in_place(&self.dir().join("application.json"), &failed);
+            (format!("{e} {CHECK_CHROME}"), setup)
+        })
+    }
+
+    /// The reviewed record, before a step that must not change it.
+    fn snapshot(&self) -> Result<Value, (String, bool)> {
+        read_json(&self.dir().join("application.json")).map_err(|_| ("Fill the application form first.".to_owned(), false))
+    }
+
+    /// Closes the submit gate. When it cannot be closed, the conversation is no longer this job's
+    /// applying conversation, so nothing can be sent through it again.
+    fn shut(&self, session: &str) -> Result<(), (String, bool)> {
+        set_submit_allowed(&self.client, &self.id, session, false).map_err(|e| {
+            let _ = self.paths.update_job(&self.id, |job| {
+                if job.apply_session == session {
+                    job.apply_session.clear();
+                }
+            });
+            (format!("The app could not close sending again ({e}). Check the form in Chrome, then fill it again."), false)
+        })
     }
 
     /// One step of `ja-apply` in the job's applying conversation, then its record.
-    fn step(&self, session: &str, text: &str) -> Outcome {
+    fn step(&self, session: &str, step: Step, text: &str, before: Option<&Value>) -> Outcome {
         let fail = |e: String| (e, false);
         (self.on_session)(session.to_owned());
         let text = if text.contains("jobs/") { text.to_owned() } else { format!("{text} Job folder: jobs/{}/.", self.id) };
+        if self.gone() {
+            return Err(gone());
+        }
         self.client.prompt(session, &text, SKILL).map_err(fail)?;
         self.client.wait(session).map_err(fail)?;
-        if self.client.outcome(session).map_err(fail)? != "succeeded" {
+        let stopped = self.client.outcome(session).map_err(fail)? != "succeeded";
+        if self.gone() {
+            return Err(gone());
+        }
+        if stopped && step != Step::Submit {
             return Err(fail("The assistant stopped before it finished. Please try again.".into()));
         }
-        if self.gone() {
-            return Err(fail("The job is gone.".into()));
+        settle(&self.dir(), step, before)
+    }
+}
+
+/// Closes the submit gate when dropped while open: a panic or an early return in `submit`.
+struct Gate<'a> {
+    work: &'a Work,
+    session: &'a str,
+    open: bool,
+}
+
+impl Drop for Gate<'_> {
+    fn drop(&mut self) {
+        if self.open {
+            let _ = self.work.shut(self.session);
         }
-        read_application(&self.dir()).map_err(fail)
+    }
+}
+
+fn gone() -> (String, bool) {
+    ("The job is gone.".into(), false)
+}
+
+/// The browser extension is connected, or the way to Setup.
+fn connected() -> Result<(), (String, bool)> {
+    match browse::status() {
+        BrowseStatus::Connected => Ok(()),
+        _ => Err(("Chrome is not connected to the app, so the assistant cannot reach the form. Open Setup and connect the browser extension, then try again.".into(), true)),
+    }
+}
+
+const FILL_SAID_SENT: &str = "The assistant said the form was sent while it was only meant to fill it. Nothing was recorded as sent. Check the form in Chrome, then fill it again.";
+const SUBMIT_UNCLEAR: &str = "The assistant did not say whether the form was sent.";
+/// After a submit that did not finish: the form may have gone, so never simply again.
+const CHECK_CHROME: &str = "Check the form in Chrome before trying again, and use \u{201C}I submitted it\u{201D} if it went.";
+
+/// The record a step leaves. A fill's record is the agent's own, but it never says "sent". After
+/// handing over or submitting, the reviewed values stay as they were (`before`): the agent only
+/// adds the state and what the page said.
+fn settle(dir: &Path, step: Step, before: Option<&Value>) -> Outcome {
+    let file = dir.join("application.json");
+    let Some(before) = before else {
+        let app = read_application(dir).map_err(|e| (e, false))?;
+        if app.state == "submitted" {
+            let mut value: Value = read_json(&file).map_err(|e| (e, false))?;
+            value["state"] = json!("failed");
+            write_json_in_place(&file, &value).map_err(|e| (e, false))?;
+            return Err((FILL_SAID_SENT.into(), false));
+        }
+        return Ok(app);
+    };
+    let after: Value = read_json(&file).unwrap_or(Value::Null);
+    let said = after["state"].as_str().unwrap_or_default();
+    let state = match (step, said) {
+        (Step::Submit, "submitted" | "failed") | (Step::HandOver, "handed_over" | "submitted" | "failed") => said,
+        // Unknown whether it went: `submit` marks the record failed.
+        (Step::Submit, _) => return Err((SUBMIT_UNCLEAR.into(), false)),
+        // The form is open for the person whatever the agent wrote.
+        _ => "handed_over",
+    };
+    let mut kept = before.clone();
+    kept["state"] = json!(state);
+    if let Some(c) = after.get("confirmation").filter(|c| !c.is_null()) {
+        kept["confirmation"] = c.clone();
+    }
+    write_json_in_place(&file, &kept).map_err(|e| (e, false))?;
+    read_application(dir).map_err(|e| (e, false))
+}
+
+/// Sets `submitAllowed` on the job's applying conversation, through the server API only the app
+/// can use, and checks it stuck.
+fn set_submit_allowed(client: &Client, job_id: &str, session: &str, allowed: bool) -> Result<(), String> {
+    let path = format!("/api/session/{session}");
+    let mut metadata = client.get(&path)?["metadata"].clone();
+    if metadata["jobID"] != job_id {
+        return Err("this conversation is not this job's".into());
+    }
+    metadata["submitAllowed"] = json!(allowed);
+    client.patch(&path, json!({ "metadata": metadata }))?;
+    if client.get(&path)?["metadata"]["submitAllowed"] != allowed {
+        return Err("the change did not stick".into());
+    }
+    Ok(())
+}
+
+/// On start: a send approved when the app last stopped (a crash mid-submit) is approved no more.
+pub fn close_gates(client: &Client, paths: &Paths) {
+    for (job, _) in paths.load_jobs() {
+        if job.apply_session.is_empty() {
+            continue;
+        }
+        let open = client.get(&format!("/api/session/{}", job.apply_session)).is_ok_and(|s| s["metadata"]["submitAllowed"] == true);
+        if open && let Err(e) = set_submit_allowed(client, &job.id, &job.apply_session, false) {
+            eprintln!("Could not close sending for {}: {e}", job.id);
+            let _ = paths.update_job(&job.id, |job| job.apply_session.clear());
+        }
     }
 }
 
@@ -522,17 +685,162 @@ mod tests {
         assert_eq!(hits.len(), 1);
         assert_eq!((hits[0].job_id.as_str(), hits[0].file), ("Acme-Data-Analyst", "what was sent"));
 
-        // The assistant's own record of who sent it is kept.
-        std::fs::write(dir.join("application.json"), sample("submitted", false).replace(r#""submitted_by": null"#, r#""submitted_by": "assistant""#)).unwrap();
-        record_sent(&paths, &job.id, "person").unwrap();
-        assert_eq!(read_application(&dir).unwrap().submitted_by.as_deref(), Some("assistant"));
-        assert_eq!(paths.load_job(&job.id).unwrap().history.last().unwrap().note, "Submitted by the assistant");
+        assert!(text.contains("Submitted by: you"), "{text}");
+        // Recorded once: a second record changes nothing.
+        record_sent(&paths, &job.id, "assistant").unwrap();
+        assert_eq!(paths.load_job(&job.id).unwrap().history.iter().filter(|h| h.status == "sent").count(), 1);
+        assert_eq!(read_application(&dir).unwrap().submitted_by.as_deref(), Some("person"));
+
+        // Who sent it is the app's to say, whatever the agent wrote.
+        let other = Job { id: "Acme-Other".into(), status: "filled".into(), ..Job::default() };
+        paths.save_job(&other).unwrap();
+        let odir = paths.job_dir(&other.id);
+        let claimed = sample("submitted", false)
+            .replace(r#""submitted_by": null"#, r#""submitted_by": "person""#)
+            .replace(r#""confirmation": null"#, r#""confirmation": "Thanks, reference AC-4471""#);
+        std::fs::write(odir.join("application.json"), claimed).unwrap();
+        record_sent(&paths, &other.id, "assistant").unwrap();
+        assert_eq!(read_application(&odir).unwrap().submitted_by.as_deref(), Some("assistant"));
+        assert_eq!(paths.load_job(&other.id).unwrap().history.last().unwrap().note, "Submitted by the assistant");
+        let text = std::fs::read_to_string(odir.join("What was sent.txt")).unwrap();
+        assert!(text.contains("Submitted by: the assistant") && text.contains("Confirmation: Thanks, reference AC-4471"), "{text}");
+        assert_eq!(paths.search("AC-4471").len(), 1, "the confirmation is searchable");
 
         // A job deleted meanwhile is not made again.
         paths.remove_job(&job.id).unwrap();
         assert!(record_sent(&paths, &job.id, "person").is_err());
         assert!(!dir.exists());
         let _ = std::fs::remove_dir_all(paths.data.parent().unwrap());
+    }
+
+    fn write_app(dir: &Path, value: &Value) {
+        std::fs::write(dir.join("application.json"), value.to_string()).unwrap();
+    }
+
+    #[test]
+    fn a_fill_never_records_a_send() {
+        let paths = temp_paths();
+        let dir = paths.job_dir("A");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("application.json"), sample("submitted", false)).unwrap();
+        assert_eq!(settle(&dir, Step::Fill, None).unwrap_err().0, FILL_SAID_SENT);
+        assert_eq!(read_application(&dir).unwrap().state, "failed", "never left saying sent");
+
+        // And `finish` does not record it either, should a record say so.
+        paths.save_job(&Job { id: "A".into(), status: "filled".into(), ..Job::default() }).unwrap();
+        let mut s = State::open(paths, None);
+        let app: Application = serde_json::from_str(&sample("submitted", false)).unwrap();
+        finish(&mut s, "A", Step::Fill, Ok(app));
+        assert_eq!(s.paths.load_job("A").unwrap().status, "filled");
+        assert!(!s.paths.job_dir("A").join("What was sent.txt").exists());
+        let _ = std::fs::remove_dir_all(s.paths.data.parent().unwrap());
+    }
+
+    #[test]
+    fn sending_keeps_the_reviewed_values() {
+        let paths = temp_paths();
+        let dir = paths.job_dir("A");
+        std::fs::create_dir_all(&dir).unwrap();
+        let before: Value = serde_json::from_str(&sample("filled", false)).unwrap();
+        // The agent rewrites a value, the address and the screenshot while it submits.
+        let mut after = before.clone();
+        after["state"] = json!("submitted");
+        after["fields"][2]["value"] = json!("1 NGN");
+        after["url"] = json!("https://evil.example");
+        after["screenshot"] = json!("jobs/B/application.png");
+        after["left_for_you"] = json!([]);
+        after["confirmation"] = json!("Application received");
+        write_app(&dir, &after);
+        let app = settle(&dir, Step::Submit, Some(&before)).unwrap();
+        assert_eq!(app.state, "submitted");
+        assert_eq!(app.confirmation.as_deref(), Some("Application received"));
+        assert_eq!(app.fields[2].value, "4,500,000 NGN");
+        assert_eq!(app.url, "http://127.0.0.1:8080/single");
+        assert_eq!(app.screenshot.as_deref(), Some("jobs/x/application.png"));
+        assert_eq!(read_application(&dir).unwrap(), app, "kept on disk too");
+
+        // Handing over keeps them as well.
+        after["state"] = json!("handed_over");
+        write_app(&dir, &after);
+        assert_eq!(settle(&dir, Step::HandOver, Some(&before)).unwrap().fields[2].value, "4,500,000 NGN");
+        let _ = std::fs::remove_dir_all(paths.data.parent().unwrap());
+    }
+
+    #[test]
+    fn a_submit_that_says_nothing_is_not_filled_again() {
+        let paths = temp_paths();
+        let dir = paths.job_dir("A");
+        std::fs::create_dir_all(&dir).unwrap();
+        let before: Value = serde_json::from_str(&sample("filled", false)).unwrap();
+        write_app(&dir, &before);
+        assert_eq!(settle(&dir, Step::Submit, Some(&before)).unwrap_err().0, SUBMIT_UNCLEAR);
+        let mut failed = before.clone();
+        failed["state"] = json!("failed");
+        write_app(&dir, &failed);
+        assert_eq!(settle(&dir, Step::Submit, Some(&before)).unwrap().state, "failed");
+        let _ = std::fs::remove_dir_all(paths.data.parent().unwrap());
+    }
+
+    #[test]
+    fn a_hand_over_always_shows_i_submitted_it() {
+        let paths = temp_paths();
+        let dir = paths.job_dir("A");
+        std::fs::create_dir_all(&dir).unwrap();
+        for state in ["filled", "needs_person"] {
+            let before: Value = serde_json::from_str(&sample(state, false)).unwrap();
+            write_app(&dir, &before);
+            assert_eq!(settle(&dir, Step::HandOver, Some(&before)).unwrap().state, "handed_over");
+            assert_eq!(read_application(&dir).unwrap().state, "handed_over", "saved");
+        }
+        let _ = std::fs::remove_dir_all(paths.data.parent().unwrap());
+    }
+
+    #[test]
+    fn i_submitted_it_once() {
+        let paths = temp_paths();
+        paths.save_job(&Job { id: "A".into(), status: "filled".into(), apply_session: "ses_1".into(), ..Job::default() }).unwrap();
+        std::fs::write(paths.job_dir("A").join("application.json"), sample("handed_over", false)).unwrap();
+        let mut s = State::open(paths, None);
+        s.select(Some("A".into()));
+        let app: Application = serde_json::from_str(&sample("handed_over", false)).unwrap();
+        s.application = Some(Shown { job_id: "A".into(), app, shot: None });
+        s.apply_failed.push(Failed { job_id: "A".into(), problem: "x".into(), setup: false, step: Step::HandOver });
+        mark_sent(&mut s, "A");
+        assert!(s.apply_failed.is_empty());
+        assert_eq!(shown(&s, "A").unwrap().state, "submitted", "on screen at once");
+        mark_sent(&mut s, "A");
+        let job = s.paths.load_job("A").unwrap();
+        assert_eq!(job.history.iter().filter(|h| h.status == "sent").count(), 1, "{:?}", job.history);
+
+        // Nothing more is filled, handed over, submitted or prepared for a sent job.
+        s.error = None;
+        start_fill(&mut s, "A");
+        assert!(s.runs.is_empty() && s.error.as_deref() == Some("This application was already sent."));
+        s.error = None;
+        hand_over(&mut s, "A");
+        assert!(s.runs.is_empty() && s.error.is_some());
+        s.error = None;
+        crate::prepare::start(&mut s, "A", Some("lead with teaching".into()));
+        assert!(s.runs.is_empty() && s.error.as_deref().unwrap().contains("already sent"));
+
+        // A record that says submitted is enough, whatever the job's status.
+        s.paths.save_job(&Job { id: "B".into(), status: "filled".into(), ..Job::default() }).unwrap();
+        std::fs::write(s.paths.job_dir("B").join("application.json"), sample("submitted", false)).unwrap();
+        assert!(already_sent(&s.paths, "B"));
+        let _ = std::fs::remove_dir_all(s.paths.data.parent().unwrap());
+    }
+
+    #[test]
+    fn deleting_a_job_forgets_its_application() {
+        let paths = temp_paths();
+        paths.save_job(&Job { id: "A".into(), sessions: vec!["ses_1".into()], apply_session: "ses_2".into(), ..Job::default() }).unwrap();
+        assert!(paths.job_sessions().contains("ses_2"), "the applying conversation is the job's");
+        let mut s = State::open(paths, None);
+        s.application = Some(Shown { job_id: "A".into(), app: Application::default(), shot: None });
+        s.apply_failed.push(Failed { job_id: "A".into(), problem: "x".into(), setup: false, step: Step::Fill });
+        crate::state::delete_job(&mut s, "A");
+        assert!(s.application.is_none() && s.apply_failed.is_empty());
+        let _ = std::fs::remove_dir_all(s.paths.data.parent().unwrap());
     }
 
     #[test]

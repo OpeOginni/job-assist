@@ -48,6 +48,17 @@ pub struct Job {
     pub apply_session: String,
 }
 
+impl Job {
+    /// Every conversation about this job, the applying one included, without repeats.
+    pub fn all_sessions(&self) -> Vec<String> {
+        let mut all = self.sessions.clone();
+        if !self.apply_session.is_empty() && !all.contains(&self.apply_session) {
+            all.push(self.apply_session.clone());
+        }
+        all
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Default, Debug)]
 #[serde(default)]
 pub struct HistoryEntry {
@@ -334,7 +345,7 @@ impl Paths {
 
     /// Every conversation some job folder still refers to.
     pub fn job_sessions(&self) -> std::collections::HashSet<String> {
-        self.load_jobs().into_iter().flat_map(|(job, _)| job.sessions).collect()
+        self.load_jobs().into_iter().flat_map(|(job, _)| job.all_sessions()).collect()
     }
 
     /// Jobs whose files hold every word of the query, ignoring case, newest first.
@@ -548,7 +559,16 @@ pub struct LeftField {
 pub fn write_what_was_sent(job_dir: &Path) -> Result<(), String> {
     let app: Application = read_json(&job_dir.join("application.json"))?;
     let date = app.submitted_at.filter(|d| !d.trim().is_empty()).unwrap_or_else(today);
-    let mut text = format!("Date: {date}\nLink: {}\n\n", app.url);
+    let mut text = format!("Date: {date}\nLink: {}\n", app.url);
+    match app.submitted_by.as_deref() {
+        Some("assistant") => text.push_str("Submitted by: the assistant\n"),
+        Some("person") => text.push_str("Submitted by: you\n"),
+        _ => {}
+    }
+    if let Some(c) = app.confirmation.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
+        text.push_str(&format!("Confirmation: {c}\n"));
+    }
+    text.push('\n');
     for field in &app.fields {
         text.push_str(&format!("{}: {}\n", field.label.trim(), field.value.trim()));
     }
@@ -693,7 +713,7 @@ mod tests {
         let text = std::fs::read_to_string(dir.join("What was sent.txt")).unwrap();
         assert_eq!(
             text,
-            "Date: 2026-12-01\nLink: https://jobs.example.com/acme/123/apply\n\nEmail: amara.okafor@example.com\nRight to work in the UK: No\nCV / Resume: cv.pdf\n\nLeft for you:\nI agree to the privacy policy: Legal tick-box: yours to tick.\n"
+            "Date: 2026-12-01\nLink: https://jobs.example.com/acme/123/apply\nSubmitted by: you\nConfirmation: Thanks\n\nEmail: amara.okafor@example.com\nRight to work in the UK: No\nCV / Resume: cv.pdf\n\nLeft for you:\nI agree to the privacy policy: Legal tick-box: yours to tick.\n"
         );
     }
 

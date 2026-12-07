@@ -331,6 +331,7 @@ pub fn boot(handle: AppHandle<State>) {
             if let Err(e) = sweep_sessions(&client, &paths) {
                 eprintln!("Could not clear old conversations: {e}");
             }
+            apply::close_gates(&client, &paths);
             handle.update(move |s, _| {
                 s.server = Some(server);
                 s.phase = Phase::Ready;
@@ -722,7 +723,7 @@ fn hand_set(status: &str) -> bool {
 /// Removes a job completely: stops the assistant's work on it, deletes its conversations, then
 /// its folder. A conversation that cannot be deleted now is cleared on the next start.
 pub fn delete_job(s: &mut State, job_id: &str) {
-    let mut sessions = s.paths.load_job(job_id).map(|job| job.sessions).unwrap_or_default();
+    let mut sessions = s.paths.load_job(job_id).map(|job| job.all_sessions()).unwrap_or_default();
     for run in s.runs.iter().filter(|r| r.job_id == job_id && !r.session.is_empty()) {
         if !sessions.contains(&run.session) {
             sessions.push(run.session.clone());
@@ -734,6 +735,10 @@ pub fn delete_job(s: &mut State, job_id: &str) {
     s.search_hits.retain(|hit| hit.job_id != job_id);
     s.steps.retain(|(id, _)| id != job_id);
     s.prepare_failed.retain(|f| f.job_id != job_id);
+    s.apply_failed.retain(|f| f.job_id != job_id);
+    if s.application.as_ref().is_some_and(|a| a.job_id == job_id) {
+        s.application = None;
+    }
     if s.preview.as_ref().is_some_and(|p| p.job_id == job_id) {
         s.preview = None;
     }
