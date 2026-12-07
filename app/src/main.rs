@@ -3,6 +3,7 @@
 
 mod opencode;
 mod paths;
+mod prepare;
 mod selftest;
 mod state;
 mod store;

@@ -12,6 +12,9 @@ serde_json.workspace = true
 ureq.workspace = true
 dirs = "6"
 jsa-feeds = { path = "../crates/feeds" }
+jsa-doc = { path = "../crates/doc" }
+jsa-checks = { path = "../crates/checks" }
+jsa-render = { path = "../crates/render" }
 include_dir = "0.7"
 uuid = { version = "1", features = ["v4"] }
 base64 = "0.22"

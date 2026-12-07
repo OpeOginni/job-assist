@@ -182,10 +182,10 @@ impl Client {
             return Ok(model);
         }
         let default = self.get("/api/model/default")?;
-        if default["providerID"] == PROVIDER {
-            if let Some(id) = default["id"].as_str() {
-                return Ok(id.to_owned());
-            }
+        if default["providerID"] == PROVIDER
+            && let Some(id) = default["id"].as_str()
+        {
+            return Ok(id.to_owned());
         }
         let models = self.get("/api/model")?;
         models
@@ -266,7 +266,13 @@ impl Client {
     }
 
     pub fn prompt(&self, session: &str, text: &str, skill: &str) -> Result<(), String> {
-        self.post(&format!("/api/session/{session}/prompt"), json!({ "text": text, "skills": [{ "id": skill }] })).map(|_| ())
+        self.prompt_with(session, text, &[skill])
+    }
+
+    /// A prompt that loads several skills together.
+    pub fn prompt_with(&self, session: &str, text: &str, skills: &[&str]) -> Result<(), String> {
+        let skills: Vec<Value> = skills.iter().map(|id| json!({ "id": id })).collect();
+        self.post(&format!("/api/session/{session}/prompt"), json!({ "text": text, "skills": skills })).map(|_| ())
     }
 
     /// Blocks until the session has nothing left to do. Questions keep it busy, so no timeout.

@@ -5,6 +5,7 @@
 //! The look is "Paper and Ink"; see `STYLE.md` and `look.rs`.
 
 mod applications;
+mod documents;
 mod icons;
 mod jobs;
 pub mod look;
@@ -217,9 +218,9 @@ fn question(s: &State, q: &Question, name_job: bool, t: &Look) -> El {
     let single = q.fields.len() == 1;
     let fields = q.fields.iter().enumerate().map(|(i, field)| {
         let (form_edit, form_submit) = (q.form.clone(), q.form.clone());
-        let choices = field.options.iter().map(|option| {
+        let choices = field.options.iter().enumerate().map(|(j, option)| {
             let (form, option_text) = (q.form.clone(), option.clone());
-            look::choice(option, field.answer.text == *option, t).on_press(move |s: &mut State| {
+            look::choice(option, field.answer.text == *option, t).key(format!("choice-{i}-{j}")).on_press(move |s: &mut State| {
                 if let Some(field) = s.questions.iter_mut().find(|q| q.form == form).and_then(|q| q.fields.get_mut(i)) {
                     field.answer = rune::TextEdit::new(&option_text);
                 }
@@ -279,6 +280,6 @@ fn question(s: &State, q: &Question, name_job: bool, t: &Look) -> El {
 
 fn send_button(form: &str, ready: bool, t: &Look) -> El {
     let form = form.to_owned();
-    let b = look::primary("Send my answer").icon(&icons::SEND).small().disabled(!ready).build(t);
+    let b = look::primary("Send my answer").icon(&icons::SEND).small().disabled(!ready).build(t).key("send-answer");
     if ready { b.on_press(move |s: &mut State| state::answer_question(s, &form)) } else { b }
 }
