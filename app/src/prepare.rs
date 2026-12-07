@@ -105,6 +105,11 @@ struct Found {
 /// Starts preparing the job's CV and letter. A direction typed by the person is saved as an
 /// answer first, then passed to the writer.
 pub fn start(s: &mut State, job_id: &str, direction: Option<String>) {
+    // What was sent stays as it was sent, from the Jobs screen and the chat alike.
+    if crate::apply::already_sent(&s.paths, job_id) {
+        s.error = Some("This application was already sent, so its CV and cover letter stay as they were sent.".into());
+        return;
+    }
     let (Some(client), Some(handle), Some(model)) = (s.client(), s.handle.clone(), s.model.clone()) else {
         s.error = Some("The assistant is not ready yet. Sign in with ChatGPT first.".into());
         return;
@@ -145,15 +150,22 @@ fn finish(s: &mut State, job_id: &str, direction: Option<String>, result: Result
     match result {
         Ok(()) => {
             let saved = s.paths.update_job(job_id, |job| {
+                // A form filled with the old documents is filled again before it is sent.
+                job.apply_session.clear();
                 job.status = "ready".into();
                 job.history.push(HistoryEntry { date: store::today(), status: job.status.clone(), note: "CV and cover letter ready".into() });
             });
             if let Err(e) = saved {
                 s.error = Some(e);
             }
+            let dir = s.paths.job_dir(job_id);
+            let _ = std::fs::remove_file(dir.join("application.json"));
+            let _ = std::fs::remove_file(dir.join("application.png"));
+            s.apply_failed.retain(|f| f.job_id != job_id);
             // The "Change something" box holds the selected job's draft only.
             if s.selected.as_deref() == Some(job_id) {
                 s.direction = rune::TextEdit::default();
+                crate::apply::show(s, job_id);
             }
         }
         Err(problem) => s.prepare_failed.push(Failed { job_id: job_id.to_owned(), problem, direction }),

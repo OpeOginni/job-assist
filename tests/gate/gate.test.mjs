@@ -59,6 +59,7 @@ await gate.setup({
 const SESSIONS = {
   find: { metadata: { kind: "find", hosts: ["linkedin.com", "indeed.com"] }, location: { directory: dir } },
   none: { metadata: {}, location: { directory: dir } },
+  applyA: { metadata: { jobID: "Acme Data Analyst (2)", applyUrl: "https://acme.example/apply", submitAllowed: false }, location: { directory: dir } },
 }
 
 // The gate's verdict: true, or the reason it refused.
@@ -136,4 +137,40 @@ test("clicks through results still work", async () => {
 
 test("the browser stays shut without the app's metadata", async () => {
   assert.match(await verdict("snapshot", { tab: 1 }, "none"), /only available in an application session/)
+})
+
+// The verdict on a file-writing tool.
+const edit = async (tool, input, sessionID) => {
+  try {
+    await hooks["execute.before"]({ tool, input, sessionID, id: "call" })
+    return true
+  } catch (e) {
+    return e.message
+  }
+}
+
+test("an applying session writes only its own job's record", async () => {
+  // A renamed folder with spaces and brackets is still a job.
+  assert.equal(await edit("edit", { filePath: "jobs/Acme Data Analyst (2)/application.json" }, "applyA"), true)
+  assert.equal(await edit("write", { filePath: join(dir, "jobs", "Acme Data Analyst (2)", "application.json") }, "applyA"), true)
+  for (const filePath of [
+    "jobs/JobB/application.json",
+    join(dir, "jobs", "JobB", "application.json"),
+    "jobs/Acme Data Analyst (2)/../JobB/application.json",
+    "jobs/Acme Data Analyst (2)/job.json",
+    "answers.json",
+  ])
+    for (const tool of ["edit", "write", "multiedit"]) assert.match(await edit(tool, { filePath }, "applyA"), /Write only jobs\/Acme Data Analyst \(2\)\/application\.json/, `${tool} ${filePath}`)
+  assert.match(await edit("patch", { patchText: "*** Update File: jobs/JobB/application.json" }, "applyA"), /Write only/)
+  // Sessions that are not applying are left to their own permissions.
+  assert.equal(await edit("edit", { filePath: "cv.md" }, "none"), true)
+})
+
+test("job ids follow the app's folder rule", async () => {
+  SESSIONS.renamed = { metadata: { jobID: "Acme Data Analyst (2)", applyUrl: "https://acme.example/apply" }, location: { directory: dir } }
+  SESSIONS.dotted = { metadata: { jobID: "..", applyUrl: "https://acme.example/apply" }, location: { directory: dir } }
+  SESSIONS.slashed = { metadata: { jobID: "a/b", applyUrl: "https://acme.example/apply" }, location: { directory: dir } }
+  assert.equal(await verdict("status", {}, "renamed"), true)
+  assert.match(await verdict("status", {}, "dotted"), /only available in an application session/)
+  assert.match(await verdict("status", {}, "slashed"), /only available in an application session/)
 })

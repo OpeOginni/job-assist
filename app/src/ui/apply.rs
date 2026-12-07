@@ -5,8 +5,8 @@ use rune::{El, Pixels, Tx, col, el, row};
 
 use super::icons;
 use super::look::{self, Look, On, Tone, space, ty};
-use crate::apply;
-use crate::state::State;
+use crate::apply::{self, Step};
+use crate::state::{self, State};
 use crate::store::{Application, Job, LeftField, SentField};
 
 /// "Fill application form" once the documents are ready; "Fill form again" after a fill.
@@ -32,12 +32,15 @@ pub fn sections(s: &State, job: &Job, t: &Look) -> Vec<El> {
     }
     if let Some(failed) = s.apply_failed.iter().find(|f| f.job_id == job.id) {
         let id = job.id.clone();
-        let action = if failed.setup {
-            look::primary("Open Setup").icon(&icons::ARROW_RIGHT).small().build(t).on_press(|s: &mut State| s.setup_open = true)
-        } else {
-            look::primary("Try again").icon(&icons::REFRESH_CW).small().build(t).on_press(move |s: &mut State| apply::start_fill(s, &id))
+        let again = |label| look::primary(label).icon(&icons::REFRESH_CW).small().build(t);
+        // A submit that stopped may have sent the form: the person checks Chrome, never a refill.
+        let action = match failed.step {
+            _ if failed.setup => Some(look::primary("Open Setup").icon(&icons::ARROW_RIGHT).small().build(t).on_press(|s: &mut State| s.setup_open = true)),
+            Step::Fill => Some(again("Try again").on_press(move |s: &mut State| apply::start_fill(s, &id))),
+            Step::HandOver => Some(again("Try again").on_press(move |s: &mut State| apply::hand_over(s, &id))),
+            Step::Submit => None,
         };
-        out.push(look::notice(&icons::CIRCLE_ALERT, Tone::Bad, "Filling the form did not finish", Some(failed.problem.clone()), Some(action), t).key("apply-failed"));
+        out.push(look::notice(&icons::CIRCLE_ALERT, Tone::Bad, failed.title(), Some(failed.problem.clone()), action, t).key("apply-failed"));
     }
     let Some(shown) = s.application.as_ref().filter(|a| a.job_id == job.id) else { return out };
     let app = &shown.app;
@@ -126,7 +129,9 @@ fn screenshot(s: &State, job: &Job, shot: Option<&Pixels>, title: &str, t: &Look
     let shot = shot?;
     let path = s.paths.job_dir(&job.id).join("application.png");
     let open = look::secondary("Open screenshot", On::Sheet).icon(&icons::EXTERNAL_LINK).small().build(t).key("open-shot").on_press_tx(move |s: &mut State, tx: &mut Tx| {
-        if let Err(e) = tx.open_path(&path) {
+        if !path.is_file() {
+            s.error = Some(format!("{} is missing.", path.display()));
+        } else if let Err(e) = tx.open_path(&path) {
             s.error = Some(format!("The file could not be opened: {e}"));
         }
     });
@@ -211,7 +216,8 @@ fn sent(s: &State, job: &Job, app: &Application, shot: Option<&Pixels>, t: &Look
 
 /// The form could not be filled or sent: what the page or the assistant said, and the way on.
 fn not_finished(job: &Job, app: &Application, t: &Look) -> El {
-    let url = if app.url.is_empty() { job.url.clone() } else { app.url.clone() };
+    // The agent wrote `app.url`: opened only when it is a web address, else the job's own link.
+    let url = state::job_url(&app.url).or_else(|| state::job_url(&job.url));
     let id = job.id.clone();
     let reasons = col()
         .w_full()
@@ -220,8 +226,10 @@ fn not_finished(job: &Job, app: &Application, t: &Look) -> El {
     let actions = row()
         .gap(space::S)
         .flex_wrap()
-        .child(look::secondary("Open the form", On::Sheet).icon(&icons::EXTERNAL_LINK).small().build(t).on_press_tx(move |_: &mut State, tx: &mut Tx| {
-            let _ = tx.open_url(&url);
+        .children(url.map(|url| {
+            look::secondary("Open the form", On::Sheet).icon(&icons::EXTERNAL_LINK).small().build(t).on_press_tx(move |_: &mut State, tx: &mut Tx| {
+                let _ = tx.open_url(&url);
+            })
         }))
         .child(look::secondary("I submitted it", On::Sheet).icon(&icons::CHECK).small().build(t).key("i-submitted").on_press(move |s: &mut State| apply::mark_sent(s, &id)));
     look::notice(

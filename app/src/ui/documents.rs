@@ -91,6 +91,8 @@ fn documents(s: &State, job: &Job, t: &Look) -> El {
         )
     });
 
+    // What was sent stays as it was sent.
+    let sent = job.status == "sent" || crate::apply::shown(s, &job.id).is_some_and(|a| a.state == "submitted");
     let id = job.id.clone();
     let asked = !s.direction.text.trim().is_empty();
     let redo = look::primary("Redo with this change").icon(&icons::REFRESH_CW).small().disabled(!asked).build(t).key("redo");
@@ -114,7 +116,7 @@ fn documents(s: &State, job: &Job, t: &Look) -> El {
         "documents",
         "Your CV and cover letter",
         Some("Written for this job from your CV and answers. Every line was checked against them."),
-        col().w_full().gap(space::L).child(bar).children(left_out).child(pages).child(change),
+        col().w_full().gap(space::L).child(bar).children(left_out).child(pages).children((!sent).then_some(change)),
         t,
     )
 }
