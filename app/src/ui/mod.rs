@@ -6,7 +6,7 @@
 
 mod applications;
 mod assistant;
-mod documents;
+pub mod documents;
 mod icons;
 mod jobs;
 pub mod look;

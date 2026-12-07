@@ -111,10 +111,14 @@ pub struct State {
     // ---- Preparing applications (prepare.rs) ----
     /// The step each job's preparation is on, shown instead of what the assistant is doing.
     pub steps: Vec<(String, &'static str)>,
-    /// Why preparing a job's documents did not finish, by job.
-    pub prepare_failed: Vec<(String, String)>,
+    /// Why preparing a job's documents did not finish, by job, with the direction it was given.
+    pub prepare_failed: Vec<prepare::Failed>,
     /// The selected job's documents as page images.
     pub preview: Option<prepare::Preview>,
+    /// Counts every request to lay out pages, so an older one finishing late is dropped.
+    pub preview_gen: u64,
+    /// Why the selected job's pages could not be laid out: job id, problem.
+    pub preview_error: Option<(String, String)>,
     /// Whether the letter, not the CV, is on screen.
     pub showing_letter: bool,
     /// The person's "Change something" text.
@@ -182,6 +186,8 @@ impl State {
             steps: Vec::new(),
             prepare_failed: Vec::new(),
             preview: None,
+            preview_gen: 0,
+            preview_error: None,
             showing_letter: false,
             direction: TextEdit::default(),
             chat_messages: Vec::new(),
@@ -226,9 +232,33 @@ impl State {
     }
 
     pub fn open_job(&mut self, job_id: &str) {
-        self.selected = Some(job_id.to_owned());
+        self.select(Some(job_id.to_owned()));
         self.screen = Screen::Jobs;
-        prepare::show(self, job_id);
+    }
+
+    /// Every change of the selected job goes through here: what belonged to the job left behind
+    /// is cleared, and the new job's documents are laid out when it has them.
+    pub fn select(&mut self, id: Option<String>) {
+        if self.selected != id {
+            self.showing_letter = false;
+            self.direction = TextEdit::default();
+            self.preview_error = None;
+        }
+        self.selected = id;
+        match self.selected.clone() {
+            Some(id) => prepare::show(self, &id),
+            None => self.preview = None,
+        }
+    }
+
+    /// Whether a task is waiting for the person to answer one of its questions.
+    pub fn waiting(&self, run: &Run) -> bool {
+        !run.session.is_empty() && self.questions.iter().any(|q| q.session == run.session)
+    }
+
+    /// What a task is doing, in words: waiting for an answer while one of its questions is open.
+    pub fn status_of(&self, run: &Run) -> String {
+        if self.waiting(run) { WAITING.to_owned() } else { run.status.clone() }
     }
 
     pub fn selected_job(&self) -> Option<&(Job, Option<Score>)> {
@@ -336,8 +366,12 @@ impl State {
             "session.tool.called" => {
                 let Some(run) = self.runs.iter_mut().find(|r| data["sessionID"] == r.session.as_str()) else { return false };
                 let name = data["name"].as_str().unwrap_or_default();
+                // Waiting for an answer follows the open questions (`status_of`), not the tool.
+                if name == "question" {
+                    return false;
+                }
                 // While preparing documents, the step says more than the tool does.
-                let step = self.steps.iter().find(|(id, _)| *id == run.job_id).map(|(_, step)| *step).filter(|_| name != "question");
+                let step = self.steps.iter().find(|(id, _)| *id == run.job_id).map(|(_, step)| *step);
                 run.status = step.unwrap_or(describe_tool(name)).to_owned();
                 true
             }
@@ -385,13 +419,15 @@ fn free_text_prompt(option: &str) -> bool {
     o.starts_with("type ") || o.starts_with("write ") || o.contains("your own")
 }
 
+/// What a task shows while one of its questions is open.
+pub const WAITING: &str = "Waiting for your answer";
+
 /// What the assistant is doing, in words for the person.
 fn describe_tool(name: &str) -> &'static str {
     match name {
         "webfetch" => "Reading the job posting",
         "read" | "glob" | "grep" | "list" => "Reading your CV and profile",
         "edit" | "write" | "patch" => "Writing up the result",
-        "question" => "Waiting for your answer",
         "execute" => "Working in your browser",
         _ => "Working",
     }
@@ -455,8 +491,8 @@ pub fn add_job(s: &mut State) {
     }
     // A pasted link is taken even when it was seen before, unless its job is still here.
     let key = jsa_feeds::dedupe_key(&url);
-    if let Some((existing, _)) = s.jobs.iter().find(|(job, _)| jsa_feeds::dedupe_key(&job.url) == key) {
-        s.selected = Some(existing.id.clone());
+    if let Some(id) = s.jobs.iter().find(|(job, _)| jsa_feeds::dedupe_key(&job.url) == key).map(|(job, _)| job.id.clone()) {
+        s.select(Some(id));
         s.url = TextEdit::default();
         return;
     }
@@ -469,7 +505,7 @@ pub fn add_job(s: &mut State) {
     s.url = TextEdit::default();
     s.error = None;
     s.reload_jobs();
-    s.selected = Some(id.clone());
+    s.select(Some(id.clone()));
     read_and_score(s, &id);
 }
 
@@ -481,6 +517,7 @@ pub fn score_job(s: &mut State, job_id: &str) {
     if s.run_for(job_id).is_some() {
         return;
     }
+    s.prepare_failed.retain(|f| f.job_id != job_id);
     s.runs.push(Run { job_id: job_id.to_owned(), session: String::new(), status: "Starting".into() });
     let paths = s.paths.clone();
     let job_id = job_id.to_owned();
@@ -560,11 +597,40 @@ impl State {
     fn finish_score(&mut self, job_id: &str, result: Result<Score, String>) {
         self.runs.retain(|r| r.job_id != job_id);
         // From the folder, which holds the conversations recorded since the list was read.
-        let Ok(mut job) = self.paths.load_job(job_id) else {
-            self.reload_jobs();
-            return;
+        let updated = self.paths.update_job(job_id, |job| Self::scored(job, &result));
+        let mut job = match updated {
+            Ok(job) => job,
+            Err(e) => {
+                if self.paths.job_dir(job_id).exists() {
+                    self.error = Some(e);
+                }
+                self.reload_jobs();
+                return;
+            }
         };
-        let note = match &result {
+        if let Err(e) = self.paths.write_posting(&job) {
+            self.error = Some(e);
+        }
+        if self.run_for(job_id).is_none() {
+            match self.paths.rename_job(&mut job) {
+                Ok(Some(new)) => {
+                    self.chat_renamed(job_id, &new);
+                    if self.selected.as_deref() == Some(job_id) {
+                        self.reload_jobs();
+                        self.selected = Some(new.clone());
+                        prepare::show(self, &new);
+                    }
+                }
+                Ok(None) => {}
+                Err(e) => self.error = Some(format!("The job's folder could not be renamed: {e}")),
+            }
+        }
+        self.reload_jobs();
+    }
+
+    /// The job as a finished check leaves it.
+    fn scored(job: &mut Job, result: &Result<Score, String>) {
+        let note = match result {
             Ok(score) => match &score.error {
                 Some(problem) => {
                     if !hand_set(&job.status) {
@@ -602,22 +668,6 @@ impl State {
             Err(_) => "failed",
         };
         job.history.push(HistoryEntry { date: store::today(), status: event.into(), note });
-        if let Err(e) = self.paths.save_job(&job).and_then(|_| self.paths.write_posting(&job)) {
-            self.error = Some(e);
-        }
-        if self.run_for(job_id).is_none() {
-            match self.paths.rename_job(&mut job) {
-                Ok(Some(new)) => {
-                    if self.selected.as_deref() == Some(job_id) {
-                        self.selected = Some(new.clone());
-                    }
-                    self.chat_renamed(job_id, &new);
-                }
-                Ok(None) => {}
-                Err(e) => self.error = Some(format!("The job's folder could not be renamed: {e}")),
-            }
-        }
-        self.reload_jobs();
     }
 }
 
@@ -640,8 +690,17 @@ pub fn delete_job(s: &mut State, job_id: &str) {
     s.questions.retain(|q| !sessions.contains(&q.session));
     s.jobs.retain(|(job, _)| job.id != job_id);
     s.search_hits.retain(|hit| hit.job_id != job_id);
+    s.steps.retain(|(id, _)| id != job_id);
+    s.prepare_failed.retain(|f| f.job_id != job_id);
+    if s.preview.as_ref().is_some_and(|p| p.job_id == job_id) {
+        s.preview = None;
+    }
+    if s.preview_error.as_ref().is_some_and(|(id, _)| id == job_id) {
+        s.preview_error = None;
+    }
     if s.selected.as_deref() == Some(job_id) {
-        s.selected = s.jobs.first().map(|(job, _)| job.id.clone());
+        let next = s.jobs.first().map(|(job, _)| job.id.clone());
+        s.select(next);
     }
     let (client, handle, paths, id) = (s.client(), s.handle.clone(), s.paths.clone(), job_id.to_owned());
     std::thread::spawn(move || {
@@ -697,12 +756,6 @@ pub fn answer_question(s: &mut State, form: &str) {
         return;
     }
     let question = s.questions.remove(index);
-    // While preparing documents, the step shows again once the person has answered.
-    if let Some(run) = s.runs.iter_mut().find(|r| r.session == question.session)
-        && let Some((_, step)) = s.steps.iter().find(|(id, _)| *id == run.job_id)
-    {
-        run.status = (*step).to_owned();
-    }
     let Some(client) = s.client() else { return };
     let job_id = s.runs.iter().find(|r| r.session == question.session).map(|r| r.job_id.clone());
     let mut answer = serde_json::Map::new();
@@ -784,6 +837,61 @@ mod tests {
         assert_eq!((s.locations.text.as_str(), s.saved[2].as_str()), ("Lagos", ""), "an edit the import did not touch stays unsaved");
         assert_eq!((s.companies.text.as_str(), s.saved[4].as_str()), ("Stripe", ""));
         assert!(s.profile_changed());
+    }
+
+    #[test]
+    fn documents_stay_after_a_status_change() {
+        let mut s = temp_state();
+        let job = Job { id: "Acme-Analyst-1a2b".into(), status: "ready".into(), ..Job::default() };
+        s.paths.save_job(&job).unwrap();
+        let dir = s.paths.job_dir(&job.id);
+        for f in ["cv.json", "letter.json", "cv.pdf", "letter.pdf"] {
+            std::fs::write(dir.join(f), "{}").unwrap();
+        }
+        for status in ["applied", "interview", "offer", "rejected"] {
+            set_status(&mut s, &job.id, status);
+            let job = s.paths.load_job(&job.id).unwrap();
+            assert_eq!(job.status, status);
+            assert!(crate::ui::documents::shows_documents(&s, &job), "{status}");
+        }
+        std::fs::remove_file(dir.join("letter.pdf")).unwrap();
+        assert!(!crate::ui::documents::shows_documents(&s, &s.paths.load_job(&job.id).unwrap()));
+    }
+
+    #[test]
+    fn switching_and_deleting_jobs_leaves_nothing_behind() {
+        let mut s = temp_state();
+        for id in ["Acme-Analyst-1a2b", "Beta-Analyst-3c4d"] {
+            s.paths.save_job(&Job { id: id.into(), status: "scored".into(), added: id.into(), ..Job::default() }).unwrap();
+        }
+        s.reload_jobs();
+        s.select(Some("Acme-Analyst-1a2b".into()));
+        s.showing_letter = true;
+        s.direction = TextEdit::new("Lead with teaching");
+        s.select(Some("Beta-Analyst-3c4d".into()));
+        assert!(!s.showing_letter && s.direction.text.is_empty(), "nothing of one job's draft follows to another");
+
+        let id = "Beta-Analyst-3c4d";
+        s.steps.push((id.into(), "Writing your CV"));
+        s.prepare_failed.push(prepare::Failed { job_id: id.into(), problem: "stopped".into(), direction: Some("x".into()) });
+        s.preview_error = Some((id.into(), "bad".into()));
+        delete_job(&mut s, id);
+        assert!(s.steps.is_empty() && s.prepare_failed.is_empty() && s.preview_error.is_none());
+        assert_eq!(s.selected.as_deref(), Some("Acme-Analyst-1a2b"));
+    }
+
+    #[test]
+    fn waiting_follows_the_open_questions() {
+        let mut s = temp_state();
+        s.runs.push(Run { job_id: "j1".into(), session: "ses1".into(), status: "Writing your CV".into() });
+        s.steps.push(("j1".into(), "Writing your CV"));
+        let question = |name: &str| json!({ "type": "session.tool.called", "data": { "sessionID": "ses1", "name": name } });
+        s.on_event(&json!({ "type": "form.created", "data": { "form": { "id": "f1", "sessionID": "ses1", "fields": [] } } }));
+        s.on_event(&question("question"));
+        s.on_event(&question("read"));
+        assert_eq!(s.status_of(&s.runs[0]), WAITING, "another tool call does not hide the open question");
+        s.on_event(&json!({ "type": "form.cancelled", "data": { "id": "f1" } }));
+        assert_eq!(s.status_of(&s.runs[0]), "Writing your CV");
     }
 }
 
@@ -885,7 +993,8 @@ impl State {
     pub fn reload_found(&mut self) {
         self.reload_jobs();
         if self.selected.is_none() {
-            self.selected = self.jobs.first().map(|(job, _)| job.id.clone());
+            let first = self.jobs.first().map(|(job, _)| job.id.clone());
+            self.select(first);
         }
     }
 }
@@ -1093,12 +1202,9 @@ pub fn toggle_site(s: &mut State, site: &str) {
 
 /// Pins a job to the top of the list, or unpins it.
 pub fn toggle_pin(s: &mut State, job_id: &str) {
-    let result = s.paths.load_job(job_id).and_then(|mut job| {
-        job.pinned = !job.pinned;
-        s.paths.save_job(&job)
-    });
+    let result = s.paths.update_job(job_id, |job| job.pinned = !job.pinned);
     match result {
-        Ok(()) => s.reload_jobs(),
+        Ok(_) => s.reload_jobs(),
         Err(e) => s.error = Some(e),
     }
 }
@@ -1110,13 +1216,12 @@ pub const HAND_STATUSES: &[(&str, &str)] = &[("applied", "Applied"), ("interview
 pub fn set_status(s: &mut State, job_id: &str, status: &str) {
     s.status_menu = None;
     let words = HAND_STATUSES.iter().find(|(id, _)| *id == status).map_or(status, |(_, w)| w);
-    let result = s.paths.load_job(job_id).and_then(|mut job| {
+    let result = s.paths.update_job(job_id, |job| {
         job.status = status.to_owned();
         job.history.push(HistoryEntry { date: store::today(), status: status.to_owned(), note: format!("Marked as {words}") });
-        s.paths.save_job(&job)
     });
     match result {
-        Ok(()) => s.reload_jobs(),
+        Ok(_) => s.reload_jobs(),
         Err(e) => s.error = Some(e),
     }
 }

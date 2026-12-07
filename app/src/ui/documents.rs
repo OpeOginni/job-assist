@@ -19,24 +19,31 @@ pub fn prepare_button(s: &State, job: &Job, score: Option<&Score>, t: &Look) -> 
 /// What sits under the job's header: why preparing stopped, and the documents once ready.
 pub fn sections(s: &State, job: &Job, t: &Look) -> Vec<El> {
     let mut out = Vec::new();
-    if let Some((_, problem)) = s.prepare_failed.iter().find(|(id, _)| *id == job.id) {
-        let id = job.id.clone();
+    if let Some(failed) = s.prepare_failed.iter().find(|f| f.job_id == job.id) {
+        let (id, direction) = (job.id.clone(), failed.direction.clone());
         out.push(
             look::notice(
                 &icons::CIRCLE_ALERT,
                 Tone::Bad,
                 "Preparing your application did not finish",
-                Some(problem.clone()),
-                Some(look::primary("Try again").icon(&icons::REFRESH_CW).small().build(t).on_press(move |s: &mut State| prepare::start(s, &id, None))),
+                Some(failed.problem.clone()),
+                // Again with the person's direction, when it was a redo.
+                Some(look::primary("Try again").icon(&icons::REFRESH_CW).small().build(t).on_press(move |s: &mut State| prepare::start(s, &id, direction.clone()))),
                 t,
             )
             .key("prepare-failed"),
         );
     }
-    if job.status == "ready" {
+    if shows_documents(s, job) {
         out.push(documents(s, job, t));
     }
     out
+}
+
+/// The documents show whenever checked ones are on disk, whatever the person marks the
+/// application as afterwards, and not while they are being prepared again.
+pub fn shows_documents(s: &State, job: &Job) -> bool {
+    s.run_for(&job.id).is_none() && prepare::has_documents(&s.paths.job_dir(&job.id))
 }
 
 fn documents(s: &State, job: &Job, t: &Look) -> El {
@@ -50,12 +57,15 @@ fn documents(s: &State, job: &Job, t: &Look) -> El {
         .child(look::choice("CV", !letter, t).key("doc-cv").on_press(|s: &mut State| s.showing_letter = false))
         .child(look::choice("Cover letter", letter, t).key("doc-letter").on_press(|s: &mut State| s.showing_letter = true));
     let open = look::secondary("Open PDF", On::Sheet).icon(&icons::EXTERNAL_LINK).small().build(t).key("open-pdf").on_press_tx(move |s: &mut State, tx: &mut Tx| {
-        if let Err(e) = tx.open_path(&pdf) {
+        if !pdf.is_file() {
+            s.error = Some(format!("The PDF could not be opened: {} is missing. Prepare the application again to make it.", pdf.display()));
+        } else if let Err(e) = tx.open_path(&pdf) {
             s.error = Some(format!("The PDF could not be opened: {e}"));
         }
     });
     let bar = row().w_full().gap(space::M).center_y().flex_wrap().child(switch).child(el().grow(1.0)).child(open);
 
+    let failed = s.preview_error.as_ref().filter(|(id, _)| *id == job.id).map(|(_, e)| e);
     let pages = match preview {
         Some(p) => {
             let pages = if letter { &p.letter } else { &p.cv };
@@ -67,7 +77,10 @@ fn documents(s: &State, job: &Job, t: &Look) -> El {
                 )
             }))
         }
-        None => row().w_full().gap(space::M).center_y().py(space::L).child(look::spinner(look::ICON, t.c.hint, t)).child(look::meta("Laying out the pages", t)),
+        None => match failed {
+            Some(problem) => row().w_full().py(space::L).child(look::with_icon(&icons::CIRCLE_ALERT, problem.clone(), look::ty::META_STRONG, t.c.ink_2, t.c.hint)),
+            None => row().w_full().gap(space::M).center_y().py(space::L).child(look::spinner(look::ICON, t.c.hint, t)).child(look::meta("Laying out the pages", t)),
+        },
     };
 
     let left_out = preview.map(|p| &p.left_out).filter(|l| !l.is_empty()).map(|lines| {
