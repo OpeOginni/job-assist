@@ -60,6 +60,41 @@ pub fn session(paths: &Paths) -> Option<String> {
     load(paths).session_id
 }
 
+/// `settings.json`: the model the person picked in the composer.
+#[derive(Serialize, Deserialize, Default)]
+#[serde(default)]
+struct Settings {
+    model: Option<String>,
+}
+
+/// The model to use and the ones there are: the person's pick when it is still offered, else
+/// `default`. `JSA_MODEL` (test runs) always wins.
+pub fn chosen_model(client: &Client, default: Option<String>) -> (Option<String>, Vec<(String, String)>) {
+    let Some(default) = default else { return (None, Vec::new()) };
+    let models = client.models().unwrap_or_default();
+    let picked: Option<String> = read_json::<Settings>(&Paths::new().data.join("settings.json")).ok().and_then(|s| s.model);
+    let model = match picked {
+        Some(m) if std::env::var_os("JSA_MODEL").is_none() && models.iter().any(|(id, _)| *id == m) => m,
+        _ => default,
+    };
+    (Some(model), models)
+}
+
+/// The person picked a model: used for everything the assistant does from now on, and kept.
+pub fn set_model(s: &mut State, id: &str) {
+    s.model_menu = false;
+    s.model = Some(id.to_owned());
+    if let Err(e) = write_json(&s.paths.data.join("settings.json"), &json!({ "model": id })) {
+        eprintln!("Could not save the model: {e}");
+    }
+}
+
+/// A model's name for the person.
+pub fn model_name(s: &State) -> String {
+    let Some(id) = &s.model else { return "No model".into() };
+    s.models.iter().find(|(m, _)| m == id).map_or_else(|| id.clone(), |(_, name)| name.clone())
+}
+
 /// What `ja-chat` asked the app to do.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
@@ -227,7 +262,11 @@ fn converse(client: &Client, model: &str, paths: &Paths, session: Option<String>
     let out = paths.data.join("chat-action.json");
     let _ = std::fs::remove_file(&out);
     let mut session = match session {
-        Some(id) => id,
+        // The model may have changed since the chat began.
+        Some(id) => {
+            let _ = client.set_session_model(&id, model);
+            id
+        }
         None => client.create_session("Assistant chat", model, json!({ "kind": "chat" }))?,
     };
     // A session gone from the engine (deleted by hand) is started again once.
@@ -548,6 +587,20 @@ mod tests {
     }
 
     #[test]
+    fn picking_a_model_sticks() {
+        let paths = temp_paths();
+        let mut s = State::open(paths.clone(), None);
+        s.models = vec![("gpt-a".into(), "GPT A".into()), ("gpt-b".into(), "GPT B".into())];
+        s.model = Some("gpt-a".into());
+        s.model_menu = true;
+        assert_eq!(model_name(&s), "GPT A");
+        set_model(&mut s, "gpt-b");
+        assert_eq!((s.model.as_deref(), s.model_menu, model_name(&s).as_str()), (Some("gpt-b"), false, "GPT B"));
+        let saved: Value = serde_json::from_str(&std::fs::read_to_string(paths.data.join("settings.json")).unwrap()).unwrap();
+        assert_eq!(saved["model"], "gpt-b");
+    }
+
+    #[test]
     fn profile_updates_merge() {
         let paths = temp_paths();
         let mut s = State::open(paths.clone(), None);
@@ -611,3 +664,4 @@ mod real_chat {
         let _ = client.delete_session(&session);
     }
 }
+

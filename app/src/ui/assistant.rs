@@ -145,33 +145,51 @@ fn progress(s: &State, t: &Look) -> El {
     row().key("chat-progress").role("status").w_full().child(look::status(Tone::Quiet, true, &icons::CLOCK, words, t))
 }
 
+/// The T3-style composer: the message on top; New chat, the model and Send underneath.
 fn composer(s: &State, t: &Look) -> El {
     let can = ready(s) && !s.chat_input.text.trim().is_empty();
-    let send = look::primary("Send").icon(&icons::SEND).disabled(!can).build(t).key("chat-send");
+    let send = look::primary("Send").small().disabled(!can).build(t).key("chat-send");
     let send = if can { send.on_press(|s: &mut State| chat::send(s, s.chat_input.text.clone())) } else { send };
-    // Starting over sits beside the composer, so it needs no header of its own.
+    let model = look::secondary(chat::model_name(s), On::Sheet)
+        .icon_end(&icons::CHEVRON_DOWN)
+        .small()
+        .disabled(s.models.is_empty())
+        .build(t)
+        .key("model-picker")
+        .help("The model the assistant uses for everything it does")
+        .on_press(|s: &mut State| s.model_menu = !s.model_menu);
     let new_chat = (!s.chat_messages.is_empty()).then(|| {
-        let b = look::secondary("New chat", On::Canvas).icon(&icons::PLUS).disabled(s.chat_busy).build(t).key("new-chat");
+        let b = look::secondary("New chat", On::Sheet).icon(&icons::PLUS).small().disabled(s.chat_busy).build(t).key("new-chat");
         if s.chat_busy { b } else { b.on_press(|s: &mut State| chat::clear(s)) }
     });
-    row()
-        .key("composer")
-        .w_full()
-        .gap(space::S)
-        .center_y()
-        .child(
-            col().key("chat-input").grow(1.0).shrink().min_w(0.0).child(
-                look::input(&s.chat_input, "Message the assistant", "Ask to find jobs, or paste a link…", On::Canvas).build(
-                    |s: &mut State| &mut s.chat_input,
-                    Some(Box::new(|s: &mut State, _: &mut Tx| {
-                        if ready(s) {
-                            chat::send(s, s.chat_input.text.clone());
-                        }
-                    })),
-                    t,
-                ),
-            ),
-        )
-        .child(send)
-        .children(new_chat)
+    let field = look::composer(
+        &s.chat_input,
+        "Message the assistant",
+        "Ask anything, or paste a job link",
+        (2, 10),
+        |s: &mut State| &mut s.chat_input,
+        Box::new(|s: &mut State, _: &mut Tx| {
+            if ready(s) {
+                chat::send(s, s.chat_input.text.clone());
+            }
+        }),
+        new_chat.into_iter().collect(),
+        vec![model, send],
+        t,
+    );
+    col().key("composer").w_full().gap(space::S).children(s.model_menu.then(|| model_menu(s, t))).child(field)
+}
+
+/// The models there are, as answer pills; picking one closes the menu.
+fn model_menu(s: &State, t: &Look) -> El {
+    let picks = s.models.iter().map(|(id, name)| {
+        let id2 = id.clone();
+        look::choice(name, s.model.as_deref() == Some(id.as_str()), t).key(format!("model-{id}")).on_press(move |s: &mut State| chat::set_model(s, &id2))
+    });
+    look::sheet(t)
+        .key("model-menu")
+        .padding(space::L)
+        .gap(space::M)
+        .child(look::meta("The model the assistant uses for chatting, checking jobs and writing your documents.", t))
+        .child(row().w_full().gap(space::S).flex_wrap().children(picks))
 }

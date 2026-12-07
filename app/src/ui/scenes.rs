@@ -195,8 +195,19 @@ pub const SCENES: &[Scene] = &[
         with_jobs(s);
         s.screen = Screen::Assistant;
         s.chat_messages.clear();
+        with_models(s);
     }),
     ("assistant-chat", with_chat),
+    ("assistant-chat-draft", |s| {
+        with_chat(s);
+        s.chat_busy = false;
+        s.chat_input = TextEdit::new("Find me remote data analyst or reporting analyst jobs in London or Lagos that use SQL and Looker Studio.\nSkip anything in sales, and anything that asks for more than three years of experience.");
+    }),
+    ("assistant-models", |s| {
+        with_chat(s);
+        s.chat_busy = false;
+        s.model_menu = true;
+    }),
     ("assistant-chat-collapsed", |s| {
         with_chat(s);
         s.sidebar_collapsed = true;
@@ -221,6 +232,15 @@ fn with_chat(s: &mut State) {
     ];
     s.chat_busy = true;
     s.chat_progress = "Checking 2 of 5 jobs against your CV".into();
+    with_models(s);
+}
+
+/// The models the composer offers, the first one picked.
+fn with_models(s: &mut State) {
+    s.models = [("gpt-6.2-sol", "GPT-6.2 Sol"), ("gpt-6.2-astra", "GPT-6.2 Astra"), ("gpt-6.1-terra", "GPT-6.1 Terra"), ("gpt-6-luna", "GPT-6 Luna"), ("gpt-5.6-luna", "GPT-5.6 Luna")]
+        .map(|(a, b)| (a.to_owned(), b.to_owned()))
+        .to_vec();
+    s.model = Some("gpt-6.2-sol".into());
 }
 
 /// Jobs "Find jobs" brought in: one pinned, one on LinkedIn, one waiting to be checked.

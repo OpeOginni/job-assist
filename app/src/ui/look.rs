@@ -545,6 +545,47 @@ pub fn text_area<S: 'static>(
     )
 }
 
+/// A chat composer: a white sheet on the canvas holding a message box that grows with what is
+/// typed (`min_rows` to `max_rows`, then it scrolls), and a toolbar under it with `left` and
+/// `right` controls (New chat; the model and Send). Return sends; Shift+Return starts a new line.
+#[allow(clippy::too_many_arguments)]
+pub fn composer<S: 'static>(
+    edit: &TextEdit,
+    label: &str,
+    placeholder: &str,
+    rows: (usize, usize),
+    get: impl for<'b> Fn(&'b mut S) -> &'b mut TextEdit + 'static,
+    submit: Submit<S>,
+    left: Vec<El>,
+    right: Vec<El>,
+    t: &Look,
+) -> El {
+    let area = TextArea::new(edit)
+        .plain()
+        .width(None)
+        .auto_grow(rows.0, rows.1)
+        .label(label.to_owned())
+        .placeholder(placeholder.to_owned())
+        .on_edit(get)
+        .on_submit(move |s: &mut S, tx: &mut Tx| submit(s, tx))
+        .build(&t.kit);
+    let c = &t.c;
+    let frame = col()
+        .w_full()
+        .radius(radius::SHEET)
+        .fill(c.sheet)
+        .border(1.0, c.line)
+        .focus_within_ring(2.0, 1.0, c.accent)
+        .clip_rounded(radius::SHEET)
+        .px(space::S)
+        .pt(space::S)
+        .pb(space::S)
+        .gap(space::XS)
+        .child(col().w_full().px(space::XS).child(area))
+        .child(row().w_full().gap(space::S).center_y().children(left).child(el().grow(1.0)).children(right));
+    lift(frame, t, 1.0)
+}
+
 // ---- Choice -------------------------------------------------------------------------------------
 
 /// An answer option: a pill with a radio ring. At rest it is filled and outlined so it never

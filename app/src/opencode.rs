@@ -235,6 +235,29 @@ impl Client {
         v["id"].as_str().map(str::to_owned).ok_or_else(|| format!("No session id in {v}"))
     }
 
+    /// Switches a conversation to another model for what comes next.
+    pub fn set_session_model(&self, session: &str, model: &str) -> Result<(), String> {
+        let variant = std::env::var("JSA_VARIANT").unwrap_or_else(|_| "medium".into());
+        self.post(&format!("/api/session/{session}/model"), json!({ "model": { "providerID": PROVIDER, "id": model, "variant": variant } })).map(|_| ())
+    }
+
+    /// The ChatGPT models the person can use: (id, name).
+    pub fn models(&self) -> Result<Vec<(String, String)>, String> {
+        let v = self.get("/api/model")?;
+        Ok(v.as_array()
+            .map(|list| {
+                list.iter()
+                    .filter(|m| m["providerID"] == PROVIDER && m["enabled"] != false)
+                    .filter_map(|m| {
+                        let id = m["id"].as_str()?.to_owned();
+                        let name = m["name"].as_str().map_or_else(|| id.clone(), str::to_owned);
+                        Some((id, name))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default())
+    }
+
     pub fn delete_session(&self, session: &str) -> Result<(), String> {
         self.delete(&format!("/api/session/{session}")).map(|_| ())
     }
