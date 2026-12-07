@@ -6,7 +6,7 @@ use std::path::Path;
 
 use serde_json::json;
 
-use crate::opencode::{AGENT, Client};
+use crate::opencode::{AGENT, Client, ModelRef};
 use crate::paths::Paths;
 use crate::store::{Profile, read_json};
 
@@ -244,7 +244,7 @@ pub struct Imported {
 /// it passes [`same_words`], saves the CV and fills the profile fields that are still empty.
 /// When the assistant says the text is not a CV, nothing is saved. The conversation is deleted at
 /// the end: it belongs to no job.
-pub fn import_cv(client: Option<&Client>, model: Option<&str>, paths: &Paths, raw: &str) -> Result<Imported, String> {
+pub fn import_cv(client: Option<&Client>, model: Option<&ModelRef>, paths: &Paths, raw: &str) -> Result<Imported, String> {
     std::fs::write(paths.data.join("cv.raw.txt"), raw).map_err(|e| e.to_string())?;
     let _ = std::fs::remove_file(paths.data.join("profile.suggested.json"));
     let tidy = match (client, model) {
@@ -295,7 +295,7 @@ fn finish_cv(paths: &Paths, raw: &str, tidy: Option<String>) -> Result<Imported,
 
 /// Runs `ja-profile` and returns the `cv.tidy.txt` it wrote. `cv.txt` stays as it is until the
 /// result is checked and saved.
-fn tidy(client: &Client, model: &str, paths: &Paths) -> Result<Option<String>, String> {
+fn tidy(client: &Client, model: &ModelRef, paths: &Paths) -> Result<Option<String>, String> {
     let out = paths.data.join("cv.tidy.txt");
     let _ = std::fs::remove_file(&out);
     let session = client.create_session_as(AGENT, "Read a new CV", model, json!({ "kind": "import" }))?;

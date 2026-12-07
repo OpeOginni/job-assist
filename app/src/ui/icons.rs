@@ -44,6 +44,7 @@ pub static PANEL_LEFT_CLOSE: Icon = Icon { name: "lucide-panel-left-close", view
 pub static MESSAGE_SQUARE: Icon = Icon { name: "lucide-message-square", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z" /></g>"# };
 pub static CHEVRON_DOWN: Icon = Icon { name: "lucide-chevron-down", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></g>"# };
 pub static PANEL_LEFT_OPEN: Icon = Icon { name: "lucide-panel-left-open", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2" /><path d="M9 3v18" /><path d="m14 9 3 3-3 3" /></g>"# };
+pub static KEY_ROUND: Icon = Icon { name: "lucide-key-round", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.172a2 2 0 0 0 1.414-.586l.814-.814a6.5 6.5 0 1 0-4-4z" /><circle cx="16.5" cy="7.5" r=".5" fill="currentColor" /></g>"# };
 
 /// Brand marks (Simple Icons). Drawn in one colour: the brand's, or ink where that is too dark.
 pub mod brand {

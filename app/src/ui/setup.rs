@@ -1,12 +1,13 @@
 //! First run: three steps that tick themselves off, then the person lands on Jobs.
 
-use rune::{El, Tx, col, row, text};
+use rune::{El, Tx, col, el, row, text};
 
 use super::icons;
 use super::look::{self, Brand, Look, On, READ_W, Tone, space, ty};
 use super::notices;
 use crate::browse;
 use crate::paths::APP_NAME;
+use crate::opencode::{self, Connect, PROVIDERS};
 use crate::state::{self, Phase, SignIn, State};
 
 /// Where a step stands.
@@ -21,7 +22,15 @@ pub fn page(s: &State, t: &Look) -> El {
         .key("steps")
         .py(space::S)
         .gap(0.0)
-        .child(step(1, Brand::ChatGpt, "Sign in with ChatGPT", "The assistant runs on your ChatGPT plan. Signing in opens your browser; come back here when you are done.", sign_in_status(s), sign_in_action(s, t), t))
+        .child(step_with(
+            1,
+            mark_icon(&icons::LOG_IN, t),
+            "Connect an AI account",
+            "The assistant runs on an AI account you already have. Signing in opens your browser; come back here when you are done.",
+            sign_in_status(s),
+            sign_in_action(s, t),
+            t,
+        ))
         .child(look::rule(t))
         .child(extension_step(s, t))
         .child(look::rule(t))
@@ -31,9 +40,9 @@ pub fn page(s: &State, t: &Look) -> El {
         look::primary("Start finding jobs").icon_end(&icons::ARROW_RIGHT).build(t).on_press(|s: &mut State| s.finish_setup())
     } else {
         look::hint(
-            match (s.signed_in, s.cv_saved()) {
-                (false, false) => "Sign in and add your CV to continue.",
-                (false, true) => "Sign in to continue.",
+            match (s.signed_in(), s.cv_saved()) {
+                (false, false) => "Connect an AI account and add your CV to continue.",
+                (false, true) => "Connect an AI account to continue.",
                 _ => "Add your CV to continue.",
             },
             t,
@@ -69,31 +78,101 @@ pub fn page(s: &State, t: &Look) -> El {
 }
 
 fn sign_in_status(s: &State) -> Step {
-    if s.signed_in { Step::Done } else { Step::ToDo }
+    if s.signed_in() { Step::Done } else { Step::ToDo }
 }
 
 fn sign_in_action(s: &State, t: &Look) -> Option<El> {
-    if s.signed_in {
-        return None;
+    if s.signed_in() {
+        return Some(look::with_icon(&icons::CIRCLE_CHECK, format!("Connected: {}. You can add another in Profile.", connected_names(s)), ty::META, t.c.ink_2, t.c.ink_2));
     }
-    Some(match (&s.phase, &s.sign_in) {
-        (Phase::Starting, _) => look::status(Tone::Quiet, true, &icons::CLOCK, "Getting ready, this takes a few seconds", t),
-        (Phase::Failed(_), _) => look::status(Tone::Bad, false, &icons::CIRCLE_ALERT, "The assistant could not start, see above", t),
-        (Phase::Ready, SignIn::Waiting) => row()
-            .gap(space::M)
-            .center_y()
-            .flex_wrap()
-            .child(look::secondary("Waiting for you in the browser", On::Sheet).busy(true).build(t))
-            .child(look::hint("Finish signing in there, then come back.", t).w_fit().shrink()),
-        (Phase::Ready, sign_in) => col()
-            .w_full()
-            .gap(space::S)
-            .child(look::primary("Sign in with ChatGPT").icon(look::CHATGPT).build(t).on_press(|s: &mut State| state::sign_in(s)))
-            .children(match sign_in {
-                SignIn::Failed(e) => Some(look::status(Tone::Bad, false, &icons::CIRCLE_ALERT, e, t)),
-                _ => None,
-            }),
+    Some(match &s.phase {
+        Phase::Starting => look::status(Tone::Quiet, true, &icons::CLOCK, "Getting ready, this takes a few seconds", t),
+        Phase::Failed(_) => look::status(Tone::Bad, false, &icons::CIRCLE_ALERT, "The assistant could not start, see above", t),
+        Phase::Ready => connect(s, t),
     })
+}
+
+/// The connected providers' names, in the app's order: "ChatGPT, DeepSeek".
+fn connected_names(s: &State) -> String {
+    s.connected.iter().map(|p| opencode::provider_name(p)).collect::<Vec<_>>().join(", ")
+}
+
+/// Connect an AI account: sign in with ChatGPT or OpenCode in the browser, or paste an API key.
+/// Used by the first-run step and Profile. Providers already signed in to are left out; a key
+/// can be replaced.
+pub fn connect(s: &State, t: &Look) -> El {
+    let waiting = match &s.sign_in {
+        SignIn::Waiting { provider, code } => Some((*provider, code.as_deref())),
+        _ => None,
+    };
+    let browser_signin = |id: &str| matches!(opencode::provider(id).map(|p| p.connect), Some(Connect::OAuth { .. }));
+
+    // Sign in in the browser: the first one offered is the step's primary button.
+    let mut oauth = row().w_full().gap(space::M).center_y().flex_wrap();
+    for (i, p) in PROVIDERS.iter().filter(|p| browser_signin(p.id) && !s.connected.iter().any(|c| c == p.id)).enumerate() {
+        let label = format!("Sign in with {}", p.name);
+        let button = if i == 0 { look::primary(label) } else { look::secondary(label, On::Sheet) };
+        let button = match p.id {
+            "openai" => button.icon(look::CHATGPT),
+            id => button.mark(look::provider_mark(id, look::ICON, t)),
+        };
+        let id = p.id;
+        let busy = waiting.is_some_and(|(w, _)| w == id);
+        let button = button.busy(busy).disabled(waiting.is_some() && !busy).build(t).key(format!("connect-{id}"));
+        oauth = oauth.child(if waiting.is_some() { button } else { button.on_press(move |s: &mut State| state::connect_oauth(s, id)) });
+    }
+    let browser = waiting.filter(|(p, _)| browser_signin(p)).map(|(_, code)| {
+        col().w_full().gap(space::XS).child(look::hint("Finish signing in in the browser, then come back.", t)).children(code.map(|code| {
+            let code = code.strip_prefix("Enter code:").map_or(code, str::trim);
+            row()
+                .gap(space::S)
+                .center_y()
+                .child(look::meta("If the page asks for a code:", t).w_fit())
+                .child(text(code.to_owned()).font(ty::BODY_STRONG).color(t.c.ink).key("device-code"))
+        }))
+    });
+
+    // Or paste an API key.
+    let divider = row()
+        .w_full()
+        .gap(space::M)
+        .center_y()
+        .child(el().grow(1.0).h(1.0).fill(t.c.line).a11y_hidden())
+        .child(look::meta("Or use an API key", t).w_fit())
+        .child(el().grow(1.0).h(1.0).fill(t.c.line).a11y_hidden());
+    let pills = row().gap(space::S).flex_wrap().children(PROVIDERS.iter().filter(|p| p.connect == Connect::Key).map(|p| {
+        let id = p.id;
+        look::choice(p.name, s.key_provider == id, t).key(format!("key-{id}")).on_press(move |s: &mut State| s.key_provider = id)
+    }));
+    let name = opencode::provider_name(s.key_provider);
+    let saving = waiting.is_some_and(|(p, _)| !browser_signin(p));
+    let can = waiting.is_none() && !s.api_key.text.trim().is_empty();
+    let save = look::secondary(if saving { "Connecting" } else { "Connect" }, On::Sheet).busy(saving).disabled(!can && !saving).build(t).key("connect-key");
+    let save = if can { save.on_press(|s: &mut State| state::connect_key(s)) } else { save };
+    let field = look::input(&s.api_key, format!("{name} API key"), format!("Paste your {name} API key"), On::Sheet).leading(&icons::KEY_ROUND).secure().build(
+        |s: &mut State| &mut s.api_key,
+        Some(Box::new(|s: &mut State, _: &mut Tx| {
+            if !matches!(s.sign_in, SignIn::Waiting { .. }) {
+                state::connect_key(s);
+            }
+        })),
+        t,
+    );
+    let key_row = row().w_full().gap(space::S).center_y().child(col().key("api-key").grow(1.0).shrink().min_w(0.0).child(field)).child(save);
+
+    col()
+        .w_full()
+        .gap(space::M)
+        .child(oauth)
+        .children(browser)
+        .child(divider)
+        .child(pills)
+        .child(key_row)
+        .child(look::meta("The key stays on this computer with the assistant's engine and is never shown again.", t))
+        .children(match &s.sign_in {
+            SignIn::Failed(e) => Some(look::status(Tone::Bad, false, &icons::CIRCLE_ALERT, e, t)),
+            _ => None,
+        })
 }
 
 /// The browser extension step. The app checks every few seconds while this screen is open, so it

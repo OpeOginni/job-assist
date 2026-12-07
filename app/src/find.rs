@@ -9,7 +9,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::browse::{self, BrowseStatus};
-use crate::opencode::Client;
+use crate::opencode::{Client, ModelRef};
 use crate::paths::Paths;
 use crate::state::{self, State};
 use crate::store::{self, HistoryEntry, Job, Profile, read_json, write_json};
@@ -54,7 +54,7 @@ fn ats_name(ats: &str) -> &str {
 
 /// The whole run behind "Find jobs" and the daily run: feeds, then job sites, then scoring the
 /// newest few. `extra` is added to the job-site prompt (tests use it to keep searches small).
-pub fn run(handle: AppHandle<State>, client: Client, model: String, paths: Paths, extra: String) {
+pub fn run(handle: AppHandle<State>, client: Client, model: ModelRef, paths: Paths, extra: String) {
     let profile = paths.load_profile();
     let progress = |words: String| handle.update(move |s, _| s.find_progress = words);
 
@@ -253,7 +253,7 @@ fn browser_missing(status: &BrowseStatus) -> Option<&'static str> {
 /// what it found as `found` jobs. Returns the jobs, one line per site that stopped the search, and
 /// whether the search ran. With `query`, only postings that fit it are saved; without, the
 /// profile's level decides.
-pub fn from_sites(client: &Client, model: &str, paths: &Paths, profile: &Profile, extra: &str, query: Option<&SearchQuery>, progress: &dyn Fn(String)) -> (Vec<Job>, Vec<String>, bool) {
+pub fn from_sites(client: &Client, model: &ModelRef, paths: &Paths, profile: &Profile, extra: &str, query: Option<&SearchQuery>, progress: &dyn Fn(String)) -> (Vec<Job>, Vec<String>, bool) {
     let sites: Vec<&(&str, &str, &str)> = SITES.iter().filter(|(id, _, _)| profile.sites.iter().any(|s| s == id)).collect();
     if sites.is_empty() {
         return (Vec::new(), Vec::new(), false);
@@ -370,7 +370,7 @@ fn same_company(a: &str, b: &str) -> bool {
 
 /// Runs the `finder` agent once with `ja-browse-jobs` and reads `browse-found.json`. A session for
 /// a job (`job_id`) is recorded in it; any other is deleted at the end.
-fn browse_session(client: &Client, model: &str, paths: &Paths, prompt: &str, hosts: &[&str], job_id: Option<&str>) -> Result<BrowseFound, String> {
+fn browse_session(client: &Client, model: &ModelRef, paths: &Paths, prompt: &str, hosts: &[&str], job_id: Option<&str>) -> Result<BrowseFound, String> {
     let out = paths.data.join("browse-found.json");
     let _ = std::fs::remove_file(&out);
     let session = client.create_session_as("finder", "Look for jobs", model, json!({ "kind": "find", "hosts": hosts }))?;
@@ -394,7 +394,7 @@ fn browse_session(client: &Client, model: &str, paths: &Paths, prompt: &str, hos
 /// A pasted link: fills the job's company, title, location, posting and application address from
 /// the applicant system's feed, or from the job site through the browser. Leaves the job as it
 /// is when neither can read it; the scoring skill then reads the page itself.
-pub fn read_pasted(client: &Client, model: &str, paths: &Paths, job_id: &str) -> Result<(), String> {
+pub fn read_pasted(client: &Client, model: &ModelRef, paths: &Paths, job_id: &str) -> Result<(), String> {
     let url = paths.load_job(job_id)?.url;
     let (p, apply_url) = match jsa_feeds::posting_from_url(&url) {
         Ok(Some(p)) => (SitePosting { company: p.company, title: p.title, location: p.location, description: p.description, ..SitePosting::default() }, Some(p.apply_url)),
@@ -425,7 +425,7 @@ pub fn read_pasted(client: &Client, model: &str, paths: &Paths, job_id: &str) ->
 
 /// Employers worth following, from `ja-sources`: only the ones the app can follow and the person
 /// does not follow yet, each with its reason.
-pub fn suggest(client: &Client, model: &str, paths: &Paths) -> Result<Vec<(String, String)>, String> {
+pub fn suggest(client: &Client, model: &ModelRef, paths: &Paths) -> Result<Vec<(String, String)>, String> {
     #[derive(Deserialize, Default)]
     #[serde(default)]
     struct Sources {
@@ -749,7 +749,7 @@ fn rank(paths: &Paths, jobs: &[(Job, Option<store::Score>)], wanted: &HashSet<St
 /// The Assistant's search: the named companies' boards, the ticked job sites when asked, and the
 /// saved jobs that already fit. New ones are checked against the CV, up to `limit`, then the best
 /// scored jobs come back, highest first. Blocks; shows progress in `chat_progress`.
-pub fn run_query(handle: &AppHandle<State>, client: &Client, model: &str, paths: &Paths, q: &SearchQuery) -> QueryOutcome {
+pub fn run_query(handle: &AppHandle<State>, client: &Client, model: &ModelRef, paths: &Paths, q: &SearchQuery) -> QueryOutcome {
     let progress = |words: String| handle.update(move |s, _| s.chat_progress = words);
     let (from_boards, mut notes) = query_boards(paths, q, &|c| jsa_feeds::find_boards(c), &jsa_feeds::fetch_board, &full_posting, &progress);
 

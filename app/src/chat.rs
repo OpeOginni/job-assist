@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::find::{self, SearchQuery};
-use crate::opencode::Client;
+use crate::opencode::{Client, ModelRef};
 use crate::paths::Paths;
 use crate::state::{self, State};
 use crate::store::{self, read_json, write_json};
@@ -60,36 +60,46 @@ pub fn session(paths: &Paths) -> Option<String> {
     load(paths).session_id
 }
 
-/// `settings.json`: the model the person picked in the composer.
+/// `settings.json`: the model the person picked in the composer. Settings written before there
+/// were other providers hold only `model`, a ChatGPT model.
 #[derive(Serialize, Deserialize, Default)]
 #[serde(default)]
 struct Settings {
+    provider: Option<String>,
     model: Option<String>,
+}
+
+fn saved_model(paths: &Paths) -> Option<ModelRef> {
+    let settings = read_json::<Settings>(&paths.data.join("settings.json")).ok()?;
+    let id = settings.model?;
+    Some(ModelRef::new(settings.provider.as_deref().unwrap_or("openai"), &id))
 }
 
 /// The model to use and the ones there are: the person's pick from `settings.json` when it is
 /// still offered (or the list could not be read, as can happen just after signing in), else
 /// `default`. `JSA_MODEL` (test runs) always wins.
-pub fn chosen_model(client: &Client, paths: &Paths, default: Option<String>) -> (Option<String>, Vec<(String, String)>) {
+pub fn chosen_model(client: &Client, paths: &Paths, default: Option<ModelRef>) -> (Option<ModelRef>, Vec<(ModelRef, String)>) {
     let Some(default) = default else { return (None, Vec::new()) };
     let models = newest_models(client.models().unwrap_or_default());
     (Some(pick_model(paths, &models, default)), models)
 }
 
-fn pick_model(paths: &Paths, models: &[(String, String)], default: String) -> String {
-    let picked: Option<String> = read_json::<Settings>(&paths.data.join("settings.json")).ok().and_then(|s| s.model);
-    match picked {
+fn pick_model(paths: &Paths, models: &[(ModelRef, String)], default: ModelRef) -> ModelRef {
+    match saved_model(paths) {
         Some(m) if std::env::var_os("JSA_MODEL").is_none() && (models.is_empty() || models.iter().any(|(id, _)| *id == m)) => m,
         _ => default,
     }
 }
 
-/// Only the newest version of each model: "gpt-6.2-sol" hides "gpt-6.1-sol" and "gpt-6-sol",
-/// while "gpt-6.2-sol-fast" is a model of its own. Ids that do not read as name-version-family
-/// are kept as they are. Order is kept.
-pub fn newest_models(models: Vec<(String, String)>) -> Vec<(String, String)> {
-    fn split(id: &str) -> Option<(Vec<u32>, &str, &str)> {
-        let (maker, rest) = id.split_once('-')?;
+/// Only the newest version of each ChatGPT model: "gpt-6.2-sol" hides "gpt-6.1-sol" and
+/// "gpt-6-sol", while "gpt-6.2-sol-fast" is a model of its own. Other providers' models, and
+/// ids that do not read as name-version-family, are kept as they are. Order is kept.
+pub fn newest_models(models: Vec<(ModelRef, String)>) -> Vec<(ModelRef, String)> {
+    fn split(m: &ModelRef) -> Option<(Vec<u32>, &str, &str)> {
+        if m.provider != "openai" {
+            return None;
+        }
+        let (maker, rest) = m.id.split_once('-')?;
         let (version, family) = rest.split_once('-')?;
         let parts: Option<Vec<u32>> = version.split('.').map(|p| p.parse().ok()).collect();
         Some((parts?, maker, family))
@@ -106,18 +116,18 @@ pub fn newest_models(models: Vec<(String, String)>) -> Vec<(String, String)> {
 }
 
 /// The person picked a model: used for everything the assistant does from now on, and kept.
-pub fn set_model(s: &mut State, id: &str) {
+pub fn set_model(s: &mut State, model: &ModelRef) {
     s.model_menu = false;
-    s.model = Some(id.to_owned());
-    if let Err(e) = write_json(&s.paths.data.join("settings.json"), &json!({ "model": id })) {
+    s.model = Some(model.clone());
+    if let Err(e) = write_json(&s.paths.data.join("settings.json"), &json!({ "provider": model.provider, "model": model.id })) {
         eprintln!("Could not save the model: {e}");
     }
 }
 
 /// A model's name for the person.
 pub fn model_name(s: &State) -> String {
-    let Some(id) = &s.model else { return "No model".into() };
-    s.models.iter().find(|(m, _)| m == id).map_or_else(|| id.clone(), |(_, name)| name.clone())
+    let Some(model) = &s.model else { return "No model".into() };
+    s.models.iter().find(|(m, _)| m == model).map_or_else(|| model.id.clone(), |(_, name)| name.clone())
 }
 
 /// What `ja-chat` asked the app to do.
@@ -289,7 +299,7 @@ pub fn send(s: &mut State, text: String) {
     s.chat_input = TextEdit::default();
     s.chat_say(ChatMessage::user(&text));
     let (Some(client), Some(handle), Some(model)) = (s.client(), s.handle.clone(), s.model.clone()) else {
-        s.chat_say(ChatMessage::assistant("The assistant is not ready yet. Sign in with ChatGPT first, then ask again."));
+        s.chat_say(ChatMessage::assistant("The assistant is not ready yet. Connect an AI account first, then ask again."));
         return;
     };
     if let Err(e) = write_context(&s.paths) {
@@ -326,7 +336,7 @@ fn finish(s: &mut State) {
 }
 
 /// One turn with `ja-chat`: the session it ran in, the reply, and the action.
-fn converse(client: &Client, model: &str, paths: &Paths, session: Option<String>, text: &str) -> Result<(String, String, Action), String> {
+fn converse(client: &Client, model: &ModelRef, paths: &Paths, session: Option<String>, text: &str) -> Result<(String, String, Action), String> {
     let out = paths.data.join("chat-action.json");
     let _ = std::fs::remove_file(&out);
     let mut session = match session {
@@ -378,7 +388,7 @@ fn last_reply(client: &Client, session: &str) -> String {
 }
 
 /// Runs the action on the app's side and says how it went.
-fn act(handle: &AppHandle<State>, client: &Client, model: &str, paths: &Paths, action: Action) {
+fn act(handle: &AppHandle<State>, client: &Client, model: &ModelRef, paths: &Paths, action: Action) {
     match action {
         Action::Search(q) => {
             let q = with_profile(q, &paths.load_profile());
@@ -577,7 +587,7 @@ pub fn bar_route(text: &str) -> BarRoute {
 /// Whether the assistant can take a message now: the engine is up, the person is signed in, and
 /// it is not answering another.
 pub fn ready(s: &State) -> bool {
-    matches!(s.phase, state::Phase::Ready) && s.signed_in && !s.chat_busy
+    matches!(s.phase, state::Phase::Ready) && s.signed_in() && !s.chat_busy
 }
 
 /// The Jobs bar: a link is checked as before; anything else goes to the Assistant. When the
@@ -721,7 +731,7 @@ mod tests {
 
         // Busy, with a draft in the composer: the words stay in the bar.
         s.phase = state::Phase::Ready;
-        s.signed_in = true;
+        s.connected = vec!["openai".into()];
         s.chat_busy = true;
         s.screen = state::Screen::Jobs;
         s.url = TextEdit::new("And in Leeds?");
@@ -804,37 +814,55 @@ mod tests {
     #[test]
     fn a_saved_model_survives_signing_in_again() {
         let paths = temp_paths();
-        let models = vec![("gpt-a".to_owned(), "A".to_owned()), ("gpt-b".to_owned(), "B".to_owned())];
-        assert_eq!(pick_model(&paths, &models, "gpt-a".into()), "gpt-a");
-        write_json(&paths.data.join("settings.json"), &json!({ "model": "gpt-b" })).unwrap();
+        let (a, b) = (ModelRef::new("openai", "gpt-a"), ModelRef::new("deepseek", "deepseek-flash"));
+        let models = vec![(a.clone(), "A".to_owned()), (b.clone(), "B".to_owned())];
+        assert_eq!(pick_model(&paths, &models, a.clone()), a);
+        write_json(&paths.data.join("settings.json"), &json!({ "provider": "deepseek", "model": "deepseek-flash" })).unwrap();
         if std::env::var_os("JSA_MODEL").is_none() {
-            assert_eq!(pick_model(&paths, &models, "gpt-a".into()), "gpt-b");
-            assert_eq!(pick_model(&paths, &[], "gpt-a".into()), "gpt-b", "the list could not be read yet");
-            assert_eq!(pick_model(&paths, &models[..1], "gpt-a".into()), "gpt-a", "no longer offered");
+            assert_eq!(pick_model(&paths, &models, a.clone()), b);
+            assert_eq!(pick_model(&paths, &[], a.clone()), b, "the list could not be read yet");
+            assert_eq!(pick_model(&paths, &models[..1], a.clone()), a, "no longer offered");
         }
     }
 
     #[test]
+    fn settings_from_before_providers_mean_chatgpt() {
+        let paths = temp_paths();
+        write_json(&paths.data.join("settings.json"), &json!({ "model": "gpt-b" })).unwrap();
+        assert_eq!(saved_model(&paths), Some(ModelRef::new("openai", "gpt-b")));
+    }
+
+    #[test]
     fn only_the_newest_of_each_model() {
-        let list = |ids: &[&str]| ids.iter().map(|id| (id.to_string(), id.to_string())).collect::<Vec<_>>();
+        let list = |ids: &[&str]| ids.iter().map(|id| (ModelRef::parse(id), id.to_string())).collect::<Vec<_>>();
         let kept = newest_models(list(&["gpt-6.2-sol", "gpt-6.2-sol-fast", "gpt-6.1-terra", "gpt-6.1-sol", "gpt-6-luna", "gpt-6-sol", "gpt-5.6-luna", "gpt-5.6-luna-fast", "o4-mini"]));
-        let ids: Vec<&str> = kept.iter().map(|(id, _)| id.as_str()).collect();
+        let ids: Vec<&str> = kept.iter().map(|(_, id)| id.as_str()).collect();
         assert_eq!(ids, vec!["gpt-6.2-sol", "gpt-6.2-sol-fast", "gpt-6.1-terra", "gpt-6-luna", "gpt-5.6-luna-fast", "o4-mini"]);
         assert_eq!(newest_models(list(&["gpt-6.10-sol", "gpt-6.9-sol"])), list(&["gpt-6.10-sol"]));
+    }
+
+    #[test]
+    fn other_providers_keep_every_model() {
+        let list = |ids: &[&str]| ids.iter().map(|id| (ModelRef::parse(id), id.to_string())).collect::<Vec<_>>();
+        let all = list(&["gpt-6.2-sol", "gpt-6.1-sol", "deepseek/deepseek-v4-pro", "deepseek/deepseek-v3-pro", "opencode/gpt-6.1-sol", "opencode-go/kimi-k2"]);
+        let kept: Vec<String> = newest_models(all).into_iter().map(|(_, id)| id).collect();
+        assert_eq!(kept, vec!["gpt-6.2-sol", "deepseek/deepseek-v4-pro", "deepseek/deepseek-v3-pro", "opencode/gpt-6.1-sol", "opencode-go/kimi-k2"]);
     }
 
     #[test]
     fn picking_a_model_sticks() {
         let paths = temp_paths();
         let mut s = State::open(paths.clone(), None);
-        s.models = vec![("gpt-a".into(), "GPT A".into()), ("gpt-b".into(), "GPT B".into())];
-        s.model = Some("gpt-a".into());
+        let (a, b) = (ModelRef::new("openai", "gpt-a"), ModelRef::new("opencode-go", "kimi-k2"));
+        s.models = vec![(a.clone(), "GPT A".into()), (b.clone(), "Kimi K2".into())];
+        s.model = Some(a);
         s.model_menu = true;
         assert_eq!(model_name(&s), "GPT A");
-        set_model(&mut s, "gpt-b");
-        assert_eq!((s.model.as_deref(), s.model_menu, model_name(&s).as_str()), (Some("gpt-b"), false, "GPT B"));
+        set_model(&mut s, &b);
+        assert_eq!((s.model.as_ref(), s.model_menu, model_name(&s).as_str()), (Some(&b), false, "Kimi K2"));
         let saved: Value = serde_json::from_str(&std::fs::read_to_string(paths.data.join("settings.json")).unwrap()).unwrap();
-        assert_eq!(saved["model"], "gpt-b");
+        assert_eq!((saved["provider"].as_str(), saved["model"].as_str()), (Some("opencode-go"), Some("kimi-k2")));
+        assert_eq!(saved_model(&paths), Some(b));
     }
 
     #[test]

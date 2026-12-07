@@ -15,7 +15,7 @@ use rune::{AppHandle, Pixels};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
-use crate::opencode::Client;
+use crate::opencode::{Client, ModelRef};
 use crate::paths::Paths;
 use crate::state::{Run, State};
 use crate::store::{self, HistoryEntry, Job, Profile, read_json, replace_file, write_json_in_place};
@@ -169,7 +169,7 @@ fn finish(s: &mut State, job_id: &str, direction: Option<String>, result: Result
 struct Work {
     client: Client,
     paths: Paths,
-    model: String,
+    model: ModelRef,
     id: String,
     handle: AppHandle<State>,
     sessions: std::cell::RefCell<Vec<String>>,

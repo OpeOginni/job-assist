@@ -203,7 +203,7 @@ fn engine_status(s: &State, collapsed: bool, t: &Look) -> El {
     let (tone, busy, i, words): (Tone, bool, &'static Icon, String) = match &s.phase {
         Phase::Failed(_) => (Tone::Bad, false, &icons::CIRCLE_ALERT, "Could not start".to_owned()),
         Phase::Starting => (Tone::Quiet, true, &icons::CLOCK, "Starting up".to_owned()),
-        Phase::Ready if !s.signed_in => (Tone::Caution, false, &icons::LOG_IN, "Sign in needed".to_owned()),
+        Phase::Ready if !s.signed_in() => (Tone::Caution, false, &icons::LOG_IN, "AI account needed".to_owned()),
         Phase::Ready if !s.questions.is_empty() => (Tone::Accent, false, &icons::MESSAGE_CIRCLE_QUESTION_MARK, "Question for you".to_owned()),
         Phase::Ready if checking == 1 => (Tone::Quiet, true, &icons::CLOCK, "Checking 1 job".to_owned()),
         Phase::Ready if checking > 1 => (Tone::Quiet, true, &icons::CLOCK, format!("Checking {checking} jobs")),
@@ -233,7 +233,7 @@ fn engine_status(s: &State, collapsed: bool, t: &Look) -> El {
             .child(look::status(tone, busy, i, &words, t))
     };
     let asking = s.questions.iter().find_map(|q| s.job_for_session(&q.session)).map(|job| job.id.clone());
-    if let (Phase::Ready, true, Some(id)) = (&s.phase, s.signed_in, asking) {
+    if let (Phase::Ready, true, Some(id)) = (&s.phase, s.signed_in(), asking) {
         return status
             .role("button")
             .label("Question for you. Open the job it is about.")
@@ -245,10 +245,10 @@ fn engine_status(s: &State, collapsed: bool, t: &Look) -> El {
                 s.open_job(&id);
             });
     }
-    if matches!(s.phase, Phase::Ready) && !s.signed_in {
+    if matches!(s.phase, Phase::Ready) && !s.signed_in() {
         status
             .role("button")
-            .label("Sign in needed. Open the setup steps.")
+            .label("AI account needed. Open the setup steps.")
             .focusable(true)
             .focus_ring(2.0, 0.0, t.c.accent)
             .hover_fill(t.c.rail_hover)
