@@ -31,7 +31,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             .on_focus(true),
     );
     let window = if s.setup_open { setup::page(s, &t) } else { shell(s, &t) };
-    rune_kit::root(window, Vec::new())
+    let overlays = if !s.setup_open && s.screen == Screen::Assistant { assistant::overlays(s, &t) } else { Vec::new() };
+    rune_kit::root(window, overlays)
 }
 
 fn shell(s: &State, t: &Look) -> El {
