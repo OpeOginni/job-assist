@@ -36,7 +36,8 @@ cited line says six years.
    organisation and dates as written, newest first, so the history has no holes. Give more bullets
    to entries that bear on this job and one or two to the rest.
 4. Write each bullet from one or two source lines and list them in `sources`
-   (`"cv:10"` for line 10 of `cv.md`, `"answer:a7"` for an answer).
+   (`"cv:10"` for line 10 of `cv.md`, `"answer:a7"` for an answer). A text that names an
+   employer, school or place also cites the line that names it.
 5. Add a `summary` of at most two sentences only when it tells the reader something the first
    entry does not.
 6. Fit one page: about 450 words in all, unless the direction says otherwise.

@@ -30,8 +30,9 @@ Letter rules adapted from career-ops `modes/cover.md` (MIT).
    - two or three facts that meet what the job asks for, each with its number, tool or result;
    - the person's reason, in their words from their answer;
    - one plain closing sentence.
-5. Give every sentence its `sources`: the CV lines and answers it rests on. A sentence may name
-   the company and the job title. A sentence with no source of its own comes out.
+5. Give every sentence its `sources`: the CV lines and answers it rests on, including the line
+   that names any employer, school or place the sentence mentions. A sentence may name the
+   company and the job title. A sentence with no source of its own comes out.
 6. A gap is handled the way the person said in their answers. With no instruction, the letter
    says nothing about it.
 7. Test each sentence: could it appear in a letter from anyone, to any company? Rewrite it around
