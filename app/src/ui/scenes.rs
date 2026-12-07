@@ -180,7 +180,7 @@ pub const SCENES: &[Scene] = &[
         s.search_query = TextEdit::new("salary");
         let snippet = "…Notice period: one month · Salary expectation: 4,500,000 NGN a year · Right to work in Nigeria: Yes…".to_owned();
         let at = snippet.find("Salary").unwrap_or(0);
-        s.search_hits = vec![crate::store::SearchHit { job_id: "s1".into(), file: "what was sent", snippet, matches: vec![at..at + 6] }];
+        s.search_hits = vec![crate::store::SearchHit { job_id: "s1".into(), file: "what was sent", snippet, matches: std::iter::once(at..at + 6).collect() }];
     }),
 ];
 

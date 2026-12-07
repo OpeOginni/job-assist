@@ -551,7 +551,7 @@ fn find_lines(s: &State, t: &Look) -> Vec<El> {
         let words = match n {
             0 => "No new jobs this time. We look again tomorrow.".to_owned(),
             1 => "Found 1 new job.".to_owned(),
-            n => format!("Found {n} new jobs. The newest few are being checked; press Check this job on the others."),
+            n => format!("Found {n} new jobs. The newest five are checked for you; press Check this job on the others."),
         };
         out.push(look::status(Tone::Good, false, &icons::CIRCLE_CHECK, &words, t).key("find-found"));
     }
