@@ -13,6 +13,7 @@ use regex::Regex;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::LazyLock;
+use unicode_normalization::UnicodeNormalization;
 
 pub struct AnswerSource {
     pub id: String,
@@ -90,7 +91,6 @@ impl Sources {
 
     /// The text a source id stands for, or why it does not resolve.
     fn resolve(&self, id: &str) -> Result<String, String> {
-        static NEGATIVE: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)^\s*(no|not|never|none|nope|n/a)\b"));
         if let Some(n) = id.strip_prefix("cv:") {
             let n: usize = n.trim().parse().map_err(|_| format!("source \"{id}\" is not a CV line number"))?;
             return match self.cv_lines.get(n.wrapping_sub(1)) {
@@ -101,9 +101,7 @@ impl Sources {
         }
         if let Some(key) = id.strip_prefix("answer:") {
             let a = self.answers.iter().find(|a| a.id == key).ok_or(format!("source \"{id}\" does not exist: there is no saved answer with id \"{key}\""))?;
-            // A short "yes" or "2 years" only makes sense with its question. A "no" never
-            // vouches for what the question named.
-            return Ok(if NEGATIVE.is_match(&a.answer) { a.answer.clone() } else { format!("{}\n{}", a.answer, a.question) });
+            return Ok(answer_evidence(a));
         }
         Err(format!("source \"{id}\" is not a valid source id: use \"cv:<line>\" or \"answer:<id>\""))
     }
@@ -111,9 +109,26 @@ impl Sources {
     /// Every source with its id, for telling the model which line holds a fact it cited wrongly.
     fn all(&self) -> Vec<(String, String)> {
         let cv = self.cv_lines.iter().enumerate().filter(|(_, l)| !l.trim().is_empty()).map(|(i, l)| (format!("cv:{}", i + 1), l.clone()));
-        let answers = self.answers.iter().map(|a| (format!("answer:{}", a.id), a.answer.clone()));
+        let answers = self.answers.iter().map(|a| (format!("answer:{}", a.id), answer_evidence(a)));
         cv.chain(answers).collect()
     }
+}
+
+/// What an answer vouches for: its sentences that deny nothing, and the question only when the
+/// answer opens with a plain yes. "No, I have never used Tableau." vouches for nothing.
+fn answer_evidence(a: &AnswerSource) -> String {
+    static SENTENCE_END: LazyLock<Regex> = LazyLock::new(|| re(r"[.!?;]+(?:\s+|$)|\n"));
+    static NEGATION: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)\b(?:no|not|never|none|nothing|nobody|neither|nor|without|unfortunately|cannot)\b|n't\b"));
+    static AFFIRMATIVE: LazyLock<Regex> = LazyLock::new(|| {
+        re(r"(?i)^\W*(?:yes|yeah|yep|yup|sure|correct|definitely|absolutely|of course|i (?:have|did|do|am|was|had|can)|we (?:have|did|do|had))\b")
+    });
+    let answer = normalise(&a.answer);
+    let sentences: Vec<&str> = SENTENCE_END.split(&answer).map(str::trim).filter(|s| !s.is_empty()).collect();
+    let mut kept: Vec<&str> = sentences.iter().copied().filter(|s| !NEGATION.is_match(s)).collect();
+    if sentences.first().is_some_and(|s| AFFIRMATIVE.is_match(s) && !NEGATION.is_match(s)) {
+        kept.push(&a.question);
+    }
+    kept.join("\n")
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -122,7 +137,7 @@ impl Sources {
 #[derive(Default)]
 struct Evidence {
     words: HashSet<String>,
-    numbers: HashSet<String>,
+    numbers: Vec<NumberUse>,
     months: HashSet<u32>,
 }
 
@@ -136,13 +151,8 @@ impl Evidence {
     }
 
     fn add(&mut self, text: &str) {
-        let text = &straighten(text);
-        for (key, _) in numbers_in(text, true) {
-            if let Some(plain) = key.strip_suffix('%') {
-                self.numbers.insert(plain.to_string());
-            }
-            self.numbers.insert(key);
-        }
+        let text = &normalise(text);
+        self.numbers.extend(numbers_in(text, true));
         for m in TOKEN.find_iter(text) {
             let tok = clean_token(m.as_str());
             let lower = tok.to_lowercase();
@@ -151,15 +161,23 @@ impl Evidence {
             }
             for part in lower.split(['-', '/', '.', '@', '\'']) {
                 if !part.is_empty() {
+                    self.words.insert(fold(part));
                     self.words.insert(part.to_string());
                 }
             }
+            self.words.insert(fold(&lower));
             self.words.insert(lower);
         }
         for c in NUMERIC_MONTH.captures_iter(text) {
             let m = c.get(1).or(c.get(2)).map_or("0", |m| m.as_str());
             self.months.insert(m.parse().unwrap_or(0));
         }
+    }
+
+    /// True when the sources contain this word, in any of its spellings or numbers.
+    fn has_word(&self, word: &str) -> bool {
+        let lower = word.to_lowercase();
+        self.words.contains(&lower) || self.words.contains(&fold(&lower))
     }
 }
 
@@ -171,10 +189,66 @@ fn straighten(text: &str) -> String {
     text.replace(['\u{2018}', '\u{2019}'], "'").replace(['\u{201C}', '\u{201D}'], "\"")
 }
 
+/// Straight quotes, composed Unicode (NFC) and plain spaces, so text typed or pasted in
+/// different ways compares the same.
+fn normalise(text: &str) -> String {
+    straighten(&text.nfc().collect::<String>()).replace(['\u{00A0}', '\u{2007}', '\u{202F}'], " ")
+}
+
 /// Drop trailing punctuation and a possessive.
 fn clean_token(tok: &str) -> &str {
     let tok = tok.trim_end_matches(['.', ',', '\'', '-', '_', '/', '@']);
     tok.strip_suffix("'s").unwrap_or(tok)
+}
+
+/// One form for the spellings of a word: singular, American, without dots ("B.Sc." = "BSc",
+/// "Visualisations" = "visualization", "Maths" = "mathematics").
+fn fold(word: &str) -> String {
+    let mut w: String = word.to_lowercase().chars().filter(|c| *c != '.').collect();
+    let n = w.chars().count();
+    if n > 4 && w.ends_with("ies") {
+        w.truncate(w.len() - 3);
+        w.push('y');
+    } else if n > 4 && ["sses", "xes", "ches", "shes"].iter().any(|e| w.ends_with(e)) {
+        w.truncate(w.len() - 2);
+    } else if n > 3 && w.ends_with('s') && !["ss", "us", "is"].iter().any(|e| w.ends_with(e)) {
+        w.pop();
+    }
+    const SUFFIXES: &[(&str, &str, usize)] = &[
+        ("isation", "ization", 8), ("ised", "ized", 6), ("ising", "izing", 7), ("iser", "izer", 6), ("ise", "ize", 5),
+        ("ysed", "yzed", 6), ("ysing", "yzing", 7), ("yse", "yze", 5), ("tre", "ter", 5), ("our", "or", 6), ("ogue", "og", 7),
+    ];
+    if let Some((from, to, _)) = SUFFIXES.iter().find(|(from, _, min)| w.ends_with(from) && n >= *min) {
+        w.truncate(w.len() - from.len());
+        w.push_str(to);
+    }
+    match w.as_str() {
+        "math" => "mathematic".into(),
+        "programme" => "program".into(),
+        "licence" => "license".into(),
+        _ => w,
+    }
+}
+
+/// `fold` without verb endings, so "tracked", "tracking" and "track" compare equal.
+fn stem(word: &str) -> String {
+    let mut w = fold(word);
+    let n = w.chars().count();
+    if n > 5 && w.ends_with("ing") {
+        w.truncate(w.len() - 3);
+    } else if n > 4 && w.ends_with("ied") {
+        w.truncate(w.len() - 3);
+        w.push('y');
+    } else if n > 4 && w.ends_with("ed") {
+        w.truncate(w.len() - 2);
+    } else if n > 3 && w.ends_with('e') {
+        w.pop();
+    }
+    let b = w.as_bytes();
+    if b.len() > 3 && b[b.len() - 1] == b[b.len() - 2] && !b"aeiou".contains(&b[b.len() - 1]) {
+        w.pop();
+    }
+    w
 }
 
 const MONTHS: [&str; 12] = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
@@ -193,20 +267,45 @@ fn month_number(tok: &str) -> Option<u32> {
 
 const SMALL_NUMBERS: [&str; 20] = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen"];
 const TENS: [&str; 8] = ["twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"];
+const MULTIPLIERS: [(&str, u64); 4] = [("hundred", 100), ("thousand", 1_000), ("million", 1_000_000), ("billion", 1_000_000_000)];
 
-/// Numbers in a text as normalised keys ("1000", "2.5", "30%"), each with the text it came from.
-/// `1,000` and `1000` give the same key, as do `30%`, `30 percent` and `thirty percent`, and
-/// `5k` and `5,000`. Spelled-out "one" is left out of claims: "one of", "no one".
-fn numbers_in(text: &str, is_source: bool) -> Vec<(String, String)> {
+/// A number as a claim or source uses it: its value, its unit and what it counts.
+#[derive(Clone, Debug)]
+struct NumberUse {
+    /// Normalised value: "1000", "2.5", "30%", or "hundreds" for "hundreds of".
+    key: String,
+    /// The text it came from, for messages.
+    shown: String,
+    /// The text with what it counts ("14 teachers"), for messages.
+    said: String,
+    currency: Option<char>,
+    /// An enlarging word with it: "more than" (+, over, above), "nearly", "up to", "at least".
+    qualifier: Option<&'static str>,
+    /// Stems of up to two words after it ("14 maths teachers" -> maths, teacher).
+    after: Vec<String>,
+    /// True when the first word after it reads as a plural noun: "2018 students" counts.
+    counts: bool,
+    /// Stem of the word before it, skipping "of", "to" and the like ("classes of 30" -> clas).
+    before: String,
+}
+
+/// Numbers in a text with their units and counted nouns. `1,000`, `1000`, `1k` and `a thousand`
+/// give the same key, as do `30%`, `30 percent` and `thirty per cent`. Spelled-out "one" on its
+/// own is left out of claims: "one of", "no one".
+fn numbers_in(text: &str, is_source: bool) -> Vec<NumberUse> {
     static DIGITS: LazyLock<Regex> = LazyLock::new(|| {
         re(r"(?i)\b(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d+))?(?:(k|m|bn)\b|\s(thousand|million|billion)\b)?(\s?%|\s(?:percent|per cent)\b)?")
     });
     static WORDS: LazyLock<Regex> = LazyLock::new(|| {
-        let small = SMALL_NUMBERS.join("|");
-        let tens = TENS.join("|");
-        re(&format!(r"(?i)\b(?:({tens})(?:[- ]({small}))?|({small}))\b(\s?%|\s(?:percent|per cent)\b)?"))
+        let mults = MULTIPLIERS.map(|(w, _)| w).join("|");
+        let word = format!("(?:{}|{}|{mults})", SMALL_NUMBERS.join("|"), TENS.join("|"));
+        re(&format!(r"(?i)\b(?:(?:a|an)\s+(?:{mults})\b|{word}\b)(?:[\s\-\u{{2010}}-\u{{2015}}]+{word}\b)*(\s?%|\s(?:percent|per cent)\b)?"))
     });
-    let mut out = Vec::new();
+    static ROUGH: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)\b(hundreds|thousands|millions|dozens)\s+of\b"));
+    static QUALIFIER: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)(?:^|[^\p{L}])(over|more\s+than|above|upwards\s+of|at\s+least|nearly|almost|up\s+to)\s*$"));
+
+    // (start, end, key)
+    let mut spans: Vec<(usize, usize, String)> = Vec::new();
     for c in DIGITS.captures_iter(text) {
         let int = c[1].replace(',', "");
         let frac = c.get(2).map_or("", |m| m.as_str()).trim_end_matches('0');
@@ -230,33 +329,213 @@ fn numbers_in(text: &str, is_source: bool) -> Vec<(String, String)> {
         if c.get(5).is_some() {
             key.push('%');
         }
-        out.push((key, c[0].trim().to_string()));
+        let m = c.get(0).unwrap();
+        spans.push((m.start(), m.start() + m.as_str().trim_end().len(), key));
     }
     for c in WORDS.captures_iter(text) {
-        let idx = |list: &[&str], s: &str| list.iter().position(|w| w.eq_ignore_ascii_case(s)).unwrap_or(0);
-        let value = match (c.get(1), c.get(2), c.get(3)) {
-            (Some(t), unit, _) => (idx(&TENS, t.as_str()) + 2) * 10 + unit.map_or(0, |u| idx(&SMALL_NUMBERS, u.as_str())),
-            (None, _, Some(s)) => {
-                if !is_source && s.as_str().eq_ignore_ascii_case("one") {
-                    continue;
-                }
-                idx(&SMALL_NUMBERS, s.as_str())
+        let m = c.get(0).unwrap();
+        if spans.iter().any(|(s, e, _)| m.start() < *e && *s < m.end()) {
+            continue;
+        }
+        let words: Vec<String> = m.as_str().split(|ch: char| ch.is_whitespace() || ('\u{2010}'..='\u{2015}').contains(&ch) || ch == '-').filter(|w| !w.is_empty()).map(str::to_lowercase).collect();
+        let (mut total, mut current) = (0u64, 0u64);
+        for w in &words {
+            if let Some(i) = SMALL_NUMBERS.iter().position(|x| x == w) {
+                current += i as u64;
+            } else if let Some(i) = TENS.iter().position(|x| x == w) {
+                current += (i as u64 + 2) * 10;
+            } else if w == "hundred" {
+                current = current.max(1) * 100;
+            } else if let Some((_, f)) = MULTIPLIERS.iter().find(|(x, _)| x == w) {
+                total += current.max(1) * f;
+                current = 0;
             }
-            _ => continue,
-        };
-        let key = if c.get(4).is_some() { format!("{value}%") } else { value.to_string() };
-        out.push((key, c[0].trim().to_string()));
+        }
+        let percent = c.get(1).is_some();
+        if !is_source && !percent && words == ["one"] {
+            continue;
+        }
+        let key = if percent { format!("{}%", total + current) } else { (total + current).to_string() };
+        spans.push((m.start(), m.start() + m.as_str().trim_end().len(), key));
+    }
+    for c in ROUGH.captures_iter(text) {
+        let m = c.get(0).unwrap();
+        spans.push((m.start(), m.end(), c[1].to_lowercase()));
+    }
+    spans.sort_by_key(|s| s.0);
+
+    let currency_before = |start: usize| text[..start].trim_end().chars().last().filter(|c| "$£€₦¥".contains(*c));
+    let mut out: Vec<NumberUse> = Vec::new();
+    let mut i = 0;
+    while i < spans.len() {
+        // A range ("30 to 35", "13-17", "£5 to £10") shares what it counts.
+        let mut j = i;
+        while j + 1 < spans.len() {
+            let gap = text[spans[j].1..spans[j + 1].0].trim().trim_end_matches(|c: char| "$£€₦¥".contains(c)).trim().to_lowercase();
+            if !matches!(gap.as_str(), "-" | "\u{2010}" | "\u{2011}" | "\u{2012}" | "\u{2013}" | "\u{2014}" | "\u{2212}" | "to" | "or" | "and") {
+                break;
+            }
+            j += 1;
+        }
+        let mut end = spans[j].1;
+        let plus = text[end..].starts_with('+');
+        if plus {
+            end += 1;
+        }
+        let (after, counts, unit, used) = words_after(&text[end..]);
+        let before = word_before(text, spans[i].0);
+        for (k, (start, stop, key)) in spans[i..=j].iter().enumerate() {
+            let last_plus = plus && i + k == j;
+            let mut shown_start = *start;
+            let currency = currency_before(*start);
+            if let Some(c) = currency {
+                shown_start = text[..*start].trim_end().len() - c.len_utf8();
+            }
+            let qual = QUALIFIER.captures(&text[..shown_start]);
+            let qualifier = if last_plus {
+                Some("more than")
+            } else {
+                qual.as_ref().map(|q| match q[1].to_lowercase().split_whitespace().next().unwrap_or("") {
+                    "nearly" | "almost" => "nearly",
+                    "up" => "up to",
+                    "at" => "at least",
+                    _ => "more than",
+                })
+            };
+            if let Some(q) = qual.filter(|_| !last_plus) {
+                shown_start = q.get(1).unwrap().start();
+            }
+            let shown_end = if last_plus { stop + 1 } else { *stop };
+            out.push(NumberUse {
+                key: key.clone(),
+                shown: text[shown_start..shown_end].to_string(),
+                said: text[shown_start..end + used].trim_end_matches(['.', ',']).to_string(),
+                currency: currency.or(unit),
+                qualifier,
+                after: after.clone(),
+                counts,
+                before: before.clone(),
+            });
+        }
+        i = j + 1;
     }
     out
+}
+
+/// Words that end what a number counts: "14 teachers to spot", "1000 families a month".
+const NUMBER_STOP: &[&str] = &[
+    "a", "an", "the", "to", "of", "for", "in", "on", "at", "by", "with", "from", "and", "or", "but", "as", "per", "each", "every", "i",
+    "we", "you", "he", "she", "they", "it", "who", "that", "which", "this", "these", "those", "is", "are", "was", "were", "be", "been",
+    "has", "have", "had", "than", "into", "across", "during", "since", "until", "while", "when",
+];
+
+/// Up to two words after a number, as stems, whether the first is a plural noun, a currency
+/// named in words ("500 pounds"), and how many bytes of `rest` those words take.
+fn words_after(rest: &str) -> (Vec<String>, bool, Option<char>, usize) {
+    let mut words: Vec<String> = Vec::new();
+    let mut pos = 0;
+    for m in TOKEN.find_iter(rest) {
+        if words.len() == 2 || !rest[pos..m.start()].chars().all(char::is_whitespace) {
+            break;
+        }
+        let tok = clean_token(m.as_str());
+        let lower = tok.to_lowercase();
+        if tok.starts_with(|c: char| c.is_ascii_digit()) || NUMBER_STOP.contains(&lower.as_str()) || ((lower.ends_with("ed") || lower.ends_with("ing")) && lower.len() > 4) {
+            break;
+        }
+        words.push(lower);
+        pos = m.end();
+        if tok.len() != m.as_str().len() {
+            break; // "students." ends the phrase
+        }
+    }
+    let counts = words.first().is_some_and(|w| w.ends_with('s') && !w.ends_with("ss"));
+    let unit = match words.first().map(|w| stem(w)).as_deref() {
+        Some("dollar" | "usd") => Some('$'),
+        Some("pound" | "gbp") => Some('£'),
+        Some("euro" | "eur") => Some('€'),
+        Some("naira" | "ngn") => Some('₦'),
+        _ => None,
+    };
+    if unit.is_some() {
+        return (Vec::new(), false, unit, pos);
+    }
+    if words.first().is_some_and(|w| w.starts_with("year-old") || (w.starts_with("year") && words.get(1).is_some_and(|o| o.starts_with("old")))) {
+        return (vec!["age".into()], false, None, pos);
+    }
+    (words.iter().map(|w| stem(w)).collect(), counts, None, pos)
+}
+
+/// The word right before a number, skipping small words: "classes of 30" -> "clas".
+fn word_before(text: &str, start: usize) -> String {
+    const SKIP: &[&str] = &["of", "to", "by", "in", "for", "with", "at", "from", "the", "a", "an", "about", "around", "over", "nearly", "almost", "than", "more", "least", "up", "above"];
+    let mut slice = text[..start].trim_end_matches(|c: char| "$£€₦¥".contains(c));
+    loop {
+        let trimmed = slice.trim_end();
+        if trimmed.len() == slice.len() && !slice.is_empty() {
+            return String::new(); // glued to something: "+234"
+        }
+        let Some(m) = TOKEN.find_iter(trimmed).last().filter(|m| m.end() == trimmed.len()) else { return String::new() };
+        let tok = m.as_str();
+        if clean_token(tok).len() != tok.len() || tok.starts_with(|c: char| c.is_ascii_digit()) {
+            return String::new();
+        }
+        let lower = tok.to_lowercase();
+        if !SKIP.contains(&lower.as_str()) {
+            return if matches!(lower.as_str(), "aged" | "age" | "ages") { "age".into() } else { stem(&lower) };
+        }
+        slice = &trimmed[..m.start()];
+    }
+}
+
+fn is_year(key: &str) -> bool {
+    key.parse::<u32>().is_ok_and(|y| (1900..=2099).contains(&y))
+}
+
+enum NumberMiss {
+    Absent,
+    /// The source has the value, counting something else; with how the source says it.
+    Unit(String),
+    Qualifier,
+}
+
+/// Whether the sources state this number, with the same unit, for the same thing.
+fn number_check(c: &NumberUse, ev: &[NumberUse]) -> Result<(), NumberMiss> {
+    let same: Vec<&NumberUse> = ev.iter().filter(|s| s.key == c.key).collect();
+    let Some(first) = same.first() else { return Err(NumberMiss::Absent) };
+    let describes = |s: &NumberUse| {
+        if s.currency != c.currency {
+            return false;
+        }
+        if !c.after.is_empty() && (!is_year(&c.key) || c.counts) {
+            return c.after.iter().any(|w| s.after.contains(w) || s.before == *w);
+        }
+        if c.after.is_empty() && c.currency.is_none() && !c.key.ends_with('%') && !is_year(&c.key) && !c.before.is_empty() {
+            return s.after.contains(&c.before) || s.before == c.before;
+        }
+        true
+    };
+    let matching: Vec<&&NumberUse> = same.iter().filter(|s| describes(s)).collect();
+    if matching.is_empty() {
+        return Err(NumberMiss::Unit(first.said.clone()));
+    }
+    if c.qualifier.is_some() && !matching.iter().any(|s| s.qualifier == c.qualifier) {
+        return Err(NumberMiss::Qualifier);
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------------------------
 // Names: proper nouns, acronyms, tools and products.
 
-/// True when a token names something: an acronym (SQL), a capitalised word away from the start
-/// of a sentence (Greenfield), a mixed-case or symbol name (iOS, C++, Node.js), or an email.
-fn is_name(tok: &str, sentence_start: bool) -> bool {
+/// True when a token names something: an acronym (SQL), a capitalised word (Greenfield), a
+/// mixed-case or symbol name (iOS, C++, Node.js), or an email.
+fn is_name(tok: &str) -> bool {
     if tok == "I" || tok == "A" || tok.starts_with("I'") {
+        return false;
+    }
+    static SHORT_NUMBER: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)^\d+(?:\.\d+)?(?:k|m|bn)$"));
+    if matches!(tok.to_lowercase().trim_end_matches('.'), "e.g" | "i.e" | "eg" | "ie" | "etc" | "vs") || SHORT_NUMBER.is_match(tok) {
         return false;
     }
     let has_letter = tok.chars().any(char::is_alphabetic);
@@ -267,16 +546,82 @@ fn is_name(tok: &str, sentence_start: bool) -> bool {
     if has_digit || tok.contains(['+', '#', '@']) || tok.trim_matches('.').contains('.') {
         return true;
     }
-    if tok.chars().skip(1).any(char::is_uppercase) {
-        return true;
-    }
-    tok.starts_with(char::is_uppercase) && !sentence_start
+    tok.chars().any(char::is_uppercase)
 }
 
-/// True when the token at `start` opens a sentence, where any word is capitalised.
+/// True when the token at `start` opens a sentence or follows a colon, where any word is capitalised.
 fn at_sentence_start(text: &str, start: usize) -> bool {
     let before = text[..start].trim_end_matches(|c: char| c.is_whitespace() || "\"'(*•-\u{2013}\u{2014}".contains(c));
-    before.is_empty() || before.ends_with(['.', '!', '?'])
+    before.is_empty() || before.ends_with(['.', '!', '?', ':'])
+}
+
+/// Words that open sentences without naming anything.
+const FUNCTION_WORDS: &[&str] = &[
+    "a", "an", "the", "i", "we", "my", "our", "your", "their", "his", "her", "its", "this", "that", "these", "those", "there", "here",
+    "it", "they", "you", "he", "she", "me", "us", "them", "and", "or", "but", "so", "yet", "nor", "at", "in", "on", "of", "for", "to",
+    "from", "by", "with", "without", "within", "into", "onto", "over", "under", "after", "before", "during", "since", "until", "while",
+    "when", "where", "which", "who", "whom", "whose", "what", "why", "how", "as", "if", "then", "than", "though", "although", "because",
+    "about", "across", "along", "alongside", "around", "among", "between", "beyond", "through", "throughout", "toward", "towards",
+    "upon", "via", "per", "also", "again", "always", "often", "sometimes", "usually", "mostly", "mainly", "currently", "previously",
+    "recently", "later", "now", "today", "first", "second", "third", "next", "finally", "still", "just", "only", "even", "both", "each",
+    "every", "either", "neither", "all", "any", "some", "many", "most", "more", "much", "several", "few", "other", "another", "such",
+    "same", "is", "are", "was", "were", "be", "been", "being", "am", "have", "has", "had", "having", "do", "does", "did", "will",
+    "would", "can", "could", "should", "may", "might", "must", "shall", "yes", "no", "not", "please", "thank", "thanks", "dear",
+    "outside", "inside", "besides", "beside", "together", "plus", "once", "twice", "working", "hands-on", "self-taught",
+];
+
+/// Common CV verbs a bullet may open with in present or past tense (compared by stem).
+const COMMON_VERBS: &[&str] = &[
+    "achieve", "analyse", "answer", "apply", "arrange", "assess", "audit", "automate", "calculate", "check", "clean", "coach",
+    "collaborate", "collect", "communicate", "compare", "compile", "complete", "conduct", "coordinate", "create", "deliver", "deploy",
+    "develop", "document", "draft", "edit", "enter", "establish", "evaluate", "explain", "fix", "forecast", "gather", "generate", "guide",
+    "handle", "identify", "improve", "increase", "introduce", "investigate", "keep", "kept", "launch", "learn", "maintain", "make", "made",
+    "map", "measure", "mentor", "model", "monitor", "organise", "plan", "prepare", "present", "prioritise", "process", "produce",
+    "program", "provide", "publish", "query", "raise", "record", "reduce", "report", "research", "resolve", "review", "save", "schedule",
+    "score", "select", "serve", "set", "share", "simplify", "solve", "streamline", "study", "summarise", "test", "track", "train",
+    "translate", "tutor", "update", "visualise", "volunteer", "work", "write", "wrote", "gave", "give", "took", "take", "sent", "send",
+    "met", "meet", "got", "get", "began", "begin", "chose", "choose", "drew", "draw", "found", "find", "held", "hold", "sold", "sell",
+    "spoke", "speak", "told", "tell", "won", "win", "brought", "bring", "bought", "buy", "grew", "grow", "showed", "show", "cut", "put",
+];
+
+/// Words of a leading CV label ("Programming Languages:", "Technical Skills:").
+const LABEL_WORDS: &[&str] = &[
+    "skills", "skill", "languages", "language", "programming", "spoken", "tools", "tool", "technologies", "technology", "technical",
+    "certifications", "certification", "certificates", "education", "experience", "summary", "profile", "interests", "key", "core",
+    "other", "software", "and", "&",
+];
+
+/// True for a capitalised word at a sentence start that is an ordinary word, not a name: a
+/// function word, a known verb, or a word the person's sources use in lowercase somewhere.
+fn is_ordinary(tok: &str, ordinary: &HashSet<String>) -> bool {
+    let rest_lower = tok.chars().skip(1).all(|c| !c.is_uppercase());
+    if !rest_lower {
+        return false;
+    }
+    let lower = tok.to_lowercase();
+    let s = stem(&lower);
+    FUNCTION_WORDS.contains(&lower.as_str())
+        || tier(&lower).is_some()
+        || SMALL_NUMBERS.contains(&lower.as_str())
+        || TENS.contains(&lower.as_str())
+        || COMMON_VERBS.iter().any(|v| stem(v) == s)
+        || (lower.len() >= 5 && lower.ends_with("ed") && lower.chars().all(|c| c.is_ascii_lowercase()))
+        || (lower.len() >= 9 && lower.ends_with("ly") && lower.chars().all(|c| c.is_ascii_lowercase()))
+        || ordinary.contains(&s)
+}
+
+/// Stems of the words the person writes in lowercase, across every source.
+fn ordinary_words(all: &[(String, String)]) -> HashSet<String> {
+    let mut out = HashSet::new();
+    for (_, text) in all {
+        for m in TOKEN.find_iter(&normalise(text)) {
+            let tok = clean_token(m.as_str());
+            if tok.starts_with(char::is_lowercase) {
+                out.insert(stem(tok));
+            }
+        }
+    }
+    out
 }
 
 /// Words a greeting, closing or signature may use besides the job and the person's name.
@@ -295,30 +640,38 @@ const FRAME_WORDS: &[&str] = &[
 // Added for this app: ran, taught and assisted, managed, headed, directed, oversaw, spearheaded.
 // Tier 1: took part. Tier 2: did the work. Tier 3: owned the mandate.
 
-const SCOPE_TIERS: &[(&str, u8)] = &[
-    ("contribute", 1), ("contributed", 1), ("contributes", 1), ("contributing", 1),
-    ("help", 1), ("helped", 1), ("helps", 1), ("helping", 1),
-    ("support", 1), ("supported", 1), ("supports", 1), ("supporting", 1),
-    ("assist", 1), ("assisted", 1), ("assists", 1), ("assisting", 1),
-    ("build", 2), ("built", 2), ("builds", 2), ("building", 2),
-    ("implement", 2), ("implemented", 2), ("implements", 2), ("implementing", 2),
-    ("design", 2), ("designed", 2), ("designs", 2), ("designing", 2),
-    ("run", 2), ("ran", 2), ("runs", 2), ("running", 2),
-    ("teach", 2), ("taught", 2), ("teaches", 2), ("teaching", 2),
-    ("lead", 3), ("led", 3), ("leads", 3), ("leading", 3),
-    ("own", 3), ("owned", 3), ("owns", 3), ("owning", 3),
-    ("architect", 3), ("architected", 3), ("architects", 3), ("architecting", 3),
-    ("drive", 3), ("drove", 3), ("drives", 3), ("driving", 3),
-    ("manage", 3), ("managed", 3), ("manages", 3), ("managing", 3),
-    ("head", 3), ("headed", 3), ("heads", 3), ("heading", 3),
-    ("direct", 3), ("directed", 3), ("directs", 3), ("directing", 3),
-    ("oversee", 3), ("oversaw", 3), ("oversees", 3), ("overseeing", 3),
-    ("spearhead", 3), ("spearheaded", 3), ("spearheads", 3), ("spearheading", 3),
+const SCOPE_TIERS: &[(u8, &[&str])] = &[
+    (1, &["contribute", "contributed", "contributes", "contributing"]),
+    (1, &["help", "helped", "helps", "helping"]),
+    (1, &["support", "supported", "supports", "supporting"]),
+    (1, &["assist", "assisted", "assists", "assisting"]),
+    (1, &["use", "used", "uses", "using"]),
+    (2, &["build", "built", "builds", "building"]),
+    (2, &["implement", "implemented", "implements", "implementing"]),
+    (2, &["design", "designed", "designs", "designing"]),
+    (2, &["run", "ran", "runs", "running"]),
+    (2, &["teach", "taught", "teaches", "teaching"]),
+    (3, &["lead", "led", "leads", "leading"]),
+    (3, &["own", "owned", "owns", "owning"]),
+    (3, &["architect", "architected", "architects", "architecting"]),
+    (3, &["drive", "drove", "drives", "driving"]),
+    (3, &["manage", "managed", "manages", "managing"]),
+    (3, &["head", "headed", "heads", "heading"]),
+    (3, &["direct", "directed", "directs", "directing"]),
+    (3, &["oversee", "oversaw", "oversees", "overseeing"]),
+    (3, &["spearhead", "spearheaded", "spearheads", "spearheading"]),
+    (3, &["supervise", "supervised", "supervises", "supervising"]),
+    (3, &["founded", "founding", "founds", "co-founded"]),
 ];
 
-fn tier(word: &str) -> Option<u8> {
+/// The tier of a scope verb and all its forms.
+fn verb_group(word: &str) -> Option<(u8, &'static [&'static str])> {
     let word = word.to_lowercase();
-    SCOPE_TIERS.iter().find(|(w, _)| *w == word).map(|(_, t)| *t)
+    SCOPE_TIERS.iter().find(|(_, forms)| forms.contains(&word.as_str())).copied()
+}
+
+fn tier(word: &str) -> Option<u8> {
+    verb_group(word).map(|(t, _)| t)
 }
 
 const TIER_WORDS: [&str; 3] = ["helped, supported, contributed", "built, ran, taught, designed", "led, owned, managed"];
@@ -409,47 +762,85 @@ fn content_tokens(text: &str) -> HashSet<String> {
         .collect()
 }
 
-/// A line naming a role, school or period ("Mathematics Teacher, Greenfield College (2018 - 2024)")
-/// says nothing about scope, so it neither accuses nor vouches.
-fn is_heading_line(text: &str) -> bool {
-    static YEAR: LazyLock<Regex> = LazyLock::new(|| re(r"\b(?:19|20)\d\d\b"));
-    YEAR.is_match(text) || !text.chars().any(char::is_lowercase)
+/// True when a cited text uses the claim's verb itself in any form ("building" for "Built"),
+/// and not after "helped" or the like ("helped build" does not vouch for "Built").
+fn source_uses_verb(verb: &str, cited: &[(String, String)]) -> bool {
+    let Some((_, forms)) = verb_group(verb) else { return false };
+    cited.iter().any(|(_, text)| {
+        let words: Vec<String> = TOKEN.find_iter(text).map(|m| clean_token(m.as_str()).to_lowercase()).collect();
+        words.iter().enumerate().any(|(i, w)| {
+            forms.contains(&w.as_str())
+                && !(forms[0] == "lead" && words.get(i + 1).is_some_and(|n| n == "to"))
+                && !words[i.saturating_sub(2)..i].iter().any(|p| tier(p) == Some(1))
+        })
+    })
+}
+
+/// Words that claim ownership wherever they stand: "led", "manager", "head of", "independently".
+fn ownership_words(text: &str) -> Vec<String> {
+    static OWNERSHIP: LazyLock<Regex> = LazyLock::new(|| {
+        re(r"(?i)\b(led|lead|leads|leading|manage|managed|manages|managing|managers?|headed|head\s+of|directed|directing|directors?|founded|founders?|co-founded|owned|owners?|oversaw|oversee|oversees|overseeing|supervised|supervise|supervising|supervisors?|spearheaded|spearheading|independently|single-handedly|singlehandedly)\b(\s+to\b)?")
+    });
+    OWNERSHIP
+        .captures_iter(text)
+        .filter(|c| {
+            let w = c[1].to_lowercase();
+            let led_to = c.get(2).is_some() && matches!(w.as_str(), "led" | "lead" | "leads" | "leading");
+            let hiring = w.starts_with("manager") && text[..c.get(1).unwrap().start()].to_lowercase().trim_end().ends_with("hiring");
+            !led_to && !hiring
+        })
+        .map(|c| c[1].to_string())
+        .collect()
+}
+
+/// A finding when the claim uses an ownership word and no cited source says the person owned
+/// anything: no ownership word, no "alone" or "on my own".
+fn ownership_problem(text: &str, cited: &[(String, String)], cited_ids: &str) -> Option<String> {
+    static ALONE: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)\b(?:alone|on\s+my\s+own|by\s+myself|solely|sole)\b"));
+    let claimed = ownership_words(text);
+    let word = claimed.first()?;
+    let backed = cited.iter().any(|(_, t)| !ownership_words(t).is_empty() || ALONE.is_match(t));
+    (!backed).then(|| {
+        format!(
+            "\"{word}\" claims more ownership than the cited sources ({cited_ids}) give: none of them says the person led, managed or owned this. \
+             Use the source's own wording, or use \"{word}\" only if a saved answer from the person says so, and cite it."
+        )
+    })
 }
 
 /// A finding when the claim's verb climbs above every cited source clause about the same work.
-fn scope_problem(claim: &Claim, cited: &[(String, String)]) -> Option<String> {
-    for clause in scope_clauses(&claim.text) {
-        let found = if claim.kind == ClaimKind::Sentence { sentence_verb(clause) } else { opening_verb(clause) };
+/// A source clause whose verb is not ranked counts as doing the work (tier 2).
+fn scope_problem(kind: ClaimKind, text: &str, cited: &[(String, String)]) -> Option<String> {
+    for clause in scope_clauses(text) {
+        let found = if kind == ClaimKind::Sentence { sentence_verb(clause).or_else(|| opening_verb(clause)) } else { opening_verb(clause) };
         let Some((verb, claimed)) = found else { continue };
         if claimed < 2 {
             continue;
         }
         let tokens = content_tokens(clause);
-        if tokens.is_empty() {
+        if tokens.is_empty() || source_uses_verb(&verb, cited) {
             continue;
         }
-        let mut weaker: Option<(u8, &str, &str)> = None;
+        let mut weaker: Option<(u8, usize, &str, &str)> = None;
         let mut vouched = false;
-        for (id, text) in cited.iter().filter(|(_, t)| !is_heading_line(t)) {
+        for (id, text) in cited {
             for source_clause in scope_clauses(text) {
                 let shared = content_tokens(source_clause).intersection(&tokens).count();
                 if shared == 0 {
                     continue;
                 }
-                match source_tier(source_clause) {
-                    Some(t) if t < claimed => {
-                        if shared >= tokens.len().min(2) && weaker.is_none_or(|(w, _, _)| t > w) {
-                            weaker = Some((t, id, text));
-                        }
-                    }
-                    _ => vouched = true,
+                let t = source_tier(source_clause).unwrap_or(2);
+                if t >= claimed {
+                    vouched = true;
+                } else if shared >= tokens.len().min(2) && weaker.is_none_or(|(w, n, _, _)| (t, shared) > (w, n)) {
+                    weaker = Some((t, shared, id, text));
                 }
             }
         }
         if vouched {
             continue;
         }
-        if let Some((t, id, text)) = weaker {
+        if let Some((t, _, id, text)) = weaker {
             let source_verb = scope_clauses(text).into_iter().find_map(|c| {
                 let c = c.trim_start_matches(|ch: char| !ch.is_alphanumeric());
                 let w = first_word(c);
@@ -470,10 +861,22 @@ fn scope_problem(claim: &Claim, cited: &[(String, String)]) -> Option<String> {
 // ---------------------------------------------------------------------------------------------
 // check_claims
 
+/// The text with every whole occurrence of `phrase` taken out (any case, any punctuation between
+/// its words), so a letter may name the job without vouching for each word of its title.
+fn without_phrase(text: &str, phrase: &str) -> String {
+    let words: Vec<String> = phrase.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(regex::escape).collect();
+    if words.is_empty() {
+        return text.to_string();
+    }
+    re(&format!(r"(?i)\b{}\b", words.join(r"[^\p{L}\p{N}]+"))).replace_all(text, " ").into_owned()
+}
+
 /// Empty result = the document passes.
 pub fn check_claims(claims: &[Claim], sources: &Sources) -> Vec<Finding> {
+    static LABEL: LazyLock<Regex> = LazyLock::new(|| re(r"^\s*\p{L}[\p{L} &/-]{0,40}:"));
     let all = sources.all();
     let all_ev: Vec<(&str, Evidence)> = all.iter().map(|(id, t)| (id.as_str(), Evidence::of([t.as_str()]))).collect();
+    let ordinary = ordinary_words(&all);
     let job = format!("{}\n{}", sources.job_company, sources.job_title);
     let mut out = Vec::new();
 
@@ -503,7 +906,7 @@ pub fn check_claims(claims: &[Claim], sources: &Sources) -> Vec<Finding> {
             let mut cited = Vec::new();
             for id in &claim.sources {
                 match sources.resolve(id) {
-                    Ok(text) => cited.push((id.clone(), text)),
+                    Ok(text) => cited.push((id.clone(), normalise(&text))),
                     Err(problem) => problems.push(format!("{problem}. Cite only sources that exist, or remove the claim.")),
                 }
             }
@@ -511,11 +914,7 @@ pub fn check_claims(claims: &[Claim], sources: &Sources) -> Vec<Finding> {
                 push_all(&mut out, claim, problems);
                 continue;
             }
-            let mut ev = Evidence::of(cited.iter().map(|(_, t)| t.as_str()));
-            if claim.kind == ClaimKind::Sentence {
-                ev.add(&job);
-            }
-            (cited, ev)
+            (cited.clone(), Evidence::of(cited.iter().map(|(_, t)| t.as_str())))
         };
         let cited_ids = if cited.is_empty() {
             "the job's company and title, and the person's name".to_string()
@@ -532,44 +931,69 @@ pub fn check_claims(claims: &[Claim], sources: &Sources) -> Vec<Finding> {
             }
         };
 
-        // Numbers.
-        let text = straighten(&claim.text);
-        for (key, shown) in numbers_in(&text, false) {
-            if ev.numbers.contains(&key) {
-                continue;
+        // A letter sentence may name the company and the job title, each as a whole.
+        let mut text = normalise(&claim.text);
+        if claim.kind == ClaimKind::Sentence {
+            for phrase in [&sources.job_title, &sources.job_company] {
+                text = without_phrase(&text, phrase);
             }
-            let hint = elsewhere(&|e: &Evidence| e.numbers.contains(&key));
-            problems.push(format!("The number \"{shown}\" is not in the cited sources ({cited_ids}).{hint}"));
+        }
+
+        // Numbers: the same value, unit and counted thing as a cited source.
+        for n in numbers_in(&text, false) {
+            let shown = &n.shown;
+            match number_check(&n, &ev.numbers) {
+                Ok(()) => {}
+                Err(NumberMiss::Absent) => {
+                    let hint = elsewhere(&|e: &Evidence| number_check(&n, &e.numbers).is_ok());
+                    problems.push(format!("The number \"{shown}\" is not in the cited sources ({cited_ids}).{hint}"));
+                }
+                Err(NumberMiss::Unit(said)) => {
+                    let hint = elsewhere(&|e: &Evidence| number_check(&n, &e.numbers).is_ok());
+                    problems.push(format!(
+                        "The number \"{shown}\" does not match the cited sources ({cited_ids}): there it is \"{said}\", which counts something else or has another unit. \
+                         Use the number only for what the source counts.{hint}"
+                    ));
+                }
+                Err(NumberMiss::Qualifier) => problems.push(format!(
+                    "\"{shown}\" is larger than the cited sources ({cited_ids}) say: they give the number without that word. Write the number as the source states it."
+                )),
+            }
         }
 
         // Names, tools, places, months.
+        let label_end = if claim.kind == ClaimKind::Frame { 0 } else { LABEL.find(&text).map_or(0, |m| m.end()) };
         for m in TOKEN.find_iter(&text) {
-            if text[m.end()..].starts_with(':') {
-                continue; // a label such as "Skills:"
-            }
             let tok = clean_token(m.as_str());
-            let start = claim.kind != ClaimKind::Fact && claim.kind != ClaimKind::Frame && at_sentence_start(&text, m.start());
+            let in_label = m.end() < label_end;
+            if in_label && LABEL_WORDS.contains(&tok.to_lowercase().as_str()) {
+                continue;
+            }
+            let lenient = in_label || (matches!(claim.kind, ClaimKind::Bullet | ClaimKind::Sentence) && at_sentence_start(&text, m.start()));
             if let Some(month) = month_number(tok) {
-                if !start && !ev.months.contains(&month) && !(tok == "May" && claim.kind == ClaimKind::Frame) {
+                let by_number = text[m.end()..].trim_start().starts_with(|c: char| c.is_ascii_digit()) || text[..m.start()].trim_end().ends_with(|c: char| c.is_ascii_digit());
+                if tok == "May" && !by_number {
+                    continue; // the verb
+                }
+                if !ev.months.contains(&month) {
                     let hint = elsewhere(&|e: &Evidence| e.months.contains(&month));
                     problems.push(format!("The month \"{tok}\" is not in the cited sources ({cited_ids}).{hint}"));
                 }
                 continue;
             }
-            if !is_name(tok, start) {
+            let needs_source = |w: &str| is_name(w) && !(lenient && is_ordinary(w, &ordinary));
+            if !needs_source(tok) {
                 continue;
             }
-            let lower = tok.to_lowercase();
-            let missing: Vec<&str> = if ev.words.contains(&lower) {
+            let missing: Vec<&str> = if ev.has_word(tok) {
                 Vec::new()
             } else if tok.contains(['-', '/']) {
-                tok.split(['-', '/']).filter(|p| is_name(p, start) && !ev.words.contains(&p.to_lowercase())).collect()
+                tok.split(['-', '/']).filter(|p| needs_source(p) && !ev.has_word(p)).collect()
             } else {
                 vec![tok]
             };
             for word in missing {
-                let lw = word.to_lowercase();
-                let hint = elsewhere(&|e: &Evidence| e.words.contains(&lw));
+                let hint = elsewhere(&|e: &Evidence| e.has_word(word));
                 let what = if claim.kind == ClaimKind::Frame {
                     format!("\"{word}\" is not the job's company or title or the person's name. A greeting, closing or signature may name only those.")
                 } else {
@@ -579,9 +1003,12 @@ pub fn check_claims(claims: &[Claim], sources: &Sources) -> Vec<Finding> {
             }
         }
 
-        // Scope of the verb.
+        // Scope of the verb, then ownership words anywhere in the claim.
         if matches!(claim.kind, ClaimKind::Bullet | ClaimKind::Sentence) {
-            problems.extend(scope_problem(claim, &cited));
+            match scope_problem(claim.kind, &text, &cited) {
+                Some(p) => problems.push(p),
+                None => problems.extend(ownership_problem(&text, &cited, &cited_ids)),
+            }
         }
 
         push_all(&mut out, claim, problems);

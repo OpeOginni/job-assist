@@ -9,3 +9,4 @@ serde.workspace = true
 serde_json.workspace = true
 jsa-doc = { path = "../doc" }
 regex = "1"
+unicode-normalization = "0.1"

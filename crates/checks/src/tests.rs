@@ -226,8 +226,9 @@ fn inflated_verb_fails() {
 
 #[test]
 fn verbs_that_are_not_inflation_pass() {
-    // A job title, not a verb.
-    assert_eq!(bullet("Lead teacher for the after-school coding club", &["cv:12"]), vec![]);
+    // A job title, not a verb, but a lead role still needs a source that says so.
+    assert_eq!(bullet("Lead teacher for the after-school coding club", &["cv:12", "answer:a2"]), vec![]);
+    assert!(mentions(&bullet("Lead teacher for the after-school coding club", &["cv:12"]), "\"Lead\" claims more ownership"));
     // Causation, not ownership.
     assert_eq!(bullet("Built a termly results tracker that led to 14 teachers spotting students falling behind", &["cv:10"]), vec![]);
 }
@@ -255,7 +256,7 @@ fn letter_sentence_may_name_the_job_but_not_other_companies() {
 
 #[test]
 fn number_parsing_normalises() {
-    let keys = |t: &str| numbers_in(t, true).into_iter().map(|(k, _)| k).collect::<Vec<_>>();
+    let keys = |t: &str| numbers_in(t, true).into_iter().map(|n| n.key).collect::<Vec<_>>();
     assert_eq!(keys("1,000"), ["1000"]);
     assert_eq!(keys("30%"), keys("30 percent"));
     assert_eq!(keys("thirty percent"), ["30%"]);
@@ -359,3 +360,161 @@ fn load_reads_cv_lines_and_answers() {
     assert_eq!(s.answers.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["q1", "7"]);
     assert!(Sources::load(&fixtures(), "Co", "Title").unwrap().answers.is_empty());
 }
+
+// --- review holes: false claims that must fail ----------------------------------------------
+
+/// The fixture CV with extra lines from 23 on, for cases the fixture does not cover.
+fn with_lines(extra: &[&str]) -> Sources {
+    let mut s = sources();
+    s.cv_lines.extend(extra.iter().map(|l| l.to_string()));
+    s
+}
+
+fn check_with(s: &Sources, kind: ClaimKind, text: &str, ids: &[&str]) -> Vec<Finding> {
+    check_claims(&[claim(kind, text, ids)], s)
+}
+
+#[test]
+fn capitalised_word_at_sentence_start_is_checked() {
+    for (text, word) in [
+        ("Tableau dashboards for attendance reports", "\"Tableau\""),
+        ("Google engineer writing SQL queries for attendance reports", "\"Google\""),
+        ("Harvard graduate who wrote SQL queries", "\"Harvard\""),
+        ("March 2023 volunteered at Lagos Food Bank", "\"March\""),
+        ("Wrote SQL queries. Tableau dashboards followed.", "\"Tableau\""),
+        ("Built reports with Tableau: monthly summaries", "\"Tableau\""),
+    ] {
+        let ids: &[&str] = if word == "\"March\"" { &["cv:14"] } else { &["cv:11"] };
+        assert!(mentions(&bullet(text, ids), word), "{text}: {:?}", bullet(text, ids));
+    }
+    assert!(mentions(&sentence("Tableau was my main tool for attendance reports.", &["cv:11"]), "\"Tableau\""));
+}
+
+#[test]
+fn negative_answers_vouch_for_nothing() {
+    let mut s = sources();
+    s.answers.push(AnswerSource { id: "n1".into(), question: "Have you used Tableau?".into(), answer: "No, I have never used Tableau.".into() });
+    s.answers.push(AnswerSource { id: "n2".into(), question: "Have you used Tableau?".into(), answer: "I have never used Tableau.".into() });
+    s.answers.push(AnswerSource { id: "n3".into(), question: "Have you used Tableau?".into(), answer: "Unfortunately, no.".into() });
+    for id in ["answer:n1", "answer:n2", "answer:n3"] {
+        let f = check_with(&s, ClaimKind::Bullet, "Built reports in Tableau", &["cv:11", id]);
+        assert!(mentions(&f, "\"Tableau\" is not in the cited sources") && mentions(&f, "Nothing the person gave states it"), "{id}: {f:?}");
+    }
+}
+
+#[test]
+fn answer_evidence_is_taken_sentence_by_sentence() {
+    let mut s = sources();
+    s.answers.push(AnswerSource {
+        id: "m1".into(),
+        question: "Have you worked with analyzing sales and revenue data in Power BI?".into(),
+        answer: "Not sales. At the food bank I tracked monthly donation totals and compared them month to month in the dashboard, for about a year.".into(),
+    });
+    s.answers.push(AnswerSource { id: "y1".into(), question: "Have you used Power BI?".into(), answer: "Yes, for a year at the food bank.".into() });
+    let ev = s.resolve("answer:m1").unwrap();
+    assert!(ev.contains("tracked monthly donation totals") && !ev.contains("sales"), "{ev}");
+    assert_eq!(check_with(&s, ClaimKind::Bullet, "Tracked monthly donation totals at the food bank and compared them month to month", &["answer:m1"]), vec![]);
+    assert!(mentions(&check_with(&s, ClaimKind::Bullet, "Analysed donation data in Power BI", &["answer:m1"]), "\"Power\""));
+    assert_eq!(check_with(&s, ClaimKind::Bullet, "Used Power BI at the food bank", &["answer:y1"]), vec![]);
+}
+
+#[test]
+fn letter_may_use_the_job_title_only_as_a_whole() {
+    let mut s = sources();
+    s.job_title = "Senior Tableau and Snowflake Engineer".into();
+    let f = check_with(&s, ClaimKind::Sentence, "I built Tableau and Snowflake dashboards for school attendance reports.", &["cv:11"]);
+    assert!(mentions(&f, "\"Tableau\"") && mentions(&f, "\"Snowflake\""), "{f:?}");
+    assert_eq!(check_with(&s, ClaimKind::Sentence, "I am applying for the Senior Tableau and Snowflake Engineer role at Brightpath Analytics.", &["cv:5"]), vec![]);
+    assert_eq!(check_with(&s, ClaimKind::Sentence, "I would like to join brightpath analytics as a senior tableau & snowflake engineer.", &["cv:5"]), vec![]);
+}
+
+#[test]
+fn scope_inflation_anywhere_in_the_claim_fails() {
+    let s = with_lines(&[
+        "Used Excel to track termly results for the maths department.",
+        "Helped organise the food bank's monthly donation drive in 2023.",
+        "Data Volunteer, Lagos Food Bank (2023 - 2024)",
+    ]);
+    let cases: &[(ClaimKind, &str, &[&str])] = &[
+        (ClaimKind::Bullet, "Built an Excel tracker of termly results for the maths department", &["cv:23"]),
+        (ClaimKind::Bullet, "Led termly results tracking in Excel for the maths department", &["cv:23"]),
+        (ClaimKind::Bullet, "Managed donation records in Excel and Python (pandas)", &["cv:15"]),
+        (ClaimKind::Bullet, "Independently led the food bank's monthly donation drive", &["cv:24"]),
+        (ClaimKind::Bullet, "Founded the food bank's monthly donation drive", &["cv:24"]),
+        (ClaimKind::Bullet, "Led the food bank's monthly donation drive in 2023", &["cv:24"]),
+        (ClaimKind::Sentence, "I taught Python basics and led the weekly after-school coding club.", &["cv:12"]),
+        (ClaimKind::Bullet, "Worked as data manager for the Lagos Food Bank", &["cv:25"]),
+        (ClaimKind::Bullet, "Head of the weekly after-school coding club", &["cv:12"]),
+        (ClaimKind::Bullet, "Taught Python basics to 20 students as the club's director", &["cv:12"]),
+    ];
+    for (kind, text, ids) in cases {
+        let f = check_with(&s, *kind, text, ids);
+        assert!(mentions(&f, "more ownership"), "{text}: {f:?}");
+    }
+}
+
+#[test]
+fn numbers_must_count_the_same_thing() {
+    let cases: &[(&str, &[&str], &str)] = &[
+        ("Taught 14 students", &["cv:9", "cv:10"], "\"14\""),
+        ("Taught 13 classes of 35 students", &["cv:9"], "\"13\""),
+        ("Taught 2018 students", &["cv:8", "cv:9"], "\"2018\""),
+        ("Taught maths to classes of 35+ students", &["cv:9"], "\"35+\""),
+        ("Taught maths to classes of over 35 students", &["cv:9"], "\"over 35\""),
+        ("Saved $1,000 for the food bank", &["answer:a3"], "\"$1,000\""),
+        ("Managed 30 analysts", &["answer:a3"], "\"30\""),
+        ("Reached one million families", &["answer:a3"], "\"one million\""),
+        ("Cut report prep time by one hundred percent", &["answer:a3"], "\"one hundred percent\""),
+        ("Built reports for a thousand teachers", &["cv:10"], "\"a thousand\""),
+        ("Taught classes of 30\u{a0}per\u{a0}cent of the school", &["cv:9"], "\"30"),
+        ("Taught hundreds of students Python", &["cv:12"], "\"hundreds of\""),
+    ];
+    for (text, ids, needle) in cases {
+        let f = bullet(text, ids);
+        assert!(mentions(&f, needle), "{text}: {f:?}");
+    }
+    let s = with_lines(&["Raised £500 for the coding club."]);
+    assert!(mentions(&check_with(&s, ClaimKind::Bullet, "Raised $500 for the coding club", &["cv:23"]), "\"$500\""));
+    assert_eq!(check_with(&s, ClaimKind::Bullet, "Raised 500 pounds for the coding club", &["cv:23"]), vec![]);
+}
+
+// --- review holes: honest claims that must pass ----------------------------------------------
+
+#[test]
+fn number_variants_pass() {
+    let s = with_lines(&["Tutored 200 students in exam maths.", "Coordinated 25 volunteers at the food bank."]);
+    assert_eq!(bullet("Built a dashboard reaching 1k families a month", &["answer:a3"]), vec![]);
+    assert_eq!(check_with(&s, ClaimKind::Bullet, "Tutored two hundred students in exam maths", &["cv:23"]), vec![]);
+    assert_eq!(check_with(&s, ClaimKind::Bullet, "Coordinated twenty\u{a0}five volunteers at the food bank", &["cv:24"]), vec![]);
+    assert_eq!(check_with(&s, ClaimKind::Bullet, "Coordinated twenty\u{2013}five volunteers at the food bank", &["cv:24"]), vec![]);
+    assert_eq!(bullet("Cut report prep time by 30\u{a0}per cent", &["answer:a3"]), vec![]);
+}
+
+#[test]
+fn fact_variants_pass() {
+    let s = with_lines(&[
+        "Data Visualization Volunteer, Lagos Community Centre (2022)",
+        "Behaviour Tracker in Excel for form tutors",
+        "Volunteer, Cr\u{e8}che Caf\u{e9} (2021)",
+    ]);
+    let fact = |text: &str, ids: &[&str]| check_with(&s, ClaimKind::Fact, text, ids);
+    assert_eq!(fact("Maths Teacher, Greenfield College, 2018 - 2024", &["cv:8"]), vec![]);
+    assert_eq!(fact("SQL Query", &["cv:11"]), vec![]);
+    assert_eq!(fact("Data Visualisation Volunteer, Lagos Community Center, 2022", &["cv:23"]), vec![]);
+    assert_eq!(fact("Behavior Tracker", &["cv:24"]), vec![]);
+    assert_eq!(fact("B.Sc. Mathematics, University of Lagos, 2017", &["cv:18"]), vec![]);
+    assert_eq!(fact("Programming Languages: Python, SQL", &["cv:22"]), vec![]);
+    assert_eq!(fact("Technical Skills: Excel, SQL, Looker Studio", &["cv:22"]), vec![]);
+    assert_eq!(fact("Volunteer, Cre\u{300}che Cafe\u{301}, 2021", &["cv:25"]), vec![]);
+    assert_eq!(bullet("Built a termly results tracker (e.g. Excel) used by 14 teachers", &["cv:10"]), vec![]);
+    assert_eq!(bullet("Coding club: Taught Python basics to 20 students every week", &["cv:12"]), vec![]);
+}
+
+#[test]
+fn verb_the_source_uses_in_another_form_passes() {
+    let s = with_lines(&["Supported teachers by building a termly results tracker in Excel."]);
+    assert_eq!(check_with(&s, ClaimKind::Bullet, "Built a termly results tracker in Excel", &["cv:23"]), vec![]);
+    let s = with_lines(&["Helped build a termly results tracker in Excel."]);
+    assert!(mentions(&check_with(&s, ClaimKind::Bullet, "Built a termly results tracker in Excel", &["cv:23"]), "\"Built\""));
+}
+

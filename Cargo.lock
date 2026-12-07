@@ -2439,6 +2439,7 @@ dependencies = [
  "dirs",
  "embed-resource",
  "include_dir",
+ "jsa-feeds",
  "rune",
  "rune-kit",
  "serde",
@@ -2482,6 +2483,7 @@ dependencies = [
  "regex",
  "serde",
  "serde_json",
+ "unicode-normalization",
 ]
 
 [[package]]
