@@ -314,7 +314,7 @@ pub fn boot(handle: AppHandle<State>) {
                 s.server = Some(server);
                 s.phase = Phase::Ready;
             });
-            refresh_sign_in(&client, &handle);
+            refresh_sign_in(&client, &handle, &paths);
             watch_extension(handle.clone());
             daily_find(&handle, &client, &paths);
             follow_events(client, handle);
@@ -334,10 +334,10 @@ pub fn sweep_sessions(client: &Client, paths: &Paths) -> Result<Vec<String>, Str
     Ok(stray)
 }
 
-fn refresh_sign_in(client: &Client, handle: &AppHandle<State>) {
+fn refresh_sign_in(client: &Client, handle: &AppHandle<State>, paths: &Paths) {
     let signed_in = client.signed_in();
     let model = if matches!(signed_in, Ok(true)) { client.model().ok() } else { None };
-    let (model, models) = chat::chosen_model(client, model);
+    let (model, models) = chat::chosen_model(client, paths, model);
     handle.update(move |s, _| match signed_in {
         Ok(yes) => {
             s.signed_in = yes;
@@ -443,6 +443,7 @@ fn describe_tool(name: &str) -> &'static str {
 pub fn sign_in(s: &mut State) {
     let (Some(client), Some(handle)) = (s.client(), s.handle.clone()) else { return };
     s.sign_in = SignIn::Waiting;
+    let paths = s.paths.clone();
     std::thread::spawn(move || {
         let outcome = (|| -> Result<(), String> {
             let (attempt, url) = client.sign_in_start()?;
@@ -461,7 +462,7 @@ pub fn sign_in(s: &mut State) {
             }
             Err("The sign-in page timed out. Please try again.".into())
         })();
-        refresh_sign_in(&client, &handle);
+        refresh_sign_in(&client, &handle, &paths);
         handle.update(move |s, _| {
             s.sign_in = match outcome {
                 Ok(()) => SignIn::Idle,
@@ -489,31 +490,44 @@ pub fn save_profile(s: &mut State) {
     }
 }
 
-/// The person pasted a job link: keep it, then score it.
-pub fn add_job(s: &mut State) {
-    let url = s.url.text.trim().to_owned();
-    if !(url.starts_with("http://") || url.starts_with("https://")) {
-        s.error = Some("Paste the full link to the job, starting with https://".into());
-        return;
+/// The text as one job link: a single `http` or `https` address with a host and no spaces.
+pub fn job_url(text: &str) -> Option<String> {
+    let t = text.trim();
+    if t.is_empty() || t.contains(char::is_whitespace) {
+        return None;
     }
-    // A pasted link is taken even when it was seen before, unless its job is still here.
+    let url = url::Url::parse(t).ok()?;
+    (matches!(url.scheme(), "http" | "https") && url.host_str().is_some_and(|h| !h.is_empty())).then(|| t.to_owned())
+}
+
+/// The person pasted a job link in the Jobs bar: keep it, show it, then score it.
+pub fn add_job(s: &mut State) {
+    let url = s.url.text.clone();
+    // Cleared first: starting the check may say why it cannot run.
+    s.error = None;
+    match add_job_url(s, &url) {
+        Ok(id) => {
+            s.url = TextEdit::default();
+            s.select(Some(id));
+        }
+        Err(e) => s.error = Some(e),
+    }
+}
+
+/// Keeps a job link and starts reading and scoring it. Returns the job's id; a link whose job is
+/// still here returns that job. A pasted link is taken even when it was seen before.
+pub fn add_job_url(s: &mut State, url: &str) -> Result<String, String> {
+    let Some(url) = job_url(url) else { return Err("Paste the full link to the job, starting with https://".into()) };
     let key = jsa_feeds::dedupe_key(&url);
     if let Some(id) = s.jobs.iter().find(|(job, _)| jsa_feeds::dedupe_key(&job.url) == key).map(|(job, _)| job.id.clone()) {
-        s.select(Some(id));
-        s.url = TextEdit::default();
-        return;
+        return Ok(id);
     }
     let id = s.paths.new_job_id("", "");
     let job = Job { id: id.clone(), url, source: "pasted".into(), status: "new".into(), added: store::today(), ..Job::default() };
-    if let Err(e) = s.paths.save_job(&job).and_then(|_| s.paths.mark_seen(&job.url)).and_then(|_| s.paths.write_posting(&job)) {
-        s.error = Some(e);
-        return;
-    }
-    s.url = TextEdit::default();
-    s.error = None;
+    s.paths.save_job(&job).and_then(|_| s.paths.mark_seen(&job.url)).and_then(|_| s.paths.write_posting(&job))?;
     s.reload_jobs();
-    s.select(Some(id.clone()));
     read_and_score(s, &id);
+    Ok(id)
 }
 
 pub fn score_job(s: &mut State, job_id: &str) {
@@ -1007,7 +1021,7 @@ impl State {
 }
 
 /// Asks the UI thread a question from a background thread and waits for the answer.
-fn ask<T: Send + 'static>(handle: &AppHandle<State>, question: impl FnOnce(&mut State) -> T + Send + 'static) -> Option<T> {
+pub(crate) fn ask<T: Send + 'static>(handle: &AppHandle<State>, question: impl FnOnce(&mut State) -> T + Send + 'static) -> Option<T> {
     let (tx, rx) = std::sync::mpsc::channel();
     handle.update(move |s, _| {
         let _ = tx.send(question(s));
@@ -1259,7 +1273,7 @@ mod real_find {
         let mut profile = paths.load_profile();
         profile.sites = vec![site.clone()];
         paths.save_profile(&profile).unwrap();
-        let (jobs, notes, _) = find::from_sites(&client, &model, &paths, &profile, "Run one search only and open at most two postings.", &|p| println!("{p}"));
+        let (jobs, notes, _) = find::from_sites(&client, &model, &paths, &profile, "Run one search only and open at most two postings.", None, &|p| println!("{p}"));
         println!("notes: {notes:?}");
         for job in &jobs {
             println!("found {} | {} | {} | {} | {} chars", job.id, job.source, job.title, job.url, job.description.len());
