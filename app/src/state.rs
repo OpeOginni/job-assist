@@ -109,7 +109,10 @@ pub struct State {
 
 impl State {
     pub fn new(handle: Option<AppHandle<State>>) -> State {
-        let paths = Paths::new();
+        State::open(Paths::new(), handle)
+    }
+
+    pub fn open(paths: Paths, handle: Option<AppHandle<State>>) -> State {
         let _ = paths.ensure();
         let profile = paths.load_profile();
         let jobs = paths.load_jobs();
@@ -209,8 +212,13 @@ impl State {
         self.runs.iter().find(|r| r.job_id == job_id)
     }
 
+    /// The jobs as the folder holds them, and the search run again over them, so a renamed or
+    /// deleted job never leaves a result behind.
     fn reload_jobs(&mut self) {
         self.jobs = self.paths.load_jobs();
+        if !self.search_query.text.trim().is_empty() {
+            self.search_hits = self.paths.search(&self.search_query.text);
+        }
     }
 }
 
@@ -426,6 +434,19 @@ pub fn score_job(s: &mut State, job_id: &str) {
     std::thread::spawn(move || score_now(&handle, &client, &paths, &model, &job_id));
 }
 
+/// Marks a job as being checked, from a background thread. False when a check of it is already
+/// running, such as one the person started.
+pub(crate) fn claim_score(handle: &AppHandle<State>, job_id: &str) -> bool {
+    let id = job_id.to_owned();
+    ask(handle, move |s| {
+        if s.run_for(&id).is_some() {
+            return false;
+        }
+        s.runs.push(Run { job_id: id, session: String::new(), status: "Starting".into() });
+        true
+    }) == Some(true)
+}
+
 /// Scores one job on the calling thread, showing it as being checked meanwhile.
 pub(crate) fn score_now(handle: &AppHandle<State>, client: &Client, paths: &Paths, model: &str, job_id: &str) {
     let id = job_id.to_owned();
@@ -493,11 +514,16 @@ impl State {
         let note = match &result {
             Ok(score) => match &score.error {
                 Some(problem) => {
-                    job.status = "unreadable".into();
+                    if !hand_set(&job.status) {
+                        job.status = "unreadable".into();
+                    }
                     problem.clone()
                 }
                 None => {
-                    job.status = "scored".into();
+                    // Where the person said an application stands stays as they said.
+                    if !hand_set(&job.status) {
+                        job.status = "scored".into();
+                    }
                     if job.company.is_empty() {
                         job.company = score.company.clone();
                     }
@@ -511,11 +537,18 @@ impl State {
                 }
             },
             Err(e) => {
-                job.status = "failed".into();
+                if !hand_set(&job.status) {
+                    job.status = "failed".into();
+                }
                 e.clone()
             }
         };
-        job.history.push(HistoryEntry { date: store::today(), status: job.status.clone(), note });
+        let event = match &result {
+            Ok(score) if score.error.is_none() => "scored",
+            Ok(_) => "unreadable",
+            Err(_) => "failed",
+        };
+        job.history.push(HistoryEntry { date: store::today(), status: event.into(), note });
         if let Err(e) = self.paths.save_job(&job).and_then(|_| self.paths.write_posting(&job)) {
             self.error = Some(e);
         }
@@ -528,6 +561,12 @@ impl State {
         }
         self.reload_jobs();
     }
+}
+
+/// Whether a status says where an application stands, set by the person or by applying, rather
+/// than where checking the job got to.
+fn hand_set(status: &str) -> bool {
+    !matches!(status, "" | "new" | "found" | "scored" | "unreadable" | "failed")
 }
 
 /// Removes a job completely: stops the assistant's work on it, deletes its conversations, then
@@ -546,7 +585,7 @@ pub fn delete_job(s: &mut State, job_id: &str) {
     if s.selected.as_deref() == Some(job_id) {
         s.selected = s.jobs.first().map(|(job, _)| job.id.clone());
     }
-    let (client, handle, dir) = (s.client(), s.handle.clone(), s.paths.job_dir(job_id));
+    let (client, handle, paths, id) = (s.client(), s.handle.clone(), s.paths.clone(), job_id.to_owned());
     std::thread::spawn(move || {
         if let Some(client) = client {
             for session in &sessions {
@@ -554,7 +593,7 @@ pub fn delete_job(s: &mut State, job_id: &str) {
                 let _ = client.delete_session(session);
             }
         }
-        if let (Err(e), Some(handle)) = (std::fs::remove_dir_all(&dir), handle) {
+        if let (Err(e), Some(handle)) = (paths.remove_job(&id), handle) {
             handle.update(move |s, _| {
                 s.error = Some(format!("The job's folder could not be deleted: {e}"));
                 s.reload_jobs();
@@ -616,6 +655,72 @@ pub fn answer_question(s: &mut State, form: &str) {
             handle.update(move |s, _| s.error = Some(e));
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_state() -> State {
+        let root = std::env::temp_dir().join(format!("jsa-state-{}", uuid::Uuid::new_v4().simple()));
+        let paths = Paths { data: root.join("data"), oc_config: root.join("c"), oc_home: root.join("h"), logs: root.join("l") };
+        State::open(paths, None)
+    }
+
+    fn score() -> Score {
+        Score { company: "Acme".into(), title: "Data Analyst".into(), score: 4.2, summary: "Good fit.".into(), ..Score::default() }
+    }
+
+    #[test]
+    fn scoring_keeps_hand_statuses() {
+        let mut s = temp_state();
+        for (status, after) in [("applied", "applied"), ("interview", "interview"), ("not_for_me", "not_for_me"), ("sent", "sent"), ("replied", "replied"), ("found", "scored"), ("new", "scored"), ("failed", "scored")] {
+            let id = format!("Acme-Data-Analyst-{status}");
+            let job = Job { id: id.clone(), company: "Acme".into(), title: "Data Analyst".into(), status: status.into(), ..Job::default() };
+            s.paths.save_job(&job).unwrap();
+            s.finish_score(&id, Ok(score()));
+            let job = s.paths.load_job(&id).unwrap();
+            assert_eq!(job.status, after, "{status}");
+            assert_eq!(job.history.last().unwrap().status, "scored");
+            s.finish_score(&id, Err("stopped".into()));
+            let job = s.paths.load_job(&id).unwrap();
+            assert_eq!(job.status, if after == "scored" { "failed" } else { after }, "{status}");
+        }
+    }
+
+    #[test]
+    fn search_follows_rename_and_delete() {
+        let mut s = temp_state();
+        let id = s.paths.new_job_id("", "");
+        let job = Job { id: id.clone(), url: "https://example.com/1".into(), description: "We need SQL.".into(), status: "new".into(), ..Job::default() };
+        s.paths.save_job(&job).unwrap();
+        s.paths.write_posting(&job).unwrap();
+        s.reload_jobs();
+        s.search_query = TextEdit::new("sql");
+        search(&mut s);
+        assert_eq!(s.search_hits.iter().map(|h| h.job_id.as_str()).collect::<Vec<_>>(), [id.as_str()]);
+        s.finish_score(&id, Ok(score()));
+        let new = s.jobs[0].0.id.clone();
+        assert!(new.starts_with("Acme-Data-Analyst-"), "{new}");
+        assert_eq!(s.search_hits.iter().map(|h| h.job_id.as_str()).collect::<Vec<_>>(), [new.as_str()]);
+        delete_job(&mut s, &new);
+        assert!(s.search_hits.is_empty() && s.jobs.is_empty());
+    }
+
+    #[test]
+    fn import_saves_only_what_it_filled() {
+        let mut s = temp_state();
+        s.companies = TextEdit::new("Stripe");
+        s.locations = TextEdit::new("Lagos");
+        let profile = Profile { target_roles: vec!["Data Analyst".into()], ..Profile::default() };
+        s.finish_import(Ok(import::Imported { cv: "Amara Okafor".into(), profile, filled: [true, false, false] }));
+        assert_eq!(s.saved[0], "Amara Okafor");
+        assert_eq!(s.roles.text, "Data Analyst");
+        assert_eq!(s.saved[1], "Data Analyst");
+        assert_eq!((s.locations.text.as_str(), s.saved[2].as_str()), ("Lagos", ""), "an edit the import did not touch stays unsaved");
+        assert_eq!((s.companies.text.as_str(), s.saved[4].as_str()), ("Stripe", ""));
+        assert!(s.profile_changed());
+    }
 }
 
 /// The real thing, against the bundled engine and a real posting. Run by hand:
@@ -802,44 +907,63 @@ fn read_and_score(s: &mut State, job_id: &str) {
     });
 }
 
-/// "Choose a file": reads the CV out of a PDF, Word or text file and imports it.
+/// "Choose a file": reads the CV out of a PDF, Word or text file and imports it, on a thread.
 pub fn import_file(s: &mut State, path: &Path) {
-    match import::extract(path) {
-        Ok(text) => import_text(s, text),
-        Err(e) => s.import_note = Some(e),
-    }
+    let path = path.to_owned();
+    start_import(s, move || import::extract(&path));
 }
 
 /// Imports CV text: tidied by the assistant when its words check out, saved, and the profile's
 /// empty fields filled. The text then shows in the CV box for the person to correct.
 pub fn import_text(s: &mut State, raw: String) {
-    if raw.trim().is_empty() || s.importing {
+    if raw.trim().is_empty() {
+        return;
+    }
+    start_import(s, move || Ok(raw));
+}
+
+fn start_import(s: &mut State, raw: impl FnOnce() -> Result<String, String> + Send + 'static) {
+    if s.importing {
         return;
     }
     s.importing = true;
     s.import_note = None;
     let (client, model, paths) = (s.client(), s.model.clone(), s.paths.clone());
-    let Some(handle) = s.handle.clone() else {
-        let result = import::import_cv(None, None, &paths, &raw);
-        s.finish_import(result);
-        return;
-    };
-    std::thread::spawn(move || {
-        let result = import::import_cv(client.as_ref(), model.as_deref(), &paths, &raw);
-        handle.update(move |s, _| s.finish_import(result));
-    });
+    let work = move || raw().and_then(|raw| import::import_cv(client.as_ref(), model.as_deref(), &paths, &raw));
+    match s.handle.clone() {
+        None => {
+            let result = work();
+            s.finish_import(result);
+        }
+        Some(handle) => drop(std::thread::spawn(move || {
+            let result = work();
+            handle.update(move |s, _| s.finish_import(result));
+        })),
+    }
 }
 
 impl State {
+    /// Shows the imported CV and the fields the import filled, as saved. Other unsaved edits stay
+    /// unsaved.
     fn finish_import(&mut self, result: Result<import::Imported, String>) {
         self.importing = false;
         match result {
             Ok(done) => {
                 self.cv = TextEdit::new(&done.cv);
-                self.roles = TextEdit::new(done.profile.target_roles.join(", "));
-                self.locations = TextEdit::new(done.profile.locations.join(", "));
-                self.seniority = TextEdit::new(&done.profile.seniority);
-                self.saved = self.profile_texts();
+                self.saved[0] = self.cv.text.clone();
+                let [roles, locations, seniority] = done.filled;
+                if roles {
+                    self.roles = TextEdit::new(done.profile.target_roles.join(", "));
+                    self.saved[1] = self.roles.text.clone();
+                }
+                if locations {
+                    self.locations = TextEdit::new(done.profile.locations.join(", "));
+                    self.saved[2] = self.locations.text.clone();
+                }
+                if seniority {
+                    self.seniority = TextEdit::new(&done.profile.seniority);
+                    self.saved[3] = self.seniority.text.clone();
+                }
                 self.profile_note = None;
             }
             Err(e) => self.import_note = Some(e),
@@ -959,7 +1083,7 @@ mod real_find {
         let mut profile = paths.load_profile();
         profile.sites = vec![site.clone()];
         paths.save_profile(&profile).unwrap();
-        let (jobs, notes) = find::from_sites(&client, &model, &paths, &profile, "Run one search only and open at most two postings.", &|p| println!("{p}"));
+        let (jobs, notes, _) = find::from_sites(&client, &model, &paths, &profile, "Run one search only and open at most two postings.", &|p| println!("{p}"));
         println!("notes: {notes:?}");
         for job in &jobs {
             println!("found {} | {} | {} | {} | {} chars", job.id, job.source, job.title, job.url, job.description.len());

@@ -35,15 +35,25 @@ const INSPECT = `(el) => {
   el = el || document.activeElement || document.body
   const c = el.closest('button,input,textarea,select,a,summary,label,[role=button],[role=link],[role=option],[role=menuitem],[role=tab],[role=checkbox],[role=radio],[role=combobox]') || el
   const tag = c.tagName.toLowerCase(), type = (c.getAttribute('type') || '').toLowerCase()
-  const text = [c.innerText, tag === 'input' ? c.value : '', c.getAttribute('aria-label'), c.getAttribute('title'), c.getAttribute('alt')]
-    .filter(Boolean).join(' ').replace(/\\s+/g, ' ').trim().slice(0, 200)
+  const named = (c.getAttribute('aria-labelledby') || '').split(/\\s+/).filter(Boolean)
+    .map((id) => { const n = document.getElementById(id); return n ? n.innerText || n.textContent || '' : '' }).join(' ')
+  // Each place a control's name can come from, apart: a label hidden behind another ("x" before "Dismiss") still counts.
+  const labels = [c.innerText, tag === 'input' ? c.value : '', c.getAttribute('aria-label'), c.getAttribute('title'), c.getAttribute('alt'), named]
+    .map((l) => String(l || '').replace(/\\s+/g, ' ').trim().slice(0, 200)).filter(Boolean)
+  const text = labels.join(' ').slice(0, 200)
+  // Where a link leads, resolved against the page.
+  const a = c.closest('a[href]') || el.closest('a[href]')
+  const href = a ? a.href : ''
   const submitControl = (tag === 'button' && (type === 'submit' || (!type && !!c.form))) || (tag === 'input' && (type === 'submit' || type === 'image'))
   const textEntry = tag === 'textarea' || el.isContentEditable || (tag === 'input' && !['submit','image','button','reset','checkbox','radio','file','hidden','range','color'].includes(type))
-  return { tag, type, text, submitControl, textEntry, inForm: !!(c.form || c.closest('form')), url: location.href }
+  return { tag, type, text, labels, href, submitControl, textEntry, inForm: !!(c.form || c.closest('form')), url: location.href }
 }`
 
-// Labels of buttons that change the person's account on a job site. A click on one is refused while looking.
-const ACCOUNT = /^(dismiss|save|unsave|follow|unfollow|apply|easy apply|message|connect|sign in|log in|join|report|hide|share|like|subscribe|set alert|create alert)\b/i
+// Words in the label of a control that changes the person's account on a job site, anywhere in it. A click on one
+// is refused while looking. "Saved" and "Following" are toggles: a click unsaves or unfollows.
+const ACCOUNT =
+  /\b(apply|easy apply|quick apply|save[ds]?|unsave[ds]?|follow(s|ed|ing)?|unfollow|dismiss(ed)?|not interested|hide|hidden|report|block|message|connect|alerts?|subscribe[ds]?|unsubscribe|sign (in|out|up)|log (in|out)|login|logout|join|delete|remove|share)\b/i
+const changesAccount = (el) => [...(Array.isArray(el.labels) ? el.labels : []), el.text].some((l) => typeof l === "string" && ACCOUNT.test(l))
 
 // The address is on one of the hosts or a subdomain of one. `secure`: https only.
 const onHosts = (url, hosts, secure) => {
@@ -90,43 +100,72 @@ export default {
       if (entry?.command?.[0]) browse = { bin: entry.command[0], env: { ...(entry.environment ?? {}) } }
     })
 
-    const inspect = (input) =>
+    const evaluate = (args) =>
       new Promise((done) => {
         if (!browse.bin) return done(null)
-        const args = { tab: input.tab, expression: INSPECT }
-        if (input.ref) args.ref = input.ref
-        else if (input.selector) args.selector = input.selector
         execFile(browse.bin, ["eval", "--json", JSON.stringify(args)], { env: { ...process.env, ...browse.env }, timeout: 20000, windowsHide: true }, (error, stdout) => {
           try {
-            const el = JSON.parse(stdout)
-            done(!error && el && typeof el.text === "string" ? el : null)
+            done(error ? null : JSON.parse(stdout))
           } catch {
             done(null)
           }
         })
       })
 
+    const inspect = async (input) => {
+      const args = { tab: input.tab, expression: INSPECT }
+      if (input.ref) args.ref = input.ref
+      else if (input.selector) args.selector = input.selector
+      const el = await evaluate(args)
+      return el && typeof el.text === "string" ? el : null
+    }
+
+    // The address a tab shows now, or null when it cannot be read.
+    const tabUrl = async (tab) => {
+      if (tab === undefined || tab === null) return null
+      const url = await evaluate({ tab, expression: "location.href" })
+      return typeof url === "string" ? url : null
+    }
+
     // Submit clicks already let through, per session: the same button is never sent twice.
     const sent = new Map()
     // Screenshot calls whose image goes to a file in the job folder once Browse returns it.
     const shots = new Map()
 
-    // Looking at job sites: reading and clicking through results on the session's hosts only.
+    // Looking at job sites: reading and clicking through results on the session's hosts only, in tabs that show them.
     const decideFind = async (tool, input, hosts) => {
       const where = `Stay on ${hosts.join(" and ")}.`
+      // A tab on the hosts, or a blank one the agent opened. Any other tab is the person's own (mail, bank).
+      const ours = async (tab) => {
+        const url = await tabUrl(tab)
+        return url === "about:blank" || (url !== null && onHosts(url, hosts, false))
+      }
+      const notOurs = `This tab is not on a job site you may use. Use the tab you opened. ${where}`
       switch (tool) {
         case "status":
+          return true
         case "snapshot":
         case "wait_for":
         case "scroll":
-          return true
-        case "tabs":
-          if (!input.action || input.action === "list" || input.action === "close") return true
-          if (input.action === "new") return input.url === undefined || onHosts(input.url, hosts, true) || `Open only https addresses on the job sites. ${where}`
+          return (await ours(input.tab)) || notOurs
+        case "tabs": {
+          if (input.url !== undefined && !onHosts(input.url, hosts, true)) return `Open only https addresses on the job sites. ${where}`
+          const action = input.action ?? "list"
+          if (action === "list" || action === "new") return true
+          if (action === "close") {
+            if (input.group !== undefined) return "Close tabs by their id."
+            const tabs = [input.tab, ...[input.tabs ?? []].flat()].filter((t) => t !== undefined && t !== null)
+            if (tabs.length === 0) return "Name the tab to close."
+            for (const tab of tabs) if (!(await ours(tab))) return notOurs
+            return true
+          }
           return "This tabs action is not available while looking for jobs."
+        }
         case "navigate": {
           const action = input.action ?? "goto"
-          if (action === "back") return true
+          if (input.tab !== undefined && !(await ours(input.tab))) return notOurs
+          if (action === "back" || action === "forward") return `Going ${action} could leave the job sites. Open the results page by its address instead. ${where}`
+          if (action === "reload" && input.tab !== undefined) return true
           if (action === "goto" && onHosts(input.url, hosts, true)) return true
           return `Open only https addresses on the job sites. ${where}`
         }
@@ -135,9 +174,11 @@ export default {
           const el = await inspect(input)
           if (!el) return "Could not check what this click would do."
           if (!onHosts(el.url, hosts, false)) return `This page is not on a job site you may use. ${where}`
+          if (typeof el.href === "string" && el.href !== "" && !onHosts(el.href, hosts, false))
+            return `This link leads off the job sites (${el.href.slice(0, 100)}). ${where}`
           if (isSend(el)) return `This click could send something ("${el.text}"). Looking for jobs only reads.`
           if (el.inForm) return "Forms stay untouched while looking for jobs. Open search results by their address."
-          if (ACCOUNT.test(el.text.replace(/^[^\p{L}]+/u, ""))) return `This click would change the person's account ("${el.text}"). Leave it unclicked.`
+          if (changesAccount(el)) return `This click would change the person's account ("${el.text}"). Leave it unclicked.`
           return true
         }
       }

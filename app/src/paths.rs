@@ -47,6 +47,25 @@ impl Paths {
     pub fn job_dir(&self, id: &str) -> PathBuf {
         self.data.join("jobs").join(id)
     }
+
+    /// Deletes a job's folder, and only when `id` names a folder directly inside `jobs/`.
+    pub fn remove_job(&self, id: &str) -> Result<(), String> {
+        if !job_id_ok(id) {
+            return Err(format!("{id:?} is not a job folder"));
+        }
+        let jobs = self.data.join("jobs");
+        let dir = self.job_dir(id);
+        let real = dir.canonicalize().map_err(|e| e.to_string())?;
+        if real.parent() != Some(jobs.canonicalize().map_err(|e| e.to_string())?.as_path()) {
+            return Err(format!("{} is not inside the jobs folder", dir.display()));
+        }
+        std::fs::remove_dir_all(&dir).map_err(|e| e.to_string())
+    }
+}
+
+/// A job id is one folder name: not empty, no path separators, and not `.`, `..` or hidden.
+pub fn job_id_ok(id: &str) -> bool {
+    !id.is_empty() && !id.starts_with('.') && !id.contains(['/', '\\', ':', '\0'])
 }
 
 /// A helper program shipped with the app (`opencode`, `browse`).

@@ -137,7 +137,7 @@ fn sites(s: &State, t: &Look) -> El {
                     .children(brand.map(|b| look::brand_mark(b, look::ICON, t))),
             )
             .children((id == "linkedin").then(|| {
-                look::meta("LinkedIn does not allow automated browsing and can restrict accounts that use it. We look once a day, slowly. Untick it if you would rather not.", t).pl(32.0)
+                look::meta("LinkedIn does not allow automated browsing and can restrict accounts that use it. We look once a day, slowly. Tick it only if you are fine with that.", t).pl(32.0)
             }))
     }));
     look::sheet(t).key("sites").child(look::section(

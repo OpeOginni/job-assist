@@ -8,7 +8,7 @@ description: Turn the text pulled from the person's CV file into clean lines, an
 The app pulled the text out of the person's CV file into `cv.raw.txt`. Text from a PDF or Word
 file arrives with broken lines, columns run together and page furniture. Write two files.
 
-## cv.txt
+## cv.tidy.txt
 
 The person's CV as clean text, one item per line: the name, the contact line, each heading, each
 job line (title, employer, dates), each bullet, each qualification. A blank line separates
@@ -38,7 +38,7 @@ A starting point the person will edit. Take it from what the CV says:
 - `seniority`: `junior`, `mid` or `senior`, from the years of work the CV shows in the target
   kind of role.
 
-When `cv.raw.txt` holds no CV, write `cv.txt` empty and `{"error": "one plain sentence"}` as
+When `cv.raw.txt` holds no CV, write `cv.tidy.txt` empty and `{"error": "one plain sentence"}` as
 profile.suggested.json.
 
-Done when both files are written and every word of `cv.txt` can be found in `cv.raw.txt`.
+Done when both files are written and every word of `cv.tidy.txt` can be found in `cv.raw.txt`.

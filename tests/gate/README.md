@@ -18,6 +18,13 @@ Local application forms that are safe to submit, and a script that proves the su
 
 Run them alone with `BUN_BE_BUN=1 ~/.opencode/bin/opencode tests/gate/server.js 8080`.
 
+## Offline tests
+
+`node --test tests/gate/gate.test.mjs` runs the plugin's find mode with a fake OpenCode context and a fake
+Browse (`fake-browse.mjs`) that runs the gate's own page script on small fake pages. No browser, server or
+model needed. It covers tabs that are not on the job sites (reading, closing, navigating them), addresses
+on every tabs call, back and forward, links that lead off the sites, and the buttons that change an account.
+
 ## Verify
 
 Needs OpenCode 2.4.5 signed in with ChatGPT in its default data folder, and Browse with its
