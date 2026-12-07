@@ -5,6 +5,13 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-serde.workspace = true
 serde_json.workspace = true
 jsa-doc = { path = "../doc" }
+typst = "0.15.1"
+typst-layout = "0.15.1"
+typst-pdf = "0.15.1"
+typst-render = "0.15.1"
+
+[dev-dependencies]
+pdf-extract = "0.12.1"
+png = "0.18.1"

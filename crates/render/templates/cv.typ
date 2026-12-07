@@ -1,0 +1,46 @@
+// CV template. All text arrives as data in `sys.inputs.data` and is only ever
+// placed as strings, so nothing in it is read as Typst markup or code.
+#let d = json(bytes(sys.inputs.data))
+
+#set document(title: d.name.text, author: d.name.text)
+#set page(paper: sys.inputs.paper, margin: (x: 0.8in, y: 0.7in))
+#set text(font: "Source Sans 3", size: 10.5pt, hyphenate: false, lang: "en", fill: luma(25))
+#set par(leading: 0.5em, spacing: 0.6em)
+#set list(indent: 0.3em, body-indent: 0.55em, spacing: 0.45em, marker: [•])
+
+#show heading.where(level: 1): set text(size: 21pt, weight: "bold")
+#show heading.where(level: 1): set block(below: 0.45em)
+#show heading.where(level: 2): it => block(above: 1.2em, below: 0.6em, sticky: true, {
+  set text(size: 11.5pt, weight: "bold")
+  it.body
+  v(-0.55em)
+  line(length: 100%, stroke: 0.5pt + luma(150))
+})
+
+#heading(level: 1, d.name.text)
+#text(fill: luma(70), d.contact.map(c => c.text).join("  |  "))
+
+#if d.summary.len() > 0 {
+  v(0.4em)
+  par(d.summary.map(s => s.text).join(" "))
+}
+
+#for section in d.sections {
+  heading(level: 2, section.title)
+  for (i, e) in section.entries.enumerate() {
+    if i > 0 { v(0.5em) }
+    block(sticky: e.bullets.len() > 0, below: 0.5em, {
+      strong(e.title)
+      if e.org != "" and e.title != "" [, ]
+      e.org
+      h(1fr)
+      text(fill: luma(70), e.dates)
+    })
+    if e.bullets.len() > 0 {
+      list(..e.bullets.map(b => b.text))
+    }
+  }
+  for l in section.lines {
+    par(l.text)
+  }
+}

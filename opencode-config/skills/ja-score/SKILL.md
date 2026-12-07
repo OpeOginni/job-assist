@@ -13,15 +13,18 @@ The task names a job folder, `jobs/<id>/`. Write `jobs/<id>/score.json`.
    posting. When the page cannot be read or holds no job posting, write score.json with
    `"error"` set to one plain sentence saying so, and stop.
 2. **Posting only.** Before opening the CV, list the posting's real requirements, at most 12, and
-   give each an importance:
-   - `critical`: an explicit must-have, the job title itself, a required language or work permit,
-     or a duty repeated through the posting.
-   - `high`: central to the role and likely to be tested in interviews.
-   - `meaningful`: a real requirement that would not decide the outcome alone.
+   rank them. A posting has a few things it will reject on and many it would like:
+   - `critical`: what an application is rejected without. A must-have the posting states in so
+     many words, a required language, licence or work permit, the core skill in the job title.
+     At most four.
+   - `high`: central to the daily work and likely to be tested in interviews.
+   - `meaningful`: a real requirement that would not decide the outcome alone. General qualities
+     such as "analytical" or "good communicator" sit here at most.
    - `preferred`: a nice-to-have.
-   Give each a `basis`: `stated` (the posting marks it required; copy the exact words into
-   `posting_quote`), `structural` (it sits under requirements, or repeats), or `inferred` (your own
-   knowledge of such roles). An `inferred` requirement is never `critical` or `high`.
+   Give each a `basis`: `stated` (the posting marks it required), `structural` (it sits under
+   requirements, or repeats), or `inferred` (your own knowledge of such roles). `posting_quote`
+   holds the posting's exact words for `stated` and `structural`, and is null for `inferred`.
+   An `inferred` requirement is never `critical` or `high`.
    Importance is fixed here and stays as it is once you read the CV.
 3. **Then the person.** Read `cv.md`, `profile.json` and `answers.json`. For each requirement set
    `match` to `strong`, `partial` or `missing`. For `strong` and `partial`, copy the supporting CV
@@ -36,9 +39,11 @@ The task names a job folder, `jobs/<id>/`. Write `jobs/<id>/score.json`.
    A missing critical requirement caps the score at 2.9. An unknown salary or missing detail leaves
    the score where it is. Bands: 4.5 and up is a strong match, 4.0 to 4.4 is worth applying,
    3.0 to 3.9 is a maybe, below 3.0 is a skip.
-6. List in `gaps` the critical and high requirements marked `missing` or `partial` where the person
-   might still have unlisted experience. Each gap is a short question in the form
-   "Have you worked with X, or done anything close to it?". The app asks them later.
+6. Fill `gaps` with at most four questions the person could answer to change this score. A gap
+   is a `critical` or `high` requirement that names something concrete (a tool, a method, a kind
+   of work, a qualification) and is `missing` or thinly `partial`. Leave out what the CV already
+   answers and general qualities. Each question has the form
+   "Have you worked with X, or done anything close to it?", with X in the posting's words.
 
 ## score.json
 
