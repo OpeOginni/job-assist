@@ -70,21 +70,22 @@ fn empty(s: &State, t: &Look) -> El {
         .child(row().key("starters").w_full().max_w(560.0).self_center().gap(space::S).flex_wrap().justify_center().children(starters))
 }
 
+/// A turn in the conversation. The person's words sit in a small bubble on the right; the
+/// assistant's are plain text on the canvas, like a chat app. Only what the app ran gets a
+/// component of its own: the jobs a search or a link brought back.
 fn message(s: &State, i: usize, m: &ChatMessage, t: &Look) -> El {
     if m.role == "user" {
-        let bubble = col()
+        return col()
             .key(format!("msg-{i}"))
             .role("note")
             .label(format!("You: {}", m.text))
-            .max_w(READ_W * 0.8 - space::XL)
+            .max_w(READ_W * 0.75)
             .self_end()
-            .px(16.0)
-            .py(10.0)
+            .px(14.0)
+            .py(8.0)
             .radius(14.0)
             .fill(t.c.well)
-            .border(1.0, t.c.line)
             .child(text(m.text.clone()).font(ty::BODY).color(t.c.ink).wrap().min_w(0.0));
-        return bubble;
     }
     let jobs: Vec<El> = m.job_ids.iter().filter_map(|id| s.jobs.iter().find(|(job, _)| job.id == *id)).map(|(job, score)| job_row(s, job, score.as_ref(), t)).collect();
     let missing = m.job_ids.len() - jobs.len();
@@ -95,16 +96,17 @@ fn message(s: &State, i: usize, m: &ChatMessage, t: &Look) -> El {
         }
         rows.push(r);
     }
-    look::sheet(t)
+    let card = (!rows.is_empty()).then(|| look::sheet(t).key(format!("msg-{i}-jobs")).role("list").label("Jobs").padding(space::XS).gap(0.0).mt(space::XS).children(rows));
+    col()
         .key(format!("msg-{i}"))
         .role("article")
         .label("The assistant")
-        .gap(space::M)
-        .child(row().gap(space::S).center_y().child(look::app_mark(18.0)).child(look::line("Assistant", ty::META_STRONG, t.c.ink_2)))
+        .w_full()
+        .gap(space::S)
         .children((!m.text.trim().is_empty()).then(|| look::body(m.text.clone(), t)))
         .children(m.notes.iter().map(|n| look::with_icon(&icons::TRIANGLE_ALERT, n.clone(), ty::META, t.c.ink_2, t.c.caution.fg).w_full().items_start()))
         .children((missing > 0).then(|| look::hint(if missing == 1 { "One job here has since been deleted." } else { "Some jobs here have since been deleted." }, t)))
-        .children((!rows.is_empty()).then(|| col().key(format!("msg-{i}-jobs")).role("list").w_full().gap(space::XS).mt(space::XS).children(rows)))
+        .children(card)
 }
 
 fn job_row(s: &State, job: &crate::store::Job, score: Option<&crate::store::Score>, t: &Look) -> El {
@@ -121,10 +123,10 @@ fn job_row(s: &State, job: &crate::store::Job, score: Option<&crate::store::Scor
         .role("listitem")
         .label(job_name(job))
         .px(space::M)
-        .py(10.0)
+        .py(space::S)
         .gap(space::M)
         .center_y()
-        .child(look::employer_tile(&employer(job), 32.0, t))
+        .child(look::employer_tile(&employer(job), 28.0, t))
         .child(
             col()
                 .grow(1.0)
@@ -140,7 +142,7 @@ fn job_row(s: &State, job: &crate::store::Job, score: Option<&crate::store::Scor
 
 fn progress(s: &State, t: &Look) -> El {
     let words = if s.chat_progress.is_empty() { "Thinking…" } else { s.chat_progress.as_str() };
-    row().key("chat-progress").role("status").w_full().px(space::XS).child(look::status(Tone::Quiet, true, &icons::CLOCK, words, t))
+    row().key("chat-progress").role("status").w_full().child(look::status(Tone::Quiet, true, &icons::CLOCK, words, t))
 }
 
 fn composer(s: &State, t: &Look) -> El {
@@ -159,7 +161,7 @@ fn composer(s: &State, t: &Look) -> El {
         .center_y()
         .child(
             col().key("chat-input").grow(1.0).shrink().min_w(0.0).child(
-                look::input(&s.chat_input, "Message the assistant", "Ask e.g. \"Find 10 remote SQL jobs\" or paste a link…", On::Canvas).build(
+                look::input(&s.chat_input, "Message the assistant", "Ask to find jobs, or paste a link…", On::Canvas).build(
                     |s: &mut State| &mut s.chat_input,
                     Some(Box::new(|s: &mut State, _: &mut Tx| {
                         if ready(s) {
