@@ -14,7 +14,7 @@ The name "Job Search Assistant" is a working name until the owner picks one.
 - **Rewritten in Rust instead of vendored:** job-feed scanning, the claim check, the tracker and PDF
   output. They must work with nothing installed, and Rust code is something the app can enforce.
 - **Left out:** batch runs, interview and offer prep, outreach, salary research, web-search discovery,
-  browser scraping, LaTeX and Canva output, the 23 market folders, analytics.
+  LaTeX and Canva output, the 23 market folders, analytics.
 - **Difference:** career-ops never submits. This app can, behind the gate in decision 6.
 - **Anti-AI-speak pass:** the owner's `unslop` skill is the base. Added from blader/humanizer (MIT) the
   "no fact dropped or changed" step, and from career-ops the split between CV rules and letter rules.
@@ -22,6 +22,23 @@ The name "Job Search Assistant" is a working name until the owner picks one.
   answers are the voice reference, and a word they already use is never banned.
 - **Also borrowed:** Typst for PDF output, and career-ops's employer registry (CC BY 4.0) to turn a
   company name into its job feed.
+
+## 1a. Where jobs come from (changed by the owner on 2026-12-07)
+
+- **Three sources:** public applicant-system feeds (Greenhouse, Lever, Ashby, Workable,
+  SmartRecruiters, Recruitee) for the employers the person follows, job sites searched through the
+  person's own browser (LinkedIn and Indeed first), and pasted links from anywhere. The owner asked
+  for LinkedIn and Indeed, which replaces the brief's earlier "does not automate LinkedIn".
+- **Browser search is read-only and slow on purpose.** A separate `finder` agent may open pages,
+  read them and click through results. It has no typing, filling, uploading or script tools, and
+  the gate plugin holds it to the job sites' own addresses. Per site and day: one results page per
+  role and location, at most four searches and eight postings opened.
+- **It stops at the first wall.** A sign-in page, CAPTCHA or "unusual activity" notice ends the
+  search on that site for the day and is shown to the person. Nothing tries to get around it.
+- **The person turns each site on.** LinkedIn's terms forbid automated browsing and it can restrict
+  an account, so the Profile screen says so in one line next to the tick-box.
+- **Applying to a job found there uses the same apply flow and submit gate** as any other form,
+  whether "Apply" leads to the employer's site or stays on the job site.
 
 ## 2. Starting, talking to and stopping OpenCode
 
@@ -112,7 +129,7 @@ The name "Job Search Assistant" is a working name until the owner picks one.
 - **Checks before a document shows as ready:** the claim check (every line cites a CV line, profile
   field or saved answer, and its numbers, names and dates appear in what it cites), then a second
   reading by the model in a fresh session, then the anti-AI-speak pass, then the claim check again.
-- **Out of scope:** LinkedIn in any form, bulk applying, a standing auto-submit setting, auto-update,
+- **Out of scope:** bulk applying, a standing auto-submit setting, auto-update,
   code signing, interview prep, salary research, follow-up emails, more than one profile, Firefox,
   Workday job search, Intel Macs and Windows on ARM (first builds are Apple silicon and Windows x64).
 
