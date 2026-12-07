@@ -170,7 +170,7 @@ impl State {
             connected: Vec::new(),
             sign_in: SignIn::Idle,
             api_key: TextEdit::default(),
-            key_provider: "deepseek",
+            key_provider: "openrouter",
             model: None,
             screen: Screen::Jobs,
             sidebar_collapsed: false,

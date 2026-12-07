@@ -19,7 +19,7 @@ static CONFIG: Dir = include_dir!("$CARGO_MANIFEST_DIR/../opencode-config");
 
 pub const AGENT: &str = "assistant";
 
-/// A model: the provider it runs on (`openai`, `deepseek`, ...) and its id there.
+/// A model: the provider it runs on (`openai`, `openrouter`, ...) and its id there.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelRef {
     pub provider: String,
@@ -31,7 +31,7 @@ impl ModelRef {
         ModelRef { provider: provider.to_owned(), id: id.to_owned() }
     }
 
-    /// `deepseek/deepseek-flash`, or a bare id, which is a ChatGPT model (as `JSA_MODEL` and old
+    /// `openrouter/deepseek/deepseek-v4-pro` (the provider is before the first slash), or a bare id, which is a ChatGPT model (as `JSA_MODEL` and old
     /// settings were written).
     pub fn parse(text: &str) -> ModelRef {
         match text.split_once('/') {
@@ -60,7 +60,7 @@ pub struct Provider {
 pub const PROVIDERS: &[Provider] = &[
     Provider { id: "openai", name: "ChatGPT", connect: Connect::OAuth { method: "chatgpt-token-sharing", server: None } },
     Provider { id: "opencode", name: "OpenCode", connect: Connect::OAuth { method: "device", server: Some("https://opencode.ai/console") } },
-    Provider { id: "deepseek", name: "DeepSeek", connect: Connect::Key },
+    Provider { id: "openrouter", name: "OpenRouter", connect: Connect::Key },
     Provider { id: "opencode-go", name: "OpenCode Go", connect: Connect::Key },
 ];
 
@@ -439,6 +439,12 @@ fn connected(list: &Value) -> Vec<String> {
         .collect()
 }
 
+/// Models the app offers from OpenRouter: its DeepSeek ones, out of the hundreds it lists, and
+/// not the dated or special-hosting copies (`...:tee`, `~deepseek/...-latest`).
+fn offered(provider: &str, id: &str) -> bool {
+    provider != "openrouter" || (id.starts_with("deepseek/") && !id.contains(':'))
+}
+
 /// The enabled models in an `/api/model` reply from the providers in [`PROVIDERS`].
 fn enabled_models(list: &Value) -> Vec<(ModelRef, String)> {
     list.as_array()
@@ -447,7 +453,7 @@ fn enabled_models(list: &Value) -> Vec<(ModelRef, String)> {
                 .filter(|m| m["enabled"] != false)
                 .filter_map(|m| {
                     let pid = m["providerID"].as_str().filter(|p| provider(p).is_some())?;
-                    let id = m["id"].as_str()?;
+                    let id = m["id"].as_str().filter(|id| offered(pid, id))?;
                     let name = m["name"].as_str().unwrap_or(id).to_owned();
                     Some((ModelRef::new(pid, id), name))
                 })
@@ -501,9 +507,9 @@ mod tests {
     #[test]
     fn a_key_is_saved_with_no_content_back() {
         let (client, server) = client_answering("HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n");
-        client.connect_key("deepseek", "sk-test").unwrap();
+        client.connect_key("openrouter", "sk-test").unwrap();
         let request = server.join().unwrap();
-        assert!(request.starts_with("POST /api/integration/deepseek/connect/key "), "{request}");
+        assert!(request.starts_with("POST /api/integration/openrouter/connect/key "), "{request}");
         let body: Value = serde_json::from_str(request.split("\r\n\r\n").nth(1).unwrap_or_default()).unwrap_or_default();
         assert_eq!(body, json!({ "key": "sk-test" }), "{request}");
     }
@@ -517,7 +523,7 @@ mod tests {
 
     #[test]
     fn model_names_with_and_without_a_provider() {
-        assert_eq!(ModelRef::parse("deepseek/deepseek-flash"), ModelRef::new("deepseek", "deepseek-flash"));
+        assert_eq!(ModelRef::parse("openrouter/deepseek/deepseek-v4-pro"), ModelRef::new("openrouter", "deepseek/deepseek-v4-pro"));
         assert_eq!(ModelRef::parse("opencode-go/kimi-k2"), ModelRef::new("opencode-go", "kimi-k2"));
         assert_eq!(ModelRef::parse("gpt-6.2-sol"), ModelRef::new("openai", "gpt-6.2-sol"));
         assert_eq!(ModelRef::parse("/odd"), ModelRef::new("openai", "/odd"));
@@ -526,21 +532,24 @@ mod tests {
     #[test]
     fn connected_and_enabled_across_providers() {
         let integrations = json!([
-            { "id": "deepseek", "connections": [{ "type": "credential" }] },
+            { "id": "openrouter", "connections": [{ "type": "credential" }] },
             { "id": "openai", "connections": [{ "type": "oauth" }] },
             { "id": "opencode", "connections": [] },
             { "id": "302ai", "connections": [{ "type": "credential" }] },
         ]);
-        assert_eq!(connected(&integrations), vec!["openai", "deepseek"], "in the app's order, only providers it offers");
+        assert_eq!(connected(&integrations), vec!["openai", "openrouter"], "in the app's order, only providers it offers");
         let models = json!([
             { "providerID": "openai", "id": "gpt-6.2-sol", "name": "GPT 6.2 Sol", "variants": [{ "id": "medium" }] },
-            { "providerID": "deepseek", "id": "deepseek-flash", "name": "DeepSeek Flash", "variants": [{ "id": "low" }] },
-            { "providerID": "deepseek", "id": "deepseek-old", "enabled": false },
+            { "providerID": "openrouter", "id": "deepseek/deepseek-v4-pro", "name": "DeepSeek V4 Pro", "variants": [{ "id": "high" }] },
+            { "providerID": "openrouter", "id": "deepseek/deepseek-v4-pro:tee", "name": "DeepSeek V4 Pro (TEE)" },
+            { "providerID": "openrouter", "id": "~deepseek/deepseek-pro-latest", "name": "DeepSeek Pro Latest" },
+            { "providerID": "openrouter", "id": "qwen/qwen-4", "name": "Qwen 4" },
+            { "providerID": "openrouter", "id": "deepseek/deepseek-old", "enabled": false },
             { "providerID": "302ai", "id": "other" },
         ]);
         let names: Vec<String> = enabled_models(&models).into_iter().map(|(m, n)| format!("{}/{} {n}", m.provider, m.id)).collect();
-        assert_eq!(names, vec!["openai/gpt-6.2-sol GPT 6.2 Sol", "deepseek/deepseek-flash DeepSeek Flash"]);
+        assert_eq!(names, vec!["openai/gpt-6.2-sol GPT 6.2 Sol", "openrouter/deepseek/deepseek-v4-pro DeepSeek V4 Pro"]);
         assert!(offers_variant(&models, &ModelRef::new("openai", "gpt-6.2-sol"), "medium"));
-        assert!(!offers_variant(&models, &ModelRef::new("deepseek", "deepseek-flash"), "medium"));
+        assert!(!offers_variant(&models, &ModelRef::new("openrouter", "deepseek/deepseek-v4-pro"), "medium"));
     }
 }

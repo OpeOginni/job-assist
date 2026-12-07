@@ -160,19 +160,23 @@ The name "Job Search Assistant" is a working name until the owner picks one.
   - ChatGPT (`openai`): sign in in the browser (`chatgpt-token-sharing`).
   - OpenCode (`opencode`): sign in in the browser at opencode.ai/console (`device`). The page
     may ask for a code, so the app shows it while it waits.
-  - DeepSeek (`deepseek`) and OpenCode Go (`opencode-go`): paste an API key. The field clears as
+  - OpenRouter (`openrouter`) and OpenCode Go (`opencode-go`): paste an API key. The field clears as
     soon as the key is sent and the key is never shown again. OpenCode does not check the key
     when it is saved; a bad key shows up as a failed run.
 - **Where.** Setup step 1 ("Connect an AI account") ticks itself off once any account is
   connected. Profile has an "AI accounts" sheet to connect more later.
 - **Models.** A model is a provider plus an id (`opencode::ModelRef`). The composer's model menu
   lists the enabled models of every connected provider, grouped by provider when there is more
-  than one. Only ChatGPT's list is trimmed to the newest version of each model. The pick is kept
+  than one. Only ChatGPT's list is trimmed to the newest version of each model. OpenRouter lists
+  hundreds of models, so the app offers only its DeepSeek ones (`deepseek/...`, without the
+  `:tee`-style copies). The pick is kept
   in `settings.json` as `{"provider", "model"}`. An older file that holds only `model` is read as
   ChatGPT. `JSA_MODEL` takes `provider/id`, or a bare id for ChatGPT.
 - **Reasoning variant.** `medium` (or `JSA_VARIANT`) is sent only when the model lists that
   variant: OpenCode fails a run on a model that does not offer it.
-- **Not built:** disconnecting an account from inside the app, and OpenRouter.
+- **Marks.** ChatGPT, OpenCode (also for OpenCode Go) and OpenRouter use their Simple Icons
+  marks, in ink.
+- **Not built:** disconnecting an account from inside the app.
 
 ## Build order
 

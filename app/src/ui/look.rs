@@ -348,8 +348,6 @@ pub struct Button {
     kind: Kind,
     on: On,
     icon: Option<&'static Icon>,
-    /// A mark before the label that is not an icon (a provider's lettered square).
-    mark: Option<El>,
     /// An icon after the label (a forward arrow, a menu's chevron); a leading icon may sit too.
     end: Option<&'static Icon>,
     small: bool,
@@ -358,22 +356,17 @@ pub struct Button {
 }
 
 pub fn primary(label: impl Into<String>) -> Button {
-    Button { label: label.into(), kind: Kind::Primary, on: On::Sheet, icon: None, mark: None, end: None, small: false, busy: false, disabled: false }
+    Button { label: label.into(), kind: Kind::Primary, on: On::Sheet, icon: None, end: None, small: false, busy: false, disabled: false }
 }
 
 pub fn secondary(label: impl Into<String>, on: On) -> Button {
-    Button { label: label.into(), kind: Kind::Secondary, on, icon: None, mark: None, end: None, small: false, busy: false, disabled: false }
+    Button { label: label.into(), kind: Kind::Secondary, on, icon: None, end: None, small: false, busy: false, disabled: false }
 }
 
 impl Button {
     /// An icon before the label.
     pub fn icon(mut self, i: &'static Icon) -> Self {
         self.icon = Some(i);
-        self
-    }
-    /// A mark before the label, in place of an icon.
-    pub fn mark(mut self, e: El) -> Self {
-        self.mark = Some(e);
         self
     }
     /// An icon after the label (a forward arrow).
@@ -405,11 +398,10 @@ impl Button {
             (Kind::Secondary, On::Canvas) => (c.ink, c.sheet, c.sheet, c.well),
             (Kind::Secondary, On::Sheet) => (c.ink, c.well, c.well_hover, c.well_press),
         };
-        let leading = self.icon.is_some() || self.mark.is_some();
         let mark = if self.busy {
             Some(spinner(icon_size, fg, t))
         } else {
-            self.mark.or_else(|| self.icon.map(|i| glyph(i, icon_size, fg)))
+            self.icon.map(|i| glyph(i, icon_size, fg))
         };
         let label = text(self.label.clone()).font(ty::LABEL).color(fg).single_line();
         let mut b = row()
@@ -423,8 +415,8 @@ impl Button {
             .radius(radius::CONTROL)
             .fill(fill);
         // While busy, the spinner takes the trailing icon's place when there is no leading one.
-        let (mark, end) = match (leading, self.busy) {
-            (false, true) => (None, mark),
+        let (mark, end) = match (self.icon, self.busy) {
+            (None, true) => (None, mark),
             _ => (mark, self.end.map(|i| glyph(i, icon_size, fg))),
         };
         b = b.children(mark).child(label).children(end);
@@ -862,29 +854,27 @@ pub fn employer_tile(name: &str, size: f32, t: &Look) -> El {
 
 /// A small square with a letter, for a brand whose mark the app does not carry.
 pub fn letter_mark(letter: char, size: f32, t: &Look) -> El {
-    monogram(&letter.to_string(), size, t)
-}
-
-/// [`letter_mark`] with one or two letters ("Go").
-fn monogram(letters: &str, size: f32, t: &Look) -> El {
-    let scale = if letters.chars().count() > 1 { 0.46 } else { 0.62 };
     el().size(size, size)
         .radius((size * 0.28).round())
         .center()
         .fill(t.c.well_hover)
         .a11y_hidden()
-        .child(text(letters.to_owned()).font(TextStyle::new((size * scale).round(), 700.0)).color(t.c.ink_2))
+        .child(text(letter.to_string()).font(TextStyle::new((size * 0.62).round(), 700.0)).color(t.c.ink_2))
 }
 
-/// An AI provider's mark: the OpenAI mark for ChatGPT, else a lettered square (the app carries
-/// no other provider's logo).
-pub fn provider_mark(provider: &str, size: f32, t: &Look) -> El {
+/// An AI provider's Simple Icons mark (OpenCode Go is OpenCode's). Drawn in one colour, so it
+/// takes the text colour beside it.
+pub fn provider_icon(provider: &str) -> &'static Icon {
     match provider {
-        // OpenAI shows its mark in black or white, so it takes the ink.
-        "openai" => glyph(&icons::brand::OPENAI, size, t.c.ink),
-        "opencode-go" => monogram("Go", size, t),
-        other => letter_mark(crate::opencode::provider_name(other).chars().next().unwrap_or('?').to_ascii_uppercase(), size, t),
+        "opencode" | "opencode-go" => &icons::brand::OPENCODE,
+        "openrouter" => &icons::brand::OPENROUTER,
+        _ => &icons::brand::OPENAI,
     }
+}
+
+/// [`provider_icon`] in ink, at `size`.
+pub fn provider_mark(provider: &str, size: f32, t: &Look) -> El {
+    glyph(provider_icon(provider), size, t.c.ink)
 }
 
 /// What an empty screen says: an icon, what goes here, how it gets here, and the next step.
@@ -988,9 +978,6 @@ impl Brand {
         })
     }
 }
-
-/// The ChatGPT mark, for a button that signs in with it (it takes the button's text colour).
-pub const CHATGPT: &Icon = &icons::brand::OPENAI;
 
 /// A brand's mark at `size`: the Simple Icons mark in the brand's colour where the set has it,
 /// otherwise a neutral square with its first letter. Never a redrawn logo.

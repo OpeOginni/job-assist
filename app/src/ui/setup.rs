@@ -92,7 +92,7 @@ fn sign_in_action(s: &State, t: &Look) -> Option<El> {
     })
 }
 
-/// The connected providers' names, in the app's order: "ChatGPT, DeepSeek".
+/// The connected providers' names, in the app's order: "ChatGPT, OpenRouter".
 fn connected_names(s: &State) -> String {
     s.connected.iter().map(|p| opencode::provider_name(p)).collect::<Vec<_>>().join(", ")
 }
@@ -112,11 +112,8 @@ pub fn connect(s: &State, t: &Look) -> El {
     for (i, p) in PROVIDERS.iter().filter(|p| browser_signin(p.id) && !s.connected.iter().any(|c| c == p.id)).enumerate() {
         let label = format!("Sign in with {}", p.name);
         let button = if i == 0 { look::primary(label) } else { look::secondary(label, On::Sheet) };
-        let button = match p.id {
-            "openai" => button.icon(look::CHATGPT),
-            id => button.mark(look::provider_mark(id, look::ICON, t)),
-        };
         let id = p.id;
+        let button = button.icon(look::provider_icon(id));
         let busy = waiting.is_some_and(|(w, _)| w == id);
         let button = button.busy(busy).disabled(waiting.is_some() && !busy).build(t).key(format!("connect-{id}"));
         oauth = oauth.child(if waiting.is_some() { button } else { button.on_press(move |s: &mut State| state::connect_oauth(s, id)) });

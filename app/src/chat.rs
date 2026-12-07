@@ -814,10 +814,10 @@ mod tests {
     #[test]
     fn a_saved_model_survives_signing_in_again() {
         let paths = temp_paths();
-        let (a, b) = (ModelRef::new("openai", "gpt-a"), ModelRef::new("deepseek", "deepseek-flash"));
+        let (a, b) = (ModelRef::new("openai", "gpt-a"), ModelRef::new("openrouter", "deepseek/deepseek-v4-pro"));
         let models = vec![(a.clone(), "A".to_owned()), (b.clone(), "B".to_owned())];
         assert_eq!(pick_model(&paths, &models, a.clone()), a);
-        write_json(&paths.data.join("settings.json"), &json!({ "provider": "deepseek", "model": "deepseek-flash" })).unwrap();
+        write_json(&paths.data.join("settings.json"), &json!({ "provider": "openrouter", "model": "deepseek/deepseek-v4-pro" })).unwrap();
         if std::env::var_os("JSA_MODEL").is_none() {
             assert_eq!(pick_model(&paths, &models, a.clone()), b);
             assert_eq!(pick_model(&paths, &[], a.clone()), b, "the list could not be read yet");
@@ -844,9 +844,9 @@ mod tests {
     #[test]
     fn other_providers_keep_every_model() {
         let list = |ids: &[&str]| ids.iter().map(|id| (ModelRef::parse(id), id.to_string())).collect::<Vec<_>>();
-        let all = list(&["gpt-6.2-sol", "gpt-6.1-sol", "deepseek/deepseek-v4-pro", "deepseek/deepseek-v3-pro", "opencode/gpt-6.1-sol", "opencode-go/kimi-k2"]);
+        let all = list(&["gpt-6.2-sol", "gpt-6.1-sol", "openrouter/deepseek/deepseek-v4-pro", "openrouter/deepseek/deepseek-v3.2", "opencode/gpt-6.1-sol", "opencode-go/kimi-k2"]);
         let kept: Vec<String> = newest_models(all).into_iter().map(|(_, id)| id).collect();
-        assert_eq!(kept, vec!["gpt-6.2-sol", "deepseek/deepseek-v4-pro", "deepseek/deepseek-v3-pro", "opencode/gpt-6.1-sol", "opencode-go/kimi-k2"]);
+        assert_eq!(kept, vec!["gpt-6.2-sol", "openrouter/deepseek/deepseek-v4-pro", "openrouter/deepseek/deepseek-v3.2", "opencode/gpt-6.1-sol", "opencode-go/kimi-k2"]);
     }
 
     #[test]

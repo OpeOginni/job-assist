@@ -35,14 +35,14 @@ pub const SCENES: &[Scene] = &[
     }),
     ("first-run-connected", |s| {
         base(s);
-        s.connected = vec!["openai".into(), "deepseek".into()];
+        s.connected = vec!["openai".into(), "openrouter".into()];
         set_cv(s, "", true);
         s.setup_open = true;
     }),
     ("profile-accounts", |s| {
         base(s);
         s.screen = Screen::Profile;
-        s.connected = vec!["openai".into(), "deepseek".into()];
+        s.connected = vec!["openai".into(), "openrouter".into()];
         s.key_provider = "opencode-go";
     }),
     ("setup-done", |s| {
@@ -236,19 +236,19 @@ pub const SCENES: &[Scene] = &[
     ("assistant-models-grouped", |s| {
         with_chat(s);
         s.chat_busy = false;
-        s.connected = vec!["openai".into(), "opencode".into(), "deepseek".into(), "opencode-go".into()];
+        s.connected = vec!["openai".into(), "opencode".into(), "openrouter".into(), "opencode-go".into()];
         s.models.extend(
             [
                 ("opencode/claude-sonnet-5-5", "Claude Sonnet 5.5"),
                 ("opencode/gpt-6.2-sol", "GPT-6.2 Sol"),
-                ("deepseek/deepseek-v4-pro", "DeepSeek V4 Pro"),
-                ("deepseek/deepseek-flash", "DeepSeek Flash"),
+                ("openrouter/deepseek/deepseek-v4-pro", "DeepSeek V4 Pro"),
+                ("openrouter/deepseek/deepseek-v4-flash", "DeepSeek V4 Flash"),
                 ("opencode-go/kimi-k2", "Kimi K2"),
                 ("opencode-go/glm-5", "GLM-5"),
             ]
             .map(|(id, name)| (ModelRef::parse(id), name.to_owned())),
         );
-        s.model = Some(ModelRef::new("deepseek", "deepseek-v4-pro"));
+        s.model = Some(ModelRef::new("openrouter", "deepseek/deepseek-v4-pro"));
         s.model_menu = true;
     }),
     ("assistant-chat-collapsed", |s| {

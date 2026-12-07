@@ -161,12 +161,8 @@ fn composer(s: &State, t: &Look) -> El {
     let can = chat::ready(s) && !s.chat_input.text.trim().is_empty();
     let send = look::primary("Send").small().disabled(!can).build(t).key("chat-send");
     let send = if can { send.on_press(|s: &mut State| chat::send(s, s.chat_input.text.clone())) } else { send };
-    let model = look::secondary(chat::model_name(s), On::Sheet);
-    let model = match s.model.as_ref().map(|m| m.provider.as_str()) {
-        Some("openai") | None => model.icon(look::CHATGPT),
-        Some(p) => model.mark(look::provider_mark(p, look::ICON_SMALL, t)),
-    };
-    let model = model
+    let model = look::secondary(chat::model_name(s), On::Sheet)
+        .icon(look::provider_icon(s.model.as_ref().map_or("openai", |m| m.provider.as_str())))
         .icon_end(&icons::CHEVRON_DOWN)
         .small()
         .disabled(s.models.is_empty())
