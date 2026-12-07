@@ -128,6 +128,9 @@ pub struct State {
     /// The assistant is answering or running what was asked; what it is doing now.
     pub chat_busy: bool,
     pub chat_progress: String,
+    /// The ChatGPT models there are, (id, name), and whether the composer's model menu is open.
+    pub models: Vec<(String, String)>,
+    pub model_menu: bool,
 }
 
 impl State {
@@ -189,6 +192,8 @@ impl State {
             chat_input: TextEdit::default(),
             chat_busy: false,
             chat_progress: String::new(),
+            models: Vec::new(),
+            model_menu: false,
             paths,
         };
         let chat = chat::load(&s.paths);
@@ -297,12 +302,14 @@ pub fn sweep_sessions(client: &Client, paths: &Paths) -> Result<Vec<String>, Str
 fn refresh_sign_in(client: &Client, handle: &AppHandle<State>) {
     let signed_in = client.signed_in();
     let model = if matches!(signed_in, Ok(true)) { client.model().ok() } else { None };
+    let (model, models) = chat::chosen_model(client, model);
     handle.update(move |s, _| match signed_in {
         Ok(yes) => {
             s.signed_in = yes;
             // Signed out: the first-run steps show again, with the sign-in step to do.
             s.setup_open |= !yes;
             s.model = model;
+            s.models = models;
         }
         Err(e) => s.error = Some(e),
     });
