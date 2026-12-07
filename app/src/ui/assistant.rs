@@ -104,9 +104,23 @@ fn message(s: &State, i: usize, m: &ChatMessage, t: &Look) -> El {
         .w_full()
         .gap(space::S)
         .children((!m.text.trim().is_empty()).then(|| look::body(m.text.clone(), t)))
-        .children(m.notes.iter().map(|n| look::with_icon(&icons::TRIANGLE_ALERT, n.clone(), ty::META, t.c.ink_2, t.c.caution.fg).w_full().items_start()))
+        .children(m.notes.iter().map(|n| note(n, t)))
         .children((missing > 0).then(|| look::hint(if missing == 1 { "One job here has since been deleted." } else { "Some jobs here have since been deleted." }, t)))
         .children(card)
+}
+
+/// Something the app could not do: a small warning and words that wrap, the icon centred on the
+/// first line.
+fn note(words: &str, t: &Look) -> El {
+    // META's line is 18 high and the icon 14: 2 above centres it on the first line.
+    let lift = (18.0 - look::ICON_SMALL) / 2.0;
+    row()
+        .role("note")
+        .w_full()
+        .gap(6.0)
+        .items_start()
+        .child(look::glyph(&icons::TRIANGLE_ALERT, look::ICON_SMALL, t.c.caution.fg).mt(lift))
+        .child(col().grow(1.0).shrink().min_w(0.0).child(look::meta(words, t)))
 }
 
 fn job_row(s: &State, job: &crate::store::Job, score: Option<&crate::store::Score>, t: &Look) -> El {
