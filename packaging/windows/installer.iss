@@ -2,7 +2,7 @@
 ; Built by packaging/windows/build-installer.ps1, which passes AppVersion, AppExe, Sidecars and OutputDir.
 
 #define AppName "J*b Assist"
-; Filesystem-safe name for folders and Start menu shortcuts (`*` is illegal in Windows paths).
+; Filesystem-safe name for folders, the Start menu shortcut and the installer file (`*` is illegal in Windows paths).
 #define SafeName "Jb Assist"
 #define ExeName "job-search-assistant.exe"
 
@@ -29,7 +29,7 @@ Compression=lzma2/max
 SolidCompression=yes
 CloseApplications=yes
 OutputDir={#OutputDir}
-OutputBaseFilename=JbAssist-Setup-{#AppVersion}-windows-x64
+OutputBaseFilename={#SafeName} Setup {#AppVersion} windows-x64
 
 [Files]
 Source: "{#AppExe}"; DestDir: "{app}"; DestName: "{#ExeName}"; Flags: ignoreversion

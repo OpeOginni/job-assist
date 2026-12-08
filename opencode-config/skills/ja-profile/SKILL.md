@@ -5,10 +5,14 @@ description: Turn the text pulled from the person's CV file into clean lines, an
 
 # Read a new CV
 
-The app pulled the text out of the person's CV file into `cv.raw.txt`. Text from a PDF or Word
-file arrives with broken lines, columns run together and page furniture. Write two files.
+The app pulled the text out of the person's CV file into `App files/cv.raw.txt`. Text from a PDF
+or Word file arrives with broken lines, columns run together and page furniture. Write two files,
+both in the `App files` folder.
 
-## cv.tidy.txt
+The CV can be from any line of work and any country: nursing, teaching, driving, care, retail,
+accounting, the civil service, trades, office work or tech.
+
+## App files/cv.tidy.txt
 
 The person's CV as clean text, one item per line: the name, the contact line, each heading, each
 job line (title, employer, dates), each bullet, each qualification. A blank line separates
@@ -20,25 +24,33 @@ split across lines, splitting items that were run together, and dropping bullet 
 numbers and repeated page headers. When the text is too garbled to tell what belongs together,
 keep the lines as they are.
 
-## profile.suggested.json
+## App files/profile.suggested.json
 
 A starting point the person will edit. Take it from what the CV says:
 
 ```json
 {
-  "target_roles": ["Data Analyst", "Reporting Analyst"],
-  "locations": ["Lagos"],
-  "seniority": "junior"
+  "target_roles": ["Staff Nurse"],
+  "other_titles": ["Registered Nurse", "Ward Nurse", "RGN"],
+  "locations": ["Leeds"],
+  "seniority": "mid"
 }
 ```
 
 - `target_roles`: at most three. The role the CV says the person is moving towards when it says
   one, else their most recent job title.
+- `other_titles`: two to four other titles per target role, the ones employers in the person's
+  country actually put on job adverts for the same work. A UK "Staff Nurse" is also advertised as
+  "Registered Nurse" or "Band 5 Nurse"; a Nigerian "Secondary School Teacher" as "Mathematics
+  Teacher" or "Subject Teacher"; an HGV driver as "Class 1 Driver" or "LGV Driver". Real titles
+  only, no more senior or junior ones, none that repeat a target role.
 - `locations`: where the contact line says they live.
-- `seniority`: `junior`, `mid` or `senior`, from the years of work the CV shows in the target
-  kind of role.
+- `seniority`: `junior` (starting out, trainee or a first job in this line of work), `mid`
+  (some years of it) or `senior` (many years, or leading others in it), from the work the CV
+  shows in the target kind of role.
 
-When `cv.raw.txt` holds no CV, write `cv.tidy.txt` empty and `{"error": "one plain sentence"}` as
-profile.suggested.json.
+When `App files/cv.raw.txt` holds no CV, write `App files/cv.tidy.txt` empty and
+`{"error": "one plain sentence"}` as `App files/profile.suggested.json`.
 
-Done when both files are written and every word of `cv.tidy.txt` can be found in `cv.raw.txt`.
+Done when both files are written and every word of `App files/cv.tidy.txt` can be found in
+`App files/cv.raw.txt`.

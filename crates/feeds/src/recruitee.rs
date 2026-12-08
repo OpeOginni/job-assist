@@ -3,28 +3,44 @@
 
 use serde_json::Value;
 
-use crate::{Board, JobRef, Posting, complete, date, http, s, text::html_to_text};
+use crate::{Board, JobRef, Posting, complete, date, http, s, slug_ok, text::html_to_text};
 
 pub fn board(board: &Board) -> Result<Vec<Posting>, String> {
-    let json = http::get_json(&format!("https://{}.recruitee.com/api/offers/", board.board), http::BOARD_GONE)?;
+    let json = http::get_json(
+        &format!("https://{}.recruitee.com/api/offers/", board.board),
+        http::BOARD_GONE,
+    )?;
     Ok(parse_board(&json, board))
 }
 
 pub fn one(board: &Board, slug: &str) -> Result<Posting, String> {
-    let json = http::get_json(&format!("https://{}.recruitee.com/api/offers/{slug}", board.board), http::POSTING_GONE)?;
+    let json = http::get_json(
+        &format!("https://{}.recruitee.com/api/offers/{slug}", board.board),
+        http::POSTING_GONE,
+    )?;
     parse_one(&json, board)
 }
 
 pub fn parse_one(json: &Value, board: &Board) -> Result<Posting, String> {
     match json.get("offer") {
-        Some(o) if !o.is_null() => complete(posting(o, board)).ok_or_else(|| http::UNREADABLE.into()),
+        Some(o) if !o.is_null() => {
+            complete(posting(o, board)).ok_or_else(|| http::UNREADABLE.into())
+        }
         _ => Err(http::POSTING_GONE.into()),
     }
 }
 
 pub fn parse_board(json: &Value, board: &Board) -> Vec<Posting> {
-    let offers = json.get("offers").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
-    offers.iter().filter(|o| matches!(s(o, "status").as_str(), "" | "published")).filter_map(|o| complete(posting(o, board))).collect()
+    let offers = json
+        .get("offers")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    offers
+        .iter()
+        .filter(|o| matches!(s(o, "status").as_str(), "" | "published"))
+        .filter_map(|o| complete(posting(o, board)))
+        .collect()
 }
 
 fn posting(o: &Value, board: &Board) -> Posting {
@@ -48,11 +64,21 @@ fn posting(o: &Value, board: &Board) -> Posting {
             u => u,
         },
         url: page,
-        company: if !company.is_empty() { company } else if board.name.is_empty() { board.board.clone() } else { board.name.clone() },
+        company: if !company.is_empty() {
+            company
+        } else if board.name.is_empty() {
+            board.board.clone()
+        } else {
+            board.name.clone()
+        },
         title: s(o, "title"),
         location: s(o, "location"),
         remote,
-        description: html_to_text(&format!("{}\n{}", s(o, "description"), s(o, "requirements"))),
+        description: html_to_text(&format!(
+            "{}\n{}",
+            s(o, "description"),
+            s(o, "requirements")
+        )),
         posted: date(&s(o, "published_at")).or_else(|| date(&s(o, "created_at"))),
     }
 }
@@ -64,13 +90,22 @@ pub fn job_ref(host: &str, path: &[&str]) -> Option<JobRef> {
         return None;
     }
     let path = match path {
-        [lang, rest @ ..] if lang.len() <= 5 && *lang != "o" && lang.chars().all(|c| c.is_ascii_alphabetic() || c == '-') => rest,
+        [lang, rest @ ..]
+            if lang.len() <= 5
+                && *lang != "o"
+                && lang.chars().all(|c| c.is_ascii_alphabetic() || c == '-') =>
+        {
+            rest
+        }
         _ => path,
     };
     match path {
-        ["o", slug] | ["o", slug, "c", "new"] => {
-            Some(JobRef { ats: "recruitee", board: company.to_string(), region: None, id: slug.to_string() })
-        }
+        ["o", slug] | ["o", slug, "c", "new"] if slug_ok(slug, "-_") => Some(JobRef {
+            ats: "recruitee",
+            board: company.to_string(),
+            region: None,
+            id: slug.to_string(),
+        }),
         _ => None,
     }
 }

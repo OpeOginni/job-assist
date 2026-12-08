@@ -2,7 +2,8 @@
 // A stand-in for `browse eval --json '{...}'` for gate.test.mjs: runs the gate's own page script against small fake
 // pages described in the file named by FAKE_BROWSE_PAGES.
 //
-// Pages: { "<tab>": { url, elements: { "<ref>": { tag, text, attrs, form, anchor: { href } } }, ids: { "<id>": text } } }
+// Pages: { "<tab>": { url, elements: { "<ref>": { tag, text, attrs, form, anchor: { href }, control: <element> } }, ids: { "<id>": text } } }
+// `control` is the element a label clicks.
 
 import { readFileSync } from "node:fs"
 
@@ -32,6 +33,7 @@ const node = (spec, parent) => {
     },
   }
   if (spec.tag === "a" && "href" in attrs) n.href = new URL(attrs.href, page.url).href
+  if (spec.control) n.control = node(spec.control)
   return n
 }
 

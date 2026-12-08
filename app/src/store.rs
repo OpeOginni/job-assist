@@ -14,13 +14,28 @@ use crate::paths::Paths;
 #[serde(default)]
 pub struct Profile {
     pub target_roles: Vec<String>,
+    /// Other names employers use for the same roles ("Registered Nurse" for "Staff Nurse").
+    /// Postings are matched against these too.
+    pub other_titles: Vec<String>,
     pub locations: Vec<String>,
     pub seniority: String,
     pub companies: Vec<String>,
     pub avoid: Vec<String>,
-    /// Job sites searched through the person's browser: "linkedin", "indeed". None until the
-    /// person ticks one on the Profile screen, beside the warning (DECISIONS.md, section 1a).
+    /// Job sites searched through the person's browser: "linkedin", "indeed", or the https link
+    /// of any site's search results page. None until the person ticks or adds one on the Profile
+    /// screen (DECISIONS.md, section 1a).
     pub sites: Vec<String>,
+}
+
+impl Profile {
+    /// The roles and their other names, for matching postings.
+    pub fn all_titles(&self) -> Vec<String> {
+        self.target_roles
+            .iter()
+            .chain(&self.other_titles)
+            .cloned()
+            .collect()
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Default, Debug)]
@@ -34,11 +49,9 @@ pub struct Job {
     pub description: String,
     /// `pasted`, or the feed it came from.
     pub source: String,
-    pub status: String,
+    pub status: Status,
     pub added: String,
     pub history: Vec<HistoryEntry>,
-    /// The assistant's conversations about this job, deleted with it.
-    pub sessions: Vec<String>,
     /// Where the application form is, when the feed says.
     pub apply_url: String,
     /// Kept at the top of the Jobs list.
@@ -46,19 +59,93 @@ pub struct Job {
     /// The conversation that filled the application form, so handing it over or submitting it
     /// happens in the same conversation and browser tab.
     pub apply_session: String,
+    /// Conversations about the job that older versions kept, deleted with it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sessions: Vec<String>,
     /// Optional employer logo image URL, supplied by the assistant when reading the posting.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub logo_url: String,
 }
 
-impl Job {
-    /// Every conversation about this job, the applying one included, without repeats.
-    pub fn all_sessions(&self) -> Vec<String> {
-        let mut all = self.sessions.clone();
-        if !self.apply_session.is_empty() && !all.contains(&self.apply_session) {
-            all.push(self.apply_session.clone());
+/// Where a job stands, kept in `job.json` as the snake_case name.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Status {
+    Found,
+    Scored,
+    Unreadable,
+    Failed,
+    /// CV and letter ready.
+    Ready,
+    /// The form is filled and waits for the person.
+    Filled,
+    Sent,
+    // Set by the person.
+    Applied,
+    Interview,
+    Offer,
+    Rejected,
+    NotForMe,
+    /// Pasted, not checked yet. A status this version does not know reads as this too.
+    #[default]
+    #[serde(other)]
+    New,
+}
+
+impl Status {
+    /// Statuses a person sets by hand, with the menu's words.
+    pub const HAND: [(Status, &str); 5] = [
+        (Status::Applied, "Applied"),
+        (Status::Interview, "Interview"),
+        (Status::Offer, "Offer"),
+        (Status::Rejected, "Rejected"),
+        (Status::NotForMe, "Not for me"),
+    ];
+
+    /// Says where an application stands, set by the person or by applying, rather than where
+    /// checking the job got to.
+    pub fn hand_set(self) -> bool {
+        !matches!(
+            self,
+            Status::New | Status::Found | Status::Scored | Status::Unreadable | Status::Failed
+        )
+    }
+
+    /// The name `job.json` and the history use.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Status::New => "new",
+            Status::Found => "found",
+            Status::Scored => "scored",
+            Status::Unreadable => "unreadable",
+            Status::Failed => "failed",
+            Status::Ready => "ready",
+            Status::Filled => "filled",
+            Status::Sent => "sent",
+            Status::Applied => "applied",
+            Status::Interview => "interview",
+            Status::Offer => "offer",
+            Status::Rejected => "rejected",
+            Status::NotForMe => "not_for_me",
         }
-        all
+    }
+
+    /// In words, for lists.
+    pub fn words(self) -> &'static str {
+        match self {
+            Status::New => "Not checked yet",
+            Status::Found => "Found, not checked yet",
+            Status::Scored => "Checked",
+            Status::Unreadable => "Could not read the posting",
+            Status::Failed => "Check did not finish",
+            Status::Ready => "CV and letter ready",
+            Status::Filled => "Form filled, waiting for you",
+            Status::Sent | Status::Applied => "Sent",
+            Status::Interview => "Interview",
+            Status::Offer => "Offer",
+            Status::Rejected => "Rejected",
+            Status::NotForMe => "Not for me",
+        }
     }
 }
 
@@ -127,7 +214,10 @@ impl Score {
             return Ok(());
         }
         if !(1.0..=5.0).contains(&self.score) {
-            return Err(format!("\"score\" must be between 1.0 and 5.0, got {}", self.score));
+            return Err(format!(
+                "\"score\" must be between 1.0 and 5.0, got {}",
+                self.score
+            ));
         }
         if self.title.trim().is_empty() || self.summary.trim().is_empty() {
             return Err("\"title\" and \"summary\" must not be empty".into());
@@ -182,14 +272,30 @@ pub fn replace_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
 fn temp_name(path: &Path) -> PathBuf {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let mut tmp = path.as_os_str().to_owned();
-    tmp.push(format!(".{}-{}.tmp", std::process::id(), COUNTER.fetch_add(1, Ordering::Relaxed)));
+    tmp.push(format!(
+        ".{}-{}.tmp",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
     PathBuf::from(tmp)
+}
+
+/// A list file (`answers.json`, `seen.json`), empty when there is none yet. A file that cannot be
+/// read is an error, never an empty list, so a bad read cannot wipe it on the next write.
+fn read_list<T: DeserializeOwned>(path: &Path) -> Result<Vec<T>, String> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
 }
 
 /// Held around every read-change-write of a `job.json`, so two changes never undo each other.
 static JOB_LOCK: Mutex<()> = Mutex::new(());
 /// The same for `answers.json`.
 static ANSWERS_LOCK: Mutex<()> = Mutex::new(());
+/// The same for `seen.json`: a find, a chat search and a pasted link can all mark postings at once.
+static SEEN_LOCK: Mutex<()> = Mutex::new(());
 
 fn lock(m: &Mutex<()>) -> MutexGuard<'_, ()> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -212,7 +318,11 @@ impl Paths {
     /// Saves the CV twice: as written, and with numbered lines (`cv.md`) so a generated
     /// document can point at the exact line a claim comes from.
     pub fn save_cv(&self, text: &str) -> Result<(), String> {
-        let numbered: String = text.lines().enumerate().map(|(i, line)| format!("[{}] {}\n", i + 1, line.trim_end())).collect();
+        let numbered: String = text
+            .lines()
+            .enumerate()
+            .map(|(i, line)| format!("[{}] {}\n", i + 1, line.trim_end()))
+            .collect();
         write_text(&self.data.join("cv.txt"), text)?;
         write_text(&self.data.join("cv.md"), &numbered)
     }
@@ -224,19 +334,50 @@ impl Paths {
     /// Keeps an answer. A file that cannot be read is an error, never an empty list, so a bad
     /// read cannot wipe the answers. The same answer to the same question for the same job is
     /// kept once.
-    pub fn add_answer(&self, question: &str, answer: &str, job_id: Option<String>) -> Result<(), String> {
+    pub fn add_answer(
+        &self,
+        question: &str,
+        answer: &str,
+        job_id: Option<String>,
+    ) -> Result<(), String> {
         let _guard = lock(&ANSWERS_LOCK);
         let path = self.data.join("answers.json");
-        let mut answers: Vec<Answer> = match std::fs::read_to_string(&path) {
-            Ok(text) => serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-            Err(e) => return Err(format!("{}: {e}", path.display())),
-        };
-        if answers.iter().any(|a| a.question == question && a.answer == answer && a.job_id == job_id) {
+        let mut answers: Vec<Answer> = read_list(&path)?;
+        if answers
+            .iter()
+            .any(|a| a.question == question && a.answer == answer && a.job_id == job_id)
+        {
             return Ok(());
         }
-        let next = answers.iter().filter_map(|a| a.id.strip_prefix('a')?.parse::<u64>().ok()).max().unwrap_or(0) + 1;
-        answers.push(Answer { id: format!("a{next}"), question: question.into(), answer: answer.into(), date: today(), job_id });
+        let next = answers
+            .iter()
+            .filter_map(|a| a.id.strip_prefix('a')?.parse::<u64>().ok())
+            .max()
+            .unwrap_or(0)
+            + 1;
+        answers.push(Answer {
+            id: format!("a{next}"),
+            question: question.into(),
+            answer: answer.into(),
+            date: today(),
+            job_id,
+        });
+        write_json(&path, &answers)
+    }
+
+    /// Changes a saved answer's words, or removes it with `None`. A file that cannot be read is
+    /// an error, as in [`Self::add_answer`].
+    pub fn change_answer(&self, id: &str, words: Option<&str>) -> Result<(), String> {
+        let _guard = lock(&ANSWERS_LOCK);
+        let path = self.data.join("answers.json");
+        let mut answers: Vec<Answer> = read_list(&path)?;
+        match words {
+            Some(words) => answers
+                .iter_mut()
+                .filter(|a| a.id == id)
+                .for_each(|a| a.answer = words.to_owned()),
+            None => answers.retain(|a| a.id != id),
+        }
         write_json(&path, &answers)
     }
 
@@ -279,16 +420,13 @@ impl Paths {
         }
     }
 
-    /// Records a conversation as this job's. Fails when the job is gone, so a conversation started
-    /// for a job deleted meanwhile is not kept, and its folder is not made again.
-    pub fn add_session(&self, job_id: &str, session: &str) -> Result<(), String> {
-        self.update_job(job_id, |job| job.sessions.push(session.to_owned())).map(drop)
-    }
-
     /// A job added before its employer and role were known gets a readable name once they are.
     /// Returns the new id when the folder was renamed.
     pub fn rename_job(&self, job: &mut Job) -> Result<Option<String>, String> {
-        let placeholder = job.id.strip_prefix("Job-").is_some_and(|rest| rest.len() == 4);
+        let placeholder = job
+            .id
+            .strip_prefix("Job-")
+            .is_some_and(|rest| rest.len() == 4);
         if !placeholder || (slug(&job.company).is_empty() && slug(&job.title).is_empty()) {
             return Ok(None);
         }
@@ -300,8 +438,14 @@ impl Paths {
         // Answers given while scoring point at the job they were given for.
         let _guard = lock(&ANSWERS_LOCK);
         let mut answers = self.load_answers();
-        if answers.iter().any(|a| a.job_id.as_deref() == Some(old.as_str())) {
-            for answer in answers.iter_mut().filter(|a| a.job_id.as_deref() == Some(old.as_str())) {
+        if answers
+            .iter()
+            .any(|a| a.job_id.as_deref() == Some(old.as_str()))
+        {
+            for answer in answers
+                .iter_mut()
+                .filter(|a| a.job_id.as_deref() == Some(old.as_str()))
+            {
                 answer.job_id = Some(new.clone());
             }
             write_json(&self.data.join("answers.json"), &answers)?;
@@ -324,32 +468,28 @@ impl Paths {
         text.push('\n');
         text.push_str(job.description.trim());
         text.push('\n');
-        std::fs::write(self.job_dir(&job.id).join("Job posting.txt"), text).map_err(|e| e.to_string())
+        std::fs::write(self.job_dir(&job.id).join("Job posting.txt"), text)
+            .map_err(|e| e.to_string())
     }
 
     pub fn load_seen(&self) -> Vec<String> {
-        read_json(&self.data.join("seen.json")).unwrap_or_default()
+        read_json(&self.app_file("seen.json")).unwrap_or_default()
     }
 
-    /// Whether this posting was ever added, even if its job was deleted since.
-    pub fn seen(&self, url: &str) -> bool {
-        let key = jsa_feeds::dedupe_key(url);
-        self.load_seen().contains(&key)
-    }
-
-    pub fn mark_seen(&self, url: &str) -> Result<(), String> {
-        let key = jsa_feeds::dedupe_key(url);
-        let mut seen = self.load_seen();
-        if seen.contains(&key) {
+    /// Adds these postings to `seen.json`, so a deleted job is not found again.
+    pub fn mark_seen<'a>(&self, urls: impl IntoIterator<Item = &'a str>) -> Result<(), String> {
+        let _guard = lock(&SEEN_LOCK);
+        let mut seen: Vec<String> = read_list(&self.app_file("seen.json"))?;
+        let before = seen.len();
+        for key in urls.into_iter().map(jsa_feeds::dedupe_key) {
+            if !seen.contains(&key) {
+                seen.push(key);
+            }
+        }
+        if seen.len() == before {
             return Ok(());
         }
-        seen.push(key);
-        write_json(&self.data.join("seen.json"), &seen)
-    }
-
-    /// Every conversation some job folder still refers to.
-    pub fn job_sessions(&self) -> std::collections::HashSet<String> {
-        self.load_jobs().into_iter().flat_map(|(job, _)| job.all_sessions()).collect()
+        write_json(&self.app_file("seen.json"), &seen)
     }
 
     /// Jobs whose files hold every word of the query, ignoring case, newest first.
@@ -372,9 +512,17 @@ impl Paths {
                     ("the posting", "job.json"),
                 ]
                 .into_iter()
-                .filter_map(|(label, name)| readable_text(&dir.join(name)).map(|text| (label, text)))
+                .filter_map(|(label, name)| {
+                    readable_text(&dir.join(name)).map(|text| (label, text))
+                })
                 .collect();
-                let all = lower(&texts.iter().map(|(_, t)| t.as_str()).collect::<Vec<_>>().join(" "));
+                let all = lower(
+                    &texts
+                        .iter()
+                        .map(|(_, t)| t.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                );
                 if !words.iter().all(|w| all.contains(w.as_str())) {
                     return None;
                 }
@@ -384,7 +532,12 @@ impl Paths {
                     words.iter().filter(|w| t.contains(w.as_str())).count()
                 })?;
                 let (snippet, matches) = snippet(text, &words);
-                Some(SearchHit { job_id: job.id, file: label, snippet, matches })
+                Some(SearchHit {
+                    job_id: job.id,
+                    file: label,
+                    snippet,
+                    matches,
+                })
             })
             .collect()
     }
@@ -404,7 +557,9 @@ pub struct SearchHit {
 
 /// Lowercase one character at a time, so character positions stay the same.
 fn lower(text: &str) -> String {
-    text.chars().map(|c| c.to_lowercase().next().unwrap_or(c)).collect()
+    text.chars()
+        .map(|c| c.to_lowercase().next().unwrap_or(c))
+        .collect()
 }
 
 /// A file's words for searching: the text of a text file, the string values of a JSON file,
@@ -434,15 +589,31 @@ fn collect_strings(value: &Value, out: &mut Vec<String>) {
 fn snippet(text: &str, words: &[String]) -> (String, Vec<std::ops::Range<usize>>) {
     let chars: Vec<char> = text.chars().collect();
     let low: Vec<char> = lower(text).chars().collect();
-    let find = |word: &[char], from: usize| (from..=low.len().saturating_sub(word.len())).find(|&i| low[i..].starts_with(word));
+    let find = |word: &[char], from: usize| {
+        (from..=low.len().saturating_sub(word.len())).find(|&i| low[i..].starts_with(word))
+    };
     let words: Vec<Vec<char>> = words.iter().map(|w| w.chars().collect()).collect();
     let first = words.iter().filter_map(|w| find(w, 0)).min().unwrap_or(0);
     let mut start = first.saturating_sub(40);
     let end = (start + 120).min(chars.len());
     start = end.saturating_sub(120).min(start);
     // Start and end on a word boundary when one is near.
-    let start = if start == 0 { 0 } else { (start..first).find(|&i| chars[i - 1] == ' ').unwrap_or(start) };
-    let end = if end == chars.len() { end } else { (first..end).rev().find(|&i| chars[i] == ' ').filter(|&i| i > first + 20).unwrap_or(end) };
+    let start = if start == 0 {
+        0
+    } else {
+        (start..first)
+            .find(|&i| chars[i - 1] == ' ')
+            .unwrap_or(start)
+    };
+    let end = if end == chars.len() {
+        end
+    } else {
+        (first..end)
+            .rev()
+            .find(|&i| chars[i] == ' ')
+            .filter(|&i| i > first + 20)
+            .unwrap_or(end)
+    };
     let prefix = if start > 0 { "…" } else { "" };
     let mut snippet: String = prefix.to_owned();
     snippet.extend(&chars[start..end]);
@@ -450,7 +621,8 @@ fn snippet(text: &str, words: &[String]) -> (String, Vec<std::ops::Range<usize>>
         snippet.push('…');
     }
     // Byte offset in `snippet` of character `i` of `text`.
-    let byte = |i: usize| prefix.len() + chars[start..i].iter().map(|c| c.len_utf8()).sum::<usize>();
+    let byte =
+        |i: usize| prefix.len() + chars[start..i].iter().map(|c| c.len_utf8()).sum::<usize>();
     let mut matches = Vec::new();
     for word in &words {
         let mut from = start;
@@ -466,7 +638,11 @@ fn snippet(text: &str, words: &[String]) -> (String, Vec<std::ops::Range<usize>>
 /// A job's folder name: employer and role in letters, digits and dashes, then four random
 /// characters, such as `Stripe-Data-Analyst-3f2a`. `Job-3f2a` while both are unknown.
 pub fn job_folder_name(company: &str, title: &str) -> String {
-    let mut name = [slug(company), slug(title)].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("-");
+    let mut name = [slug(company), slug(title)]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("-");
     if name.len() > 60 {
         name.truncate(60);
         name = name.trim_end_matches('-').to_owned();
@@ -562,14 +738,22 @@ pub struct LeftField {
 /// with its value, then what was left for the person.
 pub fn write_what_was_sent(job_dir: &Path) -> Result<(), String> {
     let app: Application = read_json(&job_dir.join("application.json"))?;
-    let date = app.submitted_at.filter(|d| !d.trim().is_empty()).unwrap_or_else(today);
+    let date = app
+        .submitted_at
+        .filter(|d| !d.trim().is_empty())
+        .unwrap_or_else(today);
     let mut text = format!("Date: {date}\nLink: {}\n", app.url);
     match app.submitted_by.as_deref() {
         Some("assistant") => text.push_str("Submitted by: the assistant\n"),
         Some("person") => text.push_str("Submitted by: you\n"),
         _ => {}
     }
-    if let Some(c) = app.confirmation.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
+    if let Some(c) = app
+        .confirmation
+        .as_deref()
+        .map(str::trim)
+        .filter(|c| !c.is_empty())
+    {
         text.push_str(&format!("Confirmation: {c}\n"));
     }
     text.push('\n');
@@ -592,7 +776,9 @@ impl Paths {
 
     /// Every job, newest first.
     pub fn load_jobs(&self) -> Vec<(Job, Option<Score>)> {
-        let Ok(entries) = std::fs::read_dir(self.data.join("jobs")) else { return Vec::new() };
+        let Ok(entries) = std::fs::read_dir(self.data.join("jobs")) else {
+            return Vec::new();
+        };
         let mut jobs: Vec<(Job, Option<Score>)> = entries
             .flatten()
             .filter_map(|entry| self.load_job(entry.file_name().to_str()?).ok())
@@ -607,7 +793,11 @@ impl Paths {
 }
 
 pub fn split_list(text: &str) -> Vec<String> {
-    text.split([',', '\n']).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned).collect()
+    text.split([',', '\n'])
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .collect()
 }
 
 #[cfg(test)]
@@ -615,7 +805,8 @@ mod tests {
     use super::*;
 
     fn temp_paths() -> Paths {
-        let root = std::env::temp_dir().join(format!("jsa-store-{}", uuid::Uuid::new_v4().simple()));
+        let root =
+            std::env::temp_dir().join(format!("jsa-store-{}", uuid::Uuid::new_v4().simple()));
         let paths = Paths {
             data: root.join("data"),
             oc_config: root.join("opencode/config"),
@@ -627,65 +818,129 @@ mod tests {
     }
 
     fn allowed(id: &str) -> bool {
-        !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        !id.is_empty()
+            && id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
     }
 
     #[test]
     fn folder_names() {
         let id = job_folder_name("Stripe", "Data Analyst");
-        assert!(id.starts_with("Stripe-Data-Analyst-") && id.len() == "Stripe-Data-Analyst-".len() + 4, "{id}");
+        assert!(
+            id.starts_with("Stripe-Data-Analyst-") && id.len() == "Stripe-Data-Analyst-".len() + 4,
+            "{id}"
+        );
         let id = job_folder_name("Société Générale", "Ingénieur (H/F) – Zürich · 日本");
-        assert!(id.starts_with("Societe-Generale-Ingenieur-H-F-Zurich-"), "{id}");
+        assert!(
+            id.starts_with("Societe-Generale-Ingenieur-H-F-Zurich-"),
+            "{id}"
+        );
         assert!(allowed(&id), "{id}");
         assert!(job_folder_name("", "").starts_with("Job-"));
         assert!(job_folder_name("日本", "").starts_with("Job-"));
-        let long = job_folder_name("A very long employer name that goes on", "Senior Principal Staff Engineer of Things");
-        assert!(allowed(&long) && long.len() <= 65 && !long.contains("--"), "{long}");
+        let long = job_folder_name(
+            "A very long employer name that goes on",
+            "Senior Principal Staff Engineer of Things",
+        );
+        assert!(
+            allowed(&long) && long.len() <= 65 && !long.contains("--"),
+            "{long}"
+        );
     }
 
     #[test]
     fn rename_follows_employer_and_role() {
         let paths = temp_paths();
         let id = paths.new_job_id("", "");
-        let mut job = Job { id: id.clone(), url: "https://example.com/1".into(), ..Job::default() };
+        let mut job = Job {
+            id: id.clone(),
+            url: "https://example.com/1".into(),
+            ..Job::default()
+        };
         paths.save_job(&job).unwrap();
         paths.add_answer("Visa?", "No", Some(id.clone())).unwrap();
-        assert_eq!(paths.rename_job(&mut job).unwrap(), None, "nothing known yet");
+        assert_eq!(
+            paths.rename_job(&mut job).unwrap(),
+            None,
+            "nothing known yet"
+        );
         job.company = "Acme".into();
         job.title = "Data Analyst".into();
         let new = paths.rename_job(&mut job).unwrap().unwrap();
         assert!(new.starts_with("Acme-Data-Analyst-"), "{new}");
         assert!(!paths.job_dir(&id).exists());
         assert_eq!(paths.load_job(&new).unwrap().id, new);
-        assert_eq!(paths.load_answers()[0].job_id.as_deref(), Some(new.as_str()));
-        assert_eq!(paths.rename_job(&mut job).unwrap(), None, "a readable name stays");
+        assert_eq!(
+            paths.load_answers()[0].job_id.as_deref(),
+            Some(new.as_str())
+        );
+        assert_eq!(
+            paths.rename_job(&mut job).unwrap(),
+            None,
+            "a readable name stays"
+        );
     }
 
     #[test]
     fn job_ids_come_from_folders() {
         let paths = temp_paths();
-        let real = Job { id: "Acme-Data-Analyst-0001".into(), title: "Data Analyst".into(), ..Job::default() };
+        let real = Job {
+            id: "Acme-Data-Analyst-0001".into(),
+            title: "Data Analyst".into(),
+            ..Job::default()
+        };
         paths.save_job(&real).unwrap();
         let keep = paths.data.join("keep.txt");
         std::fs::write(&keep, "the person's file").unwrap();
-        let outside = std::env::temp_dir().join(format!("jsa-outside-{}", uuid::Uuid::new_v4().simple()));
+        let outside =
+            std::env::temp_dir().join(format!("jsa-outside-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&outside).unwrap();
         // job.json files whose id points somewhere else, each in its own folder.
-        let bad = ["", "..", "../foo", outside.to_str().unwrap(), "Acme-Data-Analyst-0001"];
+        let bad = [
+            "",
+            "..",
+            "../foo",
+            outside.to_str().unwrap(),
+            "Acme-Data-Analyst-0001",
+        ];
         for (i, id) in bad.iter().enumerate() {
             let dir = paths.job_dir(&format!("Bad-{i}"));
             std::fs::create_dir_all(&dir).unwrap();
-            std::fs::write(dir.join("job.json"), serde_json::to_string(&Job { id: (*id).into(), ..Job::default() }).unwrap()).unwrap();
+            std::fs::write(
+                dir.join("job.json"),
+                serde_json::to_string(&Job {
+                    id: (*id).into(),
+                    ..Job::default()
+                })
+                .unwrap(),
+            )
+            .unwrap();
         }
-        let ids: Vec<String> = paths.load_jobs().into_iter().map(|(job, _)| job.id).collect();
+        let ids: Vec<String> = paths
+            .load_jobs()
+            .into_iter()
+            .map(|(job, _)| job.id)
+            .collect();
         assert_eq!(ids.len(), 6);
         for (i, _) in bad.iter().enumerate() {
             assert!(ids.contains(&format!("Bad-{i}")), "{ids:?}");
         }
         // A duplicated folder deletes only itself.
         paths.remove_job("Bad-4").unwrap();
-        assert!(paths.job_dir("Acme-Data-Analyst-0001").exists() && !paths.job_dir("Bad-4").exists());
-        for id in ["", ".", "..", "../foo", "/tmp/x", outside.to_str().unwrap(), "a/b", "a\\b"] {
+        assert!(
+            paths.job_dir("Acme-Data-Analyst-0001").exists() && !paths.job_dir("Bad-4").exists()
+        );
+        for id in [
+            "",
+            ".",
+            "..",
+            "../foo",
+            "/tmp/x",
+            outside.to_str().unwrap(),
+            "a/b",
+            "a\\b",
+        ] {
             assert!(paths.remove_job(id).is_err(), "{id:?}");
             assert!(paths.load_job(id).is_err(), "{id:?}");
         }
@@ -725,24 +980,76 @@ mod tests {
     fn seen_list() {
         let paths = temp_paths();
         let url = "https://boards.greenhouse.io/acme/jobs/12345";
-        assert!(!paths.seen(url));
-        paths.mark_seen(url).unwrap();
-        paths.mark_seen(url).unwrap();
-        assert!(paths.seen(url));
-        assert!(paths.seen("https://job-boards.greenhouse.io/acme/jobs/12345?utm_source=x"), "same posting, other link");
-        assert_eq!(paths.load_seen().len(), 1);
+        paths.mark_seen([url]).unwrap();
+        paths
+            .mark_seen([
+                url,
+                "https://job-boards.greenhouse.io/acme/jobs/12345?utm_source=x",
+            ])
+            .unwrap();
+        assert_eq!(
+            paths.load_seen(),
+            [jsa_feeds::dedupe_key(url)],
+            "same posting, other link"
+        );
+    }
+
+    #[test]
+    fn old_job_files_still_load() {
+        let paths = temp_paths();
+        let dir = paths.job_dir("Acme-Analyst-0001");
+        std::fs::create_dir_all(&dir).unwrap();
+        for (written, status) in [
+            ("not_for_me", Status::NotForMe),
+            ("scored", Status::Scored),
+            ("", Status::New),
+            ("replied", Status::New),
+        ] {
+            let text = format!(
+                r#"{{"id":"x","status":"{written}","sessions":["ses_1"],"apply_session":"ses_2"}}"#
+            );
+            std::fs::write(dir.join("job.json"), text).unwrap();
+            let job = paths.load_job("Acme-Analyst-0001").unwrap();
+            assert_eq!((job.status, job.apply_session.as_str()), (status, "ses_2"));
+            assert_eq!(job.sessions, ["ses_1"]);
+        }
+        assert_eq!(
+            serde_json::to_value(Status::NotForMe).unwrap(),
+            "not_for_me"
+        );
     }
 
     #[test]
     fn search_reads_the_files() {
         let paths = temp_paths();
-        let job = Job { id: "Acme-Data-Analyst-0001".into(), company: "Acme".into(), title: "Data Analyst".into(), description: "We need SQL and Tableau.".into(), added: "2026-12-01".into(), ..Job::default() };
+        let job = Job {
+            id: "Acme-Data-Analyst-0001".into(),
+            company: "Acme".into(),
+            title: "Data Analyst".into(),
+            description: "We need SQL and Tableau.".into(),
+            added: "2026-12-01".into(),
+            ..Job::default()
+        };
         paths.save_job(&job).unwrap();
         paths.write_posting(&job).unwrap();
         let dir = paths.job_dir(&job.id);
-        std::fs::write(dir.join("What was sent.txt"), "Date: 2026-12-02\nSalary expectation: 55,000 EUR\nNotice period: one month\n").unwrap();
-        std::fs::write(dir.join("letter.json"), r#"{"paragraphs":["I love SQL dashboards."]}"#).unwrap();
-        let other = Job { id: "Beta-Engineer-0002".into(), company: "Beta".into(), title: "Engineer".into(), added: "2026-12-03".into(), ..Job::default() };
+        std::fs::write(
+            dir.join("What was sent.txt"),
+            "Date: 2026-12-02\nSalary expectation: 55,000 EUR\nNotice period: one month\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("letter.json"),
+            r#"{"paragraphs":["I love SQL dashboards."]}"#,
+        )
+        .unwrap();
+        let other = Job {
+            id: "Beta-Engineer-0002".into(),
+            company: "Beta".into(),
+            title: "Engineer".into(),
+            added: "2026-12-03".into(),
+            ..Job::default()
+        };
         paths.save_job(&other).unwrap();
         // A folder without job.json is not a job.
         std::fs::create_dir_all(paths.job_dir("stray")).unwrap();
@@ -751,7 +1058,10 @@ mod tests {
         let hits = paths.search("SALARY acme");
         assert_eq!(hits.len(), 1);
         let hit = &hits[0];
-        assert_eq!((hit.job_id.as_str(), hit.file), ("Acme-Data-Analyst-0001", "what was sent"));
+        assert_eq!(
+            (hit.job_id.as_str(), hit.file),
+            ("Acme-Data-Analyst-0001", "what was sent")
+        );
         assert_eq!(&hit.snippet[hit.matches[0].clone()], "Salary");
         assert!(hit.snippet.chars().count() <= 122, "{}", hit.snippet);
 
@@ -763,45 +1073,101 @@ mod tests {
         assert!(paths.search("  ").is_empty());
         assert_eq!(paths.search("engineer").len(), 1);
         assert!(paths.job_dir("stray").exists());
-        assert!(std::fs::read_to_string(paths.job_dir(&job.id).join("Job posting.txt")).unwrap().starts_with("Data Analyst\nAcme\n"));
+        assert!(
+            std::fs::read_to_string(paths.job_dir(&job.id).join("Job posting.txt"))
+                .unwrap()
+                .starts_with("Data Analyst\nAcme\n")
+        );
     }
 
     #[test]
     fn snippet_marks_each_word() {
-        let text = format!("{} the café owner said Café twice {}", "x ".repeat(80), "y ".repeat(80));
+        let text = format!(
+            "{} the café owner said Café twice {}",
+            "x ".repeat(80),
+            "y ".repeat(80)
+        );
         let (snippet, matches) = snippet(&text, &["café".into()]);
-        assert!(snippet.starts_with('…') && snippet.ends_with('…'), "{snippet}");
-        assert_eq!(matches.iter().map(|r| &snippet[r.clone()]).collect::<Vec<_>>(), ["café", "Café"]);
+        assert!(
+            snippet.starts_with('…') && snippet.ends_with('…'),
+            "{snippet}"
+        );
+        assert_eq!(
+            matches
+                .iter()
+                .map(|r| &snippet[r.clone()])
+                .collect::<Vec<_>>(),
+            ["café", "Café"]
+        );
     }
 
     #[test]
     fn answers_are_never_wiped_or_doubled() {
         let paths = temp_paths();
         let file = paths.data.join("answers.json");
-        paths.add_answer("Why?", "Because", Some("j1".into())).unwrap();
-        paths.add_answer("Why?", "Because", Some("j1".into())).unwrap();
-        assert_eq!(paths.load_answers().len(), 1, "a retried direction is kept once");
-        paths.add_answer("Why?", "Because", Some("j2".into())).unwrap();
+        paths
+            .add_answer("Why?", "Because", Some("j1".into()))
+            .unwrap();
+        paths
+            .add_answer("Why?", "Because", Some("j1".into()))
+            .unwrap();
+        assert_eq!(
+            paths.load_answers().len(),
+            1,
+            "a retried direction is kept once"
+        );
+        paths
+            .add_answer("Why?", "Because", Some("j2".into()))
+            .unwrap();
         paths.add_answer("SQL?", "Yes", None).unwrap();
-        assert_eq!(paths.load_answers().iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["a1", "a2", "a3"]);
+        assert_eq!(
+            paths
+                .load_answers()
+                .iter()
+                .map(|a| a.id.as_str())
+                .collect::<Vec<_>>(),
+            ["a1", "a2", "a3"]
+        );
 
         // After a deletion, new ids follow the highest one, never an id still in use.
         let mut answers = paths.load_answers();
         answers.remove(0);
         write_json(&file, &answers).unwrap();
         paths.add_answer("More?", "No", None).unwrap();
-        assert_eq!(paths.load_answers().iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["a2", "a3", "a4"]);
+        assert_eq!(
+            paths
+                .load_answers()
+                .iter()
+                .map(|a| a.id.as_str())
+                .collect::<Vec<_>>(),
+            ["a2", "a3", "a4"]
+        );
+
+        paths.change_answer("a3", Some("Yes, daily")).unwrap();
+        paths.change_answer("a2", None).unwrap();
+        assert_eq!(
+            paths
+                .load_answers()
+                .iter()
+                .map(|a| (a.id.as_str(), a.answer.as_str()))
+                .collect::<Vec<_>>(),
+            [("a3", "Yes, daily"), ("a4", "No")]
+        );
 
         // A file that cannot be read is an error and stays as it is.
         std::fs::write(&file, "[{ broken").unwrap();
         assert!(paths.add_answer("Again?", "Yes", None).is_err());
+        assert!(paths.change_answer("a3", None).is_err());
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "[{ broken");
     }
 
     #[test]
     fn writes_never_share_a_temporary_file() {
         let paths = temp_paths();
-        let job = Job { id: "Acme-Analyst-1a2b".into(), status: "new".into(), ..Job::default() };
+        let job = Job {
+            id: "Acme-Analyst-1a2b".into(),
+            ..Job::default()
+        };
         paths.save_job(&job).unwrap();
         let path = paths.job_dir(&job.id).join("job.json");
         assert_ne!(temp_name(&path), temp_name(&path));
@@ -811,16 +1177,28 @@ mod tests {
             for i in 0..16 {
                 let paths = &paths;
                 let id = job.id.clone();
-                scope.spawn(move || paths.add_session(&id, &format!("ses{i}")).unwrap());
+                scope.spawn(move || {
+                    paths
+                        .update_job(&id, |j| {
+                            j.history.push(HistoryEntry {
+                                note: format!("change {i}"),
+                                ..HistoryEntry::default()
+                            })
+                        })
+                        .unwrap()
+                });
             }
         });
-        assert_eq!(paths.load_job(&job.id).unwrap().sessions.len(), 16);
-        let names: Vec<String> = std::fs::read_dir(paths.job_dir(&job.id)).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        assert_eq!(paths.load_job(&job.id).unwrap().history.len(), 16);
+        let names: Vec<String> = std::fs::read_dir(paths.job_dir(&job.id))
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
         assert_eq!(names, ["job.json"]);
 
         // A job deleted meanwhile is not made again.
         std::fs::remove_dir_all(paths.job_dir(&job.id)).unwrap();
-        assert!(paths.add_session(&job.id, "late").is_err());
         assert!(paths.update_job(&job.id, |j| j.pinned = true).is_err());
         assert!(write_json_in_place(&paths.job_dir(&job.id).join("cv.json"), &1).is_err());
         assert!(!paths.job_dir(&job.id).exists());

@@ -4,6 +4,7 @@
 //! straight on it beside the open screen. On first run the setup steps take the whole window.
 //! The look is "Paper and Ink"; see `STYLE.md` and `look.rs`.
 
+mod answers;
 mod applications;
 mod apply;
 mod assistant;
@@ -12,6 +13,7 @@ mod icons;
 mod jobs;
 pub mod look;
 mod profile;
+#[cfg(debug_assertions)]
 pub mod scenes;
 mod setup;
 
@@ -31,8 +33,16 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             .delay(0.3)
             .on_focus(true),
     );
-    let window = if s.setup_open { setup::page(s, &t) } else { shell(s, &t) };
-    let overlays = if !s.setup_open && s.screen == Screen::Assistant { assistant::overlays(s, &t) } else { Vec::new() };
+    let window = if s.setup_open {
+        setup::page(s, &t)
+    } else {
+        shell(s, &t)
+    };
+    let overlays = if !s.setup_open && s.screen == Screen::Assistant {
+        assistant::overlays(s, &t)
+    } else {
+        Vec::new()
+    };
     rune_kit::root(window, overlays)
 }
 
@@ -43,8 +53,22 @@ fn shell(s: &State, t: &Look) -> El {
         Screen::Profile => profile::page(s, t),
         Screen::Assistant => assistant::page(s, t),
     };
-    let panel = col().key("panel").role("main").grow(1.0).shrink().min_w(0.0).h_full().min_h(0.0).child(page);
-    row().key("window").w_full().h_full().fill(t.c.canvas).child(sidebar(s, t)).child(panel)
+    let panel = col()
+        .key("panel")
+        .role("main")
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .h_full()
+        .min_h(0.0)
+        .child(page);
+    row()
+        .key("window")
+        .w_full()
+        .h_full()
+        .fill(t.c.canvas)
+        .child(sidebar(s, t))
+        .child(panel)
 }
 
 /// What sits above every screen's content: a start failure, an error, and questions.
@@ -61,33 +85,90 @@ fn notices(s: &State, t: &Look) -> Vec<El> {
         )));
     }
     if let Some(e) = &s.error {
-        let close = look::secondary("Dismiss", On::Sheet).icon(&icons::X).small().build(t).on_press(|s: &mut State| s.error = None);
+        let close = look::secondary("Dismiss", On::Sheet)
+            .icon(&icons::X)
+            .small()
+            .build(t)
+            .on_press(|s: &mut State| s.error = None);
         out.push(
-            look::sheet(t)
-                .key("error")
-                .py(space::L)
-                .child(row().w_full().gap(space::M).items_start().child(look::notice(&icons::CIRCLE_ALERT, Tone::Bad, e, None, None, t).grow(1.0).shrink()).child(close)),
+            look::sheet(t).key("error").py(space::L).child(
+                row()
+                    .w_full()
+                    .gap(space::M)
+                    .items_start()
+                    .child(
+                        look::notice(
+                            &icons::CIRCLE_ALERT,
+                            Tone::Bad,
+                            e,
+                            None,
+                            setup_button(e, t),
+                            t,
+                        )
+                        .grow(1.0)
+                        .shrink(),
+                    )
+                    .child(close),
+            ),
         );
+    }
+    // A job site is ticked, and searching it needs the browser extension.
+    if s.extension == Some(false)
+        && !s.sites.is_empty()
+        && !s.setup_open
+        && s.screen != Screen::Applications
+    {
+        out.push(look::sheet(t).key("extension-needed").child(setup::extension_help(
+            "LinkedIn and Indeed are searched in your own Chrome, where you are signed in, so the app needs its extension there. It only reads; nothing is sent.",
+            t,
+        )));
     }
     for q in &s.questions {
         match s.job_for_session(&q.session) {
             // A question about a job lives in that job, like a message in its own session.
             // Elsewhere it shows as one line that takes the person there.
-            Some(job) if !s.setup_open && s.screen == Screen::Jobs && s.selected.as_deref() == Some(job.id.as_str()) => {}
+            Some(job)
+                if !s.setup_open
+                    && s.screen == Screen::Jobs
+                    && s.selected.as_deref() == Some(job.id.as_str()) => {}
             Some(job) => out.push(question_banner(&job.id, &jobs::job_name(job), t)),
-            None => out.push(look::sheet(t).key(format!("question-{}", q.form)).gap(space::M).child(question(s, q, true, t))),
+            None => out.push(
+                look::sheet(t)
+                    .key(format!("question-{}", q.form))
+                    .gap(space::M)
+                    .child(question(s, q, true, t)),
+            ),
         }
     }
     out
 }
 
+/// "Open Setup", for a problem whose fix is there, such as connecting an AI account.
+pub(crate) fn setup_button(problem: &str, t: &Look) -> Option<El> {
+    crate::opencode::opens_setup(problem).then(|| {
+        look::primary("Open Setup")
+            .icon_end(&icons::ARROW_RIGHT)
+            .small()
+            .build(t)
+            .key("open-setup")
+            .on_press(|s: &mut State| {
+                s.error = None;
+                s.setup_open = true;
+            })
+    })
+}
+
 /// A question waiting in a job the person is not looking at: one line and a way there.
 fn question_banner(job_id: &str, job: &str, t: &Look) -> El {
     let id = job_id.to_owned();
-    let go = look::primary("Answer").icon_end(&icons::ARROW_RIGHT).small().build(t).on_press(move |s: &mut State| {
-        s.setup_open = false;
-        s.open_job(&id);
-    });
+    let go = look::primary("Answer")
+        .icon_end(&icons::ARROW_RIGHT)
+        .small()
+        .build(t)
+        .on_press(move |s: &mut State| {
+            s.setup_open = false;
+            s.open_job(&id);
+        });
     look::sheet(t)
         .key(format!("question-banner-{job_id}"))
         .py(space::M)
@@ -97,14 +178,22 @@ fn question_banner(job_id: &str, job: &str, t: &Look) -> El {
                 .w_full()
                 .gap(space::M)
                 .center_y()
-                .child(look::tile(look::glyph(&icons::MESSAGE_CIRCLE_QUESTION_MARK, look::ICON, t.c.accent), 32.0, t.c.accent_tint))
+                .child(look::tile(
+                    look::glyph(&icons::MESSAGE_CIRCLE_QUESTION_MARK, look::ICON, t.c.accent),
+                    32.0,
+                    t.c.accent_tint,
+                ))
                 .child(
                     col()
                         .grow(1.0)
                         .shrink()
                         .min_w(0.0)
                         .gap(2.0)
-                        .child(look::line("The assistant has a question for you", ty::BODY_STRONG, t.c.ink))
+                        .child(look::line(
+                            "The assistant has a question for you",
+                            ty::BODY_STRONG,
+                            t.c.ink,
+                        ))
                         .child(look::line(format!("About {job}"), ty::META, t.c.ink_2)),
                 )
                 .child(go),
@@ -115,7 +204,10 @@ fn question_banner(job_id: &str, job: &str, t: &Look) -> El {
 pub(crate) fn job_questions(s: &State, job_id: &str, t: &Look) -> Vec<El> {
     s.questions
         .iter()
-        .filter(|q| s.job_for_session(&q.session).is_some_and(|job| job.id == job_id))
+        .filter(|q| {
+            s.job_for_session(&q.session)
+                .is_some_and(|job| job.id == job_id)
+        })
         .map(|q| question(s, q, false, t))
         .collect()
 }
@@ -132,23 +224,72 @@ fn sidebar(s: &State, t: &Look) -> El {
         .key("nav")
         .role("list")
         .gap(2.0)
-        .child(nav_item(s, Screen::Jobs, "Jobs", &icons::BRIEFCASE, (jobs > 0).then(|| jobs.to_string()), collapsed, t))
-        .child(nav_item(s, Screen::Assistant, "Assistant", &icons::MESSAGE_SQUARE, None, collapsed, t))
-        .child(nav_item(s, Screen::Applications, "Applications", &icons::LIST_CHECKS, None, collapsed, t))
-        .child(nav_item(s, Screen::Profile, "Profile", &icons::USER_ROUND, None, collapsed, t));
+        .child(nav_item(
+            s,
+            Screen::Jobs,
+            "Jobs",
+            &icons::BRIEFCASE,
+            (jobs > 0).then(|| jobs.to_string()),
+            collapsed,
+            t,
+        ))
+        .child(nav_item(
+            s,
+            Screen::Assistant,
+            "Assistant",
+            &icons::MESSAGE_SQUARE,
+            None,
+            collapsed,
+            t,
+        ))
+        .child(nav_item(
+            s,
+            Screen::Applications,
+            "Applications",
+            &icons::LIST_CHECKS,
+            None,
+            collapsed,
+            t,
+        ))
+        .child(nav_item(
+            s,
+            Screen::Profile,
+            "Profile",
+            &icons::USER_ROUND,
+            None,
+            collapsed,
+            t,
+        ));
 
     let toggle = look::rail_icon_button(
-        if collapsed { &icons::PANEL_LEFT_OPEN } else { &icons::PANEL_LEFT_CLOSE },
-        if collapsed { "Expand sidebar" } else { "Collapse sidebar" },
+        if collapsed {
+            &icons::PANEL_LEFT_OPEN
+        } else {
+            &icons::PANEL_LEFT_CLOSE
+        },
+        if collapsed {
+            "Expand sidebar"
+        } else {
+            "Collapse sidebar"
+        },
         t,
     )
     .key("sidebar-toggle")
-    .help(if collapsed { "Expand sidebar" } else { "Collapse sidebar" })
+    .help(if collapsed {
+        "Expand sidebar"
+    } else {
+        "Collapse sidebar"
+    })
     .help_side(Side::Right)
     .on_press(|s: &mut State| s.sidebar_collapsed = !s.sidebar_collapsed);
 
     let header = if collapsed {
-        col().w_full().items_center().gap(space::M).child(look::app_mark(28.0).help(APP_NAME).help_side(Side::Right)).child(toggle)
+        col()
+            .w_full()
+            .items_center()
+            .gap(space::M)
+            .child(look::app_mark(28.0).help(APP_NAME).help_side(Side::Right))
+            .child(toggle)
     } else {
         row()
             .w_full()
@@ -163,7 +304,11 @@ fn sidebar(s: &State, t: &Look) -> El {
     look::rail(t)
         .key("sidebar")
         .role("navigation")
-        .w(if collapsed { SIDEBAR_W_COLLAPSED } else { SIDEBAR_W })
+        .w(if collapsed {
+            SIDEBAR_W_COLLAPSED
+        } else {
+            SIDEBAR_W
+        })
         .px(if collapsed { space::S } else { space::M })
         .pt(space::L)
         .pb(space::M)
@@ -174,22 +319,52 @@ fn sidebar(s: &State, t: &Look) -> El {
         .child(engine_status(s, collapsed, t))
 }
 
-fn nav_item(s: &State, screen: Screen, label: &'static str, i: &'static Icon, count: Option<String>, collapsed: bool, t: &Look) -> El {
+fn nav_item(
+    s: &State,
+    screen: Screen,
+    label: &'static str,
+    i: &'static Icon,
+    count: Option<String>,
+    collapsed: bool,
+    t: &Look,
+) -> El {
     let on = s.screen == screen;
     let tip = match &count {
         Some(c) => format!("{label} ({c})"),
         None => label.to_owned(),
     };
-    let item = look::rail_item(on, t).key(format!("nav-{label}")).role("listitem").label(tip.clone()).h(CONTROL_ROW);
+    let item = look::rail_item(on, t)
+        .key(format!("nav-{label}"))
+        .role("listitem")
+        .label(tip.clone())
+        .h(CONTROL_ROW);
     let item = if collapsed {
-        item.center().child(look::glyph(i, look::ICON, if on { t.c.ink } else { t.c.ink_2 })).help(tip).help_side(Side::Right)
+        item.center()
+            .child(look::glyph(
+                i,
+                look::ICON,
+                if on { t.c.ink } else { t.c.ink_2 },
+            ))
+            .help(tip)
+            .help_side(Side::Right)
     } else {
         item.pl(14.0)
             .pr(space::M)
             .gap(space::M)
             .center_y()
-            .child(look::glyph(i, look::ICON, if on { t.c.ink } else { t.c.ink_2 }))
-            .child(look::line(label, if on { ty::BODY_STRONG } else { ty::BODY }, if on { t.c.ink } else { t.c.ink_2 }).grow(1.0))
+            .child(look::glyph(
+                i,
+                look::ICON,
+                if on { t.c.ink } else { t.c.ink_2 },
+            ))
+            .child(
+                look::line(
+                    label,
+                    if on { ty::BODY_STRONG } else { ty::BODY },
+                    if on { t.c.ink } else { t.c.ink_2 },
+                )
+                .grow(1.0),
+            )
             .children(count.map(|c| text(c).font(ty::META).color(t.c.hint)))
     };
     item.on_press(move |s: &mut State| s.screen = screen)
@@ -199,14 +374,39 @@ const CONTROL_ROW: f32 = 40.0;
 
 /// What the assistant is doing, at the foot of the sidebar: calm unless something needs the person.
 fn engine_status(s: &State, collapsed: bool, t: &Look) -> El {
-    let checking = s.runs.len();
+    let checking = s.running();
     let (tone, busy, i, words): (Tone, bool, &'static Icon, String) = match &s.phase {
-        Phase::Failed(_) => (Tone::Bad, false, &icons::CIRCLE_ALERT, "Could not start".to_owned()),
+        Phase::Failed(_) => (
+            Tone::Bad,
+            false,
+            &icons::CIRCLE_ALERT,
+            "Could not start".to_owned(),
+        ),
         Phase::Starting => (Tone::Quiet, true, &icons::CLOCK, "Starting up".to_owned()),
-        Phase::Ready if !s.signed_in() => (Tone::Caution, false, &icons::LOG_IN, "AI account needed".to_owned()),
-        Phase::Ready if !s.questions.is_empty() => (Tone::Accent, false, &icons::MESSAGE_CIRCLE_QUESTION_MARK, "Question for you".to_owned()),
-        Phase::Ready if checking == 1 => (Tone::Quiet, true, &icons::CLOCK, "Checking 1 job".to_owned()),
-        Phase::Ready if checking > 1 => (Tone::Quiet, true, &icons::CLOCK, format!("Checking {checking} jobs")),
+        Phase::Ready if !s.signed_in() => (
+            Tone::Caution,
+            false,
+            &icons::LOG_IN,
+            "AI account needed".to_owned(),
+        ),
+        Phase::Ready if !s.questions.is_empty() => (
+            Tone::Accent,
+            false,
+            &icons::MESSAGE_CIRCLE_QUESTION_MARK,
+            "Question for you".to_owned(),
+        ),
+        Phase::Ready if checking == 1 => (
+            Tone::Quiet,
+            true,
+            &icons::CLOCK,
+            "Working on 1 job".to_owned(),
+        ),
+        Phase::Ready if checking > 1 => (
+            Tone::Quiet,
+            true,
+            &icons::CLOCK,
+            format!("Working on {checking} jobs"),
+        ),
         Phase::Ready => (Tone::Good, false, &icons::CIRCLE_CHECK, "Ready".to_owned()),
     };
     let status = if collapsed {
@@ -232,7 +432,11 @@ fn engine_status(s: &State, collapsed: bool, t: &Look) -> El {
             .radius(look::radius::CONTROL)
             .child(look::status(tone, busy, i, &words, t))
     };
-    let asking = s.questions.iter().find_map(|q| s.job_for_session(&q.session)).map(|job| job.id.clone());
+    let asking = s
+        .questions
+        .iter()
+        .find_map(|q| s.job_for_session(&q.session))
+        .map(|job| job.id.clone());
     if let (Phase::Ready, true, Some(id)) = (&s.phase, s.signed_in(), asking) {
         return status
             .role("button")
@@ -263,24 +467,41 @@ fn engine_status(s: &State, collapsed: bool, t: &Look) -> El {
 /// A question from the assistant, marked in cobalt because it needs the person. It sits in its
 /// job's detail; `name_job` adds the job to the eyebrow when it is shown anywhere else.
 fn question(s: &State, q: &Question, name_job: bool, t: &Look) -> El {
-    let about = s.job_for_session(&q.session).map(|job| if job.title.is_empty() { job.url.clone() } else { job.title.clone() });
+    let about = s.job_for_session(&q.session).map(|job| {
+        if job.title.is_empty() {
+            job.url.clone()
+        } else {
+            job.title.clone()
+        }
+    });
     let ready = q.fields.iter().all(|f| !f.answer.text.trim().is_empty());
     let single = q.fields.len() == 1;
     let fields = q.fields.iter().enumerate().map(|(i, field)| {
         let (form_edit, form_submit) = (q.form.clone(), q.form.clone());
         let choices = field.options.iter().enumerate().map(|(j, option)| {
             let (form, option_text) = (q.form.clone(), option.clone());
-            look::choice(option, field.answer.text == *option, t).key(format!("choice-{i}-{j}")).on_press(move |s: &mut State| {
-                if let Some(field) = s.questions.iter_mut().find(|q| q.form == form).and_then(|q| q.fields.get_mut(i)) {
-                    field.answer = rune::TextEdit::new(&option_text);
-                }
-            })
+            look::choice(option, field.answer.text == *option, t)
+                .key(format!("choice-{i}-{j}"))
+                .on_press(move |s: &mut State| {
+                    if let Some(field) = s
+                        .questions
+                        .iter_mut()
+                        .find(|q| q.form == form)
+                        .and_then(|q| q.fields.get_mut(i))
+                    {
+                        field.answer = rune::TextEdit::new(&option_text);
+                    }
+                })
         });
         let send_here = single.then(|| send_button(&q.form, ready, t));
         let mut input = look::input(
             &field.answer,
             field.title.clone(),
-            if field.options.is_empty() { "Type your answer" } else { "Or type your own answer" },
+            if field.options.is_empty() {
+                "Type your answer"
+            } else {
+                "Or type your own answer"
+            },
             On::Sheet,
         );
         if let Some(b) = send_here {
@@ -288,18 +509,35 @@ fn question(s: &State, q: &Question, name_job: bool, t: &Look) -> El {
         }
         let input = input.build(
             move |s: &mut State| {
-                let q = s.questions.iter_mut().find(|q| q.form == form_edit).expect("question is on screen");
+                let q = s
+                    .questions
+                    .iter_mut()
+                    .find(|q| q.form == form_edit)
+                    .expect("question is on screen");
                 &mut q.fields[i].answer
             },
-            Some(Box::new(move |s: &mut State, _: &mut Tx| state::answer_question(s, &form_submit))),
+            Some(Box::new(move |s: &mut State, _: &mut Tx| {
+                state::answer_question(s, &form_submit)
+            })),
             t,
         );
         col()
             .key(format!("q-{}-{i}", q.form))
             .w_full()
             .gap(space::M)
-            .child(look::words(field.title.clone(), ty::SECTION, t.c.ink).role("heading").level(2))
-            .children((!field.options.is_empty()).then(|| row().w_full().gap(space::S).flex_wrap().children(choices).mt(space::XS)))
+            .child(
+                look::words(field.title.clone(), ty::SECTION, t.c.ink)
+                    .role("heading")
+                    .level(2),
+            )
+            .children((!field.options.is_empty()).then(|| {
+                row()
+                    .w_full()
+                    .gap(space::S)
+                    .flex_wrap()
+                    .children(choices)
+                    .mt(space::XS)
+            }))
             .child(input)
     });
     let eyebrow = match &about {
@@ -330,6 +568,15 @@ fn question(s: &State, q: &Question, name_job: bool, t: &Look) -> El {
 
 fn send_button(form: &str, ready: bool, t: &Look) -> El {
     let form = form.to_owned();
-    let b = look::primary("Send my answer").icon(&icons::SEND).small().disabled(!ready).build(t).key("send-answer");
-    if ready { b.on_press(move |s: &mut State| state::answer_question(s, &form)) } else { b }
+    let b = look::primary("Send my answer")
+        .icon(&icons::SEND)
+        .small()
+        .disabled(!ready)
+        .build(t)
+        .key("send-answer");
+    if ready {
+        b.on_press(move |s: &mut State| state::answer_question(s, &form))
+    } else {
+        b
+    }
 }

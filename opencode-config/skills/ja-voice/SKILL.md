@@ -1,6 +1,6 @@
 ---
 name: ja-voice
-description: How a CV or letter written in the person's name must read. Loaded with every skill that writes for the person, and alone to revise documents already written.
+description: How a CV or letter written in the person's name must read. Loaded with every skill that writes for the person, and with the fixes the checks ask for.
 ---
 
 # Write like the person
@@ -22,14 +22,16 @@ strength: "helped" stays "helped", "ran" stays "ran", "used" stays "used". Each 
 
 ## Everywhere
 
-- Say the thing itself: what was done, with what tool, for how many people, with what result.
+- Say the thing itself: what was done, with what tool or method, for how many people, with what
+  result.
   A sentence that could sit unchanged in anyone's application comes out.
 - Never repeat the same sentence or make the same point twice in one document; drop or merge
   duplicate phrasing.
 - Plain words: "used", "led", "ran", "set up", "built", "helped", "showed".
 - Punctuation is commas and full stops. Hyphens join words and date ranges ("2018 - 2024").
   Quotes are straight.
-- Every placeholder is filled or removed. No square brackets reach the person.
+- Every placeholder such as "[Company Name]" is filled or removed. Brackets the person wrote
+  themselves, such as "BSc Nursing [Adult]", stay.
 - Leave these out unless the person uses them: passionate, results-driven, results-oriented,
   proven track record, team player, detail-oriented, dynamic, hard-working, spearheaded, leveraged,
   utilized, facilitated, orchestrated, championed, synergy, robust, seamless, cutting-edge,
@@ -39,12 +41,15 @@ strength: "helped" stays "helped", "ran" stays "ran", "used" stays "used". Each 
 
 ## CV lines
 
-- A bullet is a fragment that opens with a past-tense verb the person's CV supports, with no "I".
+- A bullet is a fragment that opens with a verb the person's CV supports, with no "I". Past tense,
+  or present tense for a current job when the person's CV does that.
 - A bullet holds one piece of work: the action, the tool or method, who or how many it was for,
-  and the result when the CV gives one.
+  and the result when the CV gives one: "Cared for 8 patients a shift on a surgical ward",
+  "Planned weekly delivery routes for 3 drivers", "Built a results tracker in Excel".
 - Bullets in one entry open with different verbs where the CV's own verbs allow it.
-- Label lines such as "Skills: Excel, SQL" and standard headings (Experience, Education, Skills)
-  are normal CV structure. Short brackets such as "(pandas)" stay as the person wrote them.
+- Label lines such as "Skills: Excel, SQL" or "Licences: Class C1, forklift" and standard
+  headings (Experience, Education, Registration, Skills) are normal CV structure. Short brackets
+  such as "(pandas)", "[Hons]" or "(Band 6)" stay as the person wrote them.
 
 ## Letters
 
@@ -61,16 +66,3 @@ strength: "helped" stays "helped", "ran" stays "ran", "used" stays "used". Each 
 - Leave these out: "I bring", "In my role as", "I would welcome the opportunity", "I am writing to", "I am excited", "I am thrilled", "I am pleased", "I believe I
   would be a great fit", "perfect fit", "unique opportunity", "not just X but Y", a trailing
   "-ing" phrase that adds no fact, "Thank you for your time and consideration".
-
-## When the task is the voice pass
-
-The task names a job folder. Revise `jobs/<id>/cv.json` and `jobs/<id>/letter.json` in place.
-
-1. Read the voice reference.
-2. Read each `text` in both files, as a stranger would. Mark what sounds machine-written or
-   generic by the rules above.
-3. Rewrite only the marked texts. Keep the JSON shape, the order and every `sources` list.
-4. Compare each rewritten text with its sources: same facts, same numbers, same names, same verb
-   strength. Restore the earlier wording wherever they differ.
-5. Finish when every text has been read once and both files are valid JSON. Say how many texts
-   you changed.

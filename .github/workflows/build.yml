@@ -30,6 +30,12 @@ jobs:
         run: rustup toolchain install stable --profile minimal && rustup default stable
       - uses: Swatinem/rust-cache@v2.9.3
         with: { cache-on-failure: true }
+      - name: Check the tag matches the app's version
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        run: |
+          version="$(cargo pkgid -p job-search-assistant | sed 's/.*[@#]//')"
+          [ "$GITHUB_REF_NAME" = "v$version" ] || { echo "Tag $GITHUB_REF_NAME does not match the app's version $version" >&2; exit 1; }
       - name: Test the library crates
         run: cargo test --workspace --exclude job-search-assistant
       - name: Build the installer
@@ -45,12 +51,12 @@ jobs:
       - name: Install, self-test, start, screenshot, uninstall
         shell: pwsh
         run: |
-          $installer = Get-ChildItem dist/JbAssist-Setup-*.exe | Select-Object -First 1
+          $installer = Get-ChildItem 'dist/Jb Assist Setup *.exe' | Select-Object -First 1
           packaging/windows/test-installer.ps1 -Installer $installer.FullName -Screenshot "$PWD/dist/windows-screenshot.png"
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: windows-installer
-          path: dist/JbAssist-Setup-*.exe
+          path: dist/Jb Assist Setup *.exe
           if-no-files-found: error
       - uses: actions/upload-artifact@v7.0.2
         if: always()
@@ -70,6 +76,14 @@ jobs:
         run: rustup toolchain install stable --profile minimal && rustup default stable
       - uses: Swatinem/rust-cache@v2.9.3
         with: { cache-on-failure: true }
+      - name: Check the tag matches the app's version
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        run: |
+          version="$(cargo pkgid -p job-search-assistant | sed 's/.*[@#]//')"
+          [ "$GITHUB_REF_NAME" = "v$version" ] || { echo "Tag $GITHUB_REF_NAME does not match the app's version $version" >&2; exit 1; }
+      - name: Test the app
+        run: cargo test -p job-search-assistant
       - name: Build the app and disk image
         run: packaging/macos/build-app.sh
       - name: Self-test the bundled app

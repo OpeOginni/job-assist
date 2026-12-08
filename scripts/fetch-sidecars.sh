@@ -19,16 +19,19 @@ fi
 
 # OpenCode's Windows build uses the "baseline" variant: it runs on every x64 CPU, including the
 # older and budget ones without AVX2, and the engine is network-bound, so the faster build gains nothing.
-# Browse's native builds are on npm, not in its GitHub release, so their hashes are pinned here
-# (they match npm's published sha512 integrity for the same files).
+# Both programs' hashes are pinned here, so a changed download fails the build. OpenCode's match its
+# release's SHA256SUMS. Browse's native builds are on npm, not in its GitHub release; theirs match npm's
+# published sha512 integrity for the same files.
 case "$target" in
   aarch64-apple-darwin)
     opencode_asset=opencode-darwin-arm64.zip
+    opencode_sha=97077ee772f5ec5f6a5ab9c8365b1022c3fe83368f4aec83d38eb544dfb3400e
     browse_pkg=browse-darwin-arm64
     browse_sha=f0c1fd235248db78f601cf52c1a9d49fdd59ac5f2a80c27a2c84b98e1df02ad8
     exe= ;;
   x86_64-pc-windows-msvc)
     opencode_asset=opencode-windows-x64-baseline.zip
+    opencode_sha=ed2ae9dc00d7f268bc96f456eb4d61297a0001a12d3eeaf87dd115bffc9bb0a8
     browse_pkg=browse-windows-x64
     browse_sha=abbb885a3da379f37cc60f6f679e7334505e057c64f93797bde8c3ed3ebfbd9d
     exe=.exe ;;
@@ -49,13 +52,9 @@ work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$out"
 
-# OpenCode: the archive must match the release's own SHA256SUMS.
-base="https://github.com/anomalyco/opencode/releases/download/v$OPENCODE_VERSION"
-curl -fsSL -o "$work/SHA256SUMS" "$base/SHA256SUMS"
-curl -fsSL -o "$work/$opencode_asset" "$base/$opencode_asset"
-expected="$(awk -v f="$opencode_asset" '$2 == f || $2 == "*" f { print $1 }' "$work/SHA256SUMS")"
-[ -n "$expected" ] || { echo "$opencode_asset is not listed in SHA256SUMS" >&2; exit 1; }
-check "$work/$opencode_asset" "$expected"
+# OpenCode: the archive from its GitHub release.
+curl -fsSL -o "$work/$opencode_asset" "https://github.com/anomalyco/opencode/releases/download/v$OPENCODE_VERSION/$opencode_asset"
+check "$work/$opencode_asset" "$opencode_sha"
 mkdir "$work/opencode"
 if command -v unzip >/dev/null; then unzip -q "$work/$opencode_asset" -d "$work/opencode"
 else (cd "$work/opencode" && /c/Windows/System32/tar.exe -xf "../$opencode_asset"); fi  # Windows' own tar reads zip

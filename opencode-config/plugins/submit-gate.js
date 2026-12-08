@@ -6,9 +6,9 @@
 // The app owns two session metadata keys, set when it creates the applying session and changed only through the
 // server API, which needs the password the app alone holds:
 //   jobID          the job folder, jobs/<jobID>/. A session without it gets no browser at all.
-//   applyUrl       the only address the agent may open.
+//   applyUrl       the only address the agent may open. Browser actions stay in tabs on its host.
 //   submitAllowed  true once the person chose "Submit it for me". Before that, anything that can send a form is
-//                  refused. After it, only the submit click goes through and nothing can change the filled values.
+//                  refused. After it, one submit click goes through and nothing can change the filled values.
 //
 // In an applying session the agent may write one file: jobs/<jobID>/application.json. Every other edit is refused.
 //
@@ -31,16 +31,21 @@ const APPLY = /\bappl(y|ication)\b/i
 const MOVE = /^(next|continue|back|previous|add\b|upload\b|attach\b|remove\b|delete\b|edit\b|skip\b|save (and|&) (continue|next))/i
 // Keys that never activate a button or send a form.
 const SAFE_KEY = /^((Shift\+)?Tab|Arrow(Up|Down|Left|Right)|Escape|Backspace|Delete|Home|End|PageUp|PageDown|(Control|Meta)\+a)$/i
+// The only click inputs allowed. Position, force and modifier keys would click something other than the checked target.
+const CLICK_KEYS = new Set(["tab", "ref", "selector", "timeout"])
 
 // Runs in the page (Browse's isolated world) on the target element, or on the focused one when there is no target.
 const INSPECT = `(el) => {
   el = el || document.activeElement || document.body
-  const c = el.closest('button,input,textarea,select,a,summary,label,[role=button],[role=link],[role=option],[role=menuitem],[role=tab],[role=checkbox],[role=radio],[role=combobox]') || el
+  let c = el.closest('button,input,textarea,select,a,summary,label,[role=button],[role=link],[role=option],[role=menuitem],[role=tab],[role=checkbox],[role=radio],[role=combobox]') || el
+  // A label clicks its control: check the control, under the label's words too.
+  const label = c.tagName === 'LABEL' && c.control ? c : null
+  if (label) c = label.control
   const tag = c.tagName.toLowerCase(), type = (c.getAttribute('type') || '').toLowerCase()
   const named = (c.getAttribute('aria-labelledby') || '').split(/\\s+/).filter(Boolean)
     .map((id) => { const n = document.getElementById(id); return n ? n.innerText || n.textContent || '' : '' }).join(' ')
   // Each place a control's name can come from, apart: a label hidden behind another ("x" before "Dismiss") still counts.
-  const labels = [c.innerText, tag === 'input' ? c.value : '', c.getAttribute('aria-label'), c.getAttribute('title'), c.getAttribute('alt'), named]
+  const labels = [c.innerText, tag === 'input' ? c.value : '', c.getAttribute('aria-label'), c.getAttribute('title'), c.getAttribute('alt'), named, label ? label.innerText : '']
     .map((l) => String(l || '').replace(/\\s+/g, ' ').trim().slice(0, 200)).filter(Boolean)
   const text = labels.join(' ').slice(0, 200)
   // Where a link leads, resolved against the page.
@@ -74,6 +79,16 @@ const log = (entry) => {
   try {
     appendFileSync(LOG, JSON.stringify({ time: new Date().toISOString(), ...entry }) + "\n")
   } catch {}
+}
+
+const clickable = (input) => !!(input.ref || input.selector) && Object.keys(input).every((k) => CLICK_KEYS.has(k) || input[k] == null)
+
+// The site a host belongs to, without a public-suffix list: the last two labels, or three under a country's
+// "co.uk" or "com.ng" style suffix. www.acme.com and acme.com, job-boards. and boards.greenhouse.io are one site.
+const siteOf = (host) => {
+  const labels = host.toLowerCase().split(".")
+  const n = labels.length >= 3 && labels.at(-1).length === 2 && /^(co|com|org|net|gov|ac|edu|ltd|plc|nhs)$/.test(labels.at(-2)) ? 3 : 2
+  return labels.slice(-n).join(".")
 }
 
 const isSend = (el) => SEND.test(el.text) || (el.submitControl && !MOVE.test(el.text)) || (APPLY.test(el.text) && (el.submitControl || el.inForm))
@@ -136,8 +151,8 @@ export default {
       return typeof url === "string" ? url : null
     }
 
-    // Submit clicks already let through, per session: the same button is never sent twice.
-    const sent = new Map()
+    // Sessions whose approved submit click was let through. An approval allows one.
+    const used = new Set()
     // Screenshot calls whose image goes to a file in the job folder once Browse returns it.
     const shots = new Map()
 
@@ -147,7 +162,7 @@ export default {
       // A tab on the hosts, or a blank one the agent opened. Any other tab is the person's own (mail, bank).
       const ours = async (tab) => {
         const url = await tabUrl(tab)
-        return url === "about:blank" || (url !== null && onHosts(url, hosts, false))
+        return url === "about:blank" || (url !== null && onHosts(url, hosts, true))
       }
       const notOurs = `This tab is not on a job site you may use. Use the tab you opened. ${where}`
       switch (tool) {
@@ -179,11 +194,11 @@ export default {
           return `Open only https addresses on the job sites. ${where}`
         }
         case "click": {
-          if (!input.ref && !input.selector) return "Click by ref or selector so the target can be checked."
+          if (!clickable(input)) return "Click by ref or selector only, so the target can be checked."
           const el = await inspect(input)
           if (!el) return "Could not check what this click would do."
-          if (!onHosts(el.url, hosts, false)) return `This page is not on a job site you may use. ${where}`
-          if (typeof el.href === "string" && el.href !== "" && !onHosts(el.href, hosts, false))
+          if (!onHosts(el.url, hosts, true)) return `This page is not on a job site you may use. ${where}`
+          if (typeof el.href === "string" && el.href !== "" && !onHosts(el.href, hosts, true))
             return `This link leads off the job sites (${el.href.slice(0, 100)}). ${where}`
           if (isSend(el)) return `This click could send something ("${el.text}"). Looking for jobs only reads.`
           if (el.inForm) return "Forms stay untouched while looking for jobs. Open search results by their address."
@@ -200,9 +215,25 @@ export default {
       if (jobID === undefined && meta?.kind === "find" && Array.isArray(meta.hosts) && meta.hosts.length > 0) return decideFind(tool, input, meta.hosts)
       if (!jobIdOk(jobID) || typeof meta.applyUrl !== "string")
         return "The browser is only available in an application session started by the app."
+      let site
+      try {
+        site = new URL(meta.applyUrl)
+      } catch {
+        return "The browser is only available in an application session started by the app."
+      }
       const approved = meta.submitAllowed === true
+      if (!approved) used.delete(call.sessionID)
       const root = session?.location?.directory
       const jobDir = root ? resolve(root, "jobs", jobID) : null
+      // A tab on the application's host, or a blank one the agent opened. Any other tab is the person's own.
+      const ours = async (tab) => {
+        const url = await tabUrl(tab)
+        return url === "about:blank" || (url !== null && onHosts(url, [siteOf(site.hostname)], site.protocol === "https:"))
+      }
+      const notOurs = `This tab is not on the application's site (${siteOf(site.hostname)}). Use the tab you opened for it, or call handoff if the form moved to another site.`
+      // A hand-off gives the tab to the person, wherever it is. `navigate` to an address without a tab opens a new one.
+      const anyTab = ["status", "tabs", "handoff"].includes(tool) || (tool === "navigate" && input.tab === undefined && (input.action ?? "goto") === "goto")
+      if (!anyTab && !(await ours(input.tab))) return notOurs
 
       switch (tool) {
         case "status":
@@ -211,10 +242,20 @@ export default {
         case "scroll":
         case "handoff":
           return true
-        case "tabs":
-          if (!input.action || input.action === "list" || input.action === "close") return input.url === undefined || sameUrl(input.url, meta.applyUrl) || "Open only the application's own address."
-          if (input.action === "new") return !approved && (input.url === undefined || sameUrl(input.url, meta.applyUrl)) || "Open only the application's own address."
+        case "tabs": {
+          if (input.url !== undefined && !sameUrl(input.url, meta.applyUrl)) return "Open only the application's own address."
+          const action = input.action ?? "list"
+          if (action === "list") return true
+          if (action === "new") return !approved || "The form was approved as it is. Leave the page where it is."
+          if (action === "close") {
+            if (input.group !== undefined) return "Close tabs by their id."
+            const tabs = [input.tab, ...[input.tabs ?? []].flat()].filter((t) => t !== undefined && t !== null)
+            if (tabs.length === 0) return "Name the tab to close."
+            for (const tab of tabs) if (!(await ours(tab))) return notOurs
+            return true
+          }
           return "This tabs action is not available while applying."
+        }
         case "navigate":
           if (approved) return "The form was approved as it is. Leave the page where it is."
           if (input.action === "back") return true
@@ -230,22 +271,23 @@ export default {
           return true
         }
         case "dialog":
-          if (input.action === "accept" || input.auto === "accept")
-            return approved || `Accepting this dialog could send the application. ${HANDOFF}`
+          if (input.auto === "accept") return `Answer each dialog on its own. ${HANDOFF}`
+          if (input.action === "accept") return approved || `Accepting this dialog could send the application. ${HANDOFF}`
           return true
         case "click": {
-          if (!input.ref && !input.selector) return `Click by ref or selector so the target can be checked. ${HANDOFF}`
+          if (!clickable(input)) return `Click by ref or selector only, so the target can be checked. ${HANDOFF}`
+          if (!approved) {
+            const el = await inspect(input)
+            if (!el) return `Could not check what this click would do. ${HANDOFF}`
+            return !isSend(el) || `This click would send the application ("${el.text}"), and the person has not approved sending it. ${HANDOFF}`
+          }
+          if (used.has(call.sessionID)) return "The approved submit click was already used. Check the page for the result."
+          // Taken before the page is checked, so two clicks at once cannot both go through.
+          used.add(call.sessionID)
           const el = await inspect(input)
-          if (!el) return `Could not check what this click would do. ${HANDOFF}`
-          const send = isSend(el)
-          if (!approved) return !send || `This click would send the application ("${el.text}"), and the person has not approved sending it. ${HANDOFF}`
-          if (!send) return "The form was approved as it is. Only the submit click is allowed now."
-          const key = `${input.tab}|${el.url}|${el.text}`
-          const done = sent.get(call.sessionID) ?? new Set()
-          if (done.has(key)) return "This submit button was already clicked once. Check the page for the result instead."
-          done.add(key)
-          sent.set(call.sessionID, done)
-          return true
+          if (el && isSend(el)) return true
+          used.delete(call.sessionID)
+          return el ? "The form was approved as it is. Only the submit click is allowed now." : `Could not check what this click would do. ${HANDOFF}`
         }
       }
 
@@ -284,6 +326,13 @@ export default {
             files.push({ name: basename(real), data: readFileSync(real).toString("base64"), mimeType: "application/pdf" })
           }
           if (files.length === 0) return "Name the file to attach."
+          // Browse also takes a button that opens the file chooser, and clicks it: such a target is checked like a click.
+          if (!input.ref && !input.selector) return "Attach to the file field by ref or selector."
+          const el = await inspect(input)
+          if (!el) return `Could not check where this file would go. ${HANDOFF}`
+          // "Apply with CV" opens a file chooser; a plain "Apply" or a submit button may send.
+          const fileTrigger = !el.submitControl && !SEND.test(el.text) && /\b(resume|résumé|cv|file|upload|attach)/i.test(el.text)
+          if (!(el.tag === "input" && el.type === "file") && isSend(el) && !fileTrigger) return `This would click a control that sends the application ("${el.text}"). Attach to the file field itself.`
           input.files = files.length === 1 ? files[0] : files
           return true
         }
@@ -291,10 +340,12 @@ export default {
       return "This browser action is not available while applying."
     }
 
-    // An applying session writes only its own job's record, however the path is spelled.
+    // An applying session writes only its own job's record, however the path is spelled. Other sessions (scoring,
+    // preparing documents) carry a jobID too and are left to their agent's own permissions.
     const decideEdit = (tool, input, session) => {
-      const meta = session?.metadata
-      if (meta?.jobID === undefined) return true
+      if (!session) return "Could not check this session."
+      const meta = session.metadata
+      if (meta?.applyUrl === undefined) return true
       const jobID = meta.jobID
       const root = session?.location?.directory
       const only = `Write only jobs/${jobID}/application.json.`
@@ -317,6 +368,11 @@ export default {
       if (!event.tool.startsWith("browse_")) return
       const tool = event.tool.slice("browse_".length)
       const input = event.input && typeof event.input === "object" ? event.input : (event.input = {})
+      // The gate inspects one target, so a call names one: by ref or by selector, never both.
+      if (input.ref && input.selector) {
+        log({ sessionID: event.sessionID, tool: event.tool, input, verdict: "refused", reason: "ref and selector" })
+        throw new Error("Refused by the app: Name the target by ref or by selector, not both.")
+      }
       const session = await ctx.session.get({ sessionID: event.sessionID }).catch(() => null)
       const shown = { ...input }
       const verdict = await decide(tool, input, session, event)

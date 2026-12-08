@@ -35,6 +35,13 @@ The app is named **J*b Assist** (filesystem paths, folders and installer filenam
   role and location, at most four searches and eight postings opened.
 - **It stops at the first wall.** A sign-in page, CAPTCHA or "unusual activity" notice ends the
   search on that site for the day and is shown to the person. Nothing tries to get around it.
+- **Any job site, by its results page (added 2026-12-07).** Most work is advertised on sites the
+  feeds do not reach (NHS Jobs, Reed, Jobberman, council and government sites). The person can paste
+  the link of a search results page on any site; it is read like LinkedIn and Indeed, with that
+  link's host as the only site the browser may use for it.
+- **Titles differ by employer and country.** The CV import also suggests the other titles
+  employers use for each wanted role ("Registered Nurse" for "Staff Nurse"); postings are matched
+  against all of them, and the person can edit the list.
 - **The person turns each site on.** LinkedIn's terms forbid automated browsing and it can restrict
   an account, so the Profile screen says so in one line next to the tick-box.
 - **Applying to a job found there uses the same apply flow and submit gate** as any other form,
@@ -72,18 +79,24 @@ The app is named **J*b Assist** (filesystem paths, folders and installer filenam
   and role, such as `jobs/Stripe-Data-Analyst-3f2a/`.
 - A job folder holds `job.json` (posting, status, history), `Job posting.txt`, `score.json`,
   optional `logo.png` (cached employer logo from `logo_url` or the employer's domain),
-  `cv.json` and `cv.pdf`, `letter.json` and `letter.pdf`, and after applying `application.json`,
+  `cv.json` and `letter.json`, the PDFs named for the person (`Amara Okafor CV.pdf`,
+  `Amara Okafor Cover Letter.pdf`, recorded in `documents.json`; older jobs keep `cv.pdf` and
+  `letter.pdf`), and after applying `application.json`,
   `application.png` and `What was sent.txt` (every field and value, with the date).
 - **The tracker is the `jobs` folder.** The app lists what is there. Deleting a folder by hand
   removes the job from the app.
 - **Deleting an application removes everything about it:** the folder and the assistant's
   conversations for that job. OpenCode keeps conversations in its own small database (we cannot
-  change that), so each job records its conversation ids, the app deletes them with the job, and on
-  every start it deletes conversations that no job folder refers to.
+  change that). Scoring, preparing and job-site conversations are deleted as soon as their task
+  ends. The one conversation kept per job, the applying one, is recorded in `job.json` and deleted
+  with the job; the chat's is in `chat.json`.
 - **Search** reads the files: employer, role, posting, CV, letter and what was sent. It is how a
   person finds what they told an employer when a reply arrives.
 - OpenCode's own files (sign-in, settings, logs) stay in the system's app-data folder, out of the way.
 - `seen.json` lists every posting the app has ever added, so a deleted job is not found again.
+- **Files only the app uses sit in `App files/`** (the chat, settings, `seen.json`, the CV import's
+  working copies and what the agents hand back), so the top of the folder holds only what a person
+  reads or edits. Files left at the top by older versions are moved there on start.
 
 ## 4. PDF rendering and preview
 
@@ -96,13 +109,14 @@ The app is named **J*b Assist** (filesystem paths, folders and installer filenam
 ## 5. First-run setup
 
 - **One installer carries everything**: the app, OpenCode and the Browse helper.
-- **Three steps on the first screen, each ticked off by the app itself:**
+- **Two steps on the first screen, each ticked off by the app itself:**
   1. "Sign in with ChatGPT" opens the browser. The app starts the sign-in through OpenCode's local API
-     and waits for it to finish. No terminal.
-  2. "Add the browser extension" opens its Chrome Web Store page. The app watches `browse status`
-     until the extension is connected. The one click in the store is the only manual step.
-  3. "Add your CV": choose a PDF or Word file, or paste text. The assistant drafts the profile from it
+     and waits for it to finish. No terminal. The key accounts sit under a quieter "Other AI accounts".
+  2. "Add your CV": choose a PDF or Word file, or paste text. The assistant drafts the profile from it
      and asks about what is missing.
+- **The browser extension is asked for where it is first needed:** when a job site is ticked, and
+  when filling a form fails for want of it. "Add the extension" opens its Chrome Web Store page and
+  the app watches `browse status` until it is connected.
 
 ## 6. Submitting
 
@@ -113,6 +127,11 @@ The app is named **J*b Assist** (filesystem paths, folders and installer filenam
   before it runs. Until the app has marked that application as approved, it refuses anything that can
   send a form: a click on a submit control, Enter in a field, "fill and submit", accepting a dialog.
   The agent cannot mark approval itself: only the app holds the server password.
+- **Limits of the gate:** a submit button labelled "Next" or "Continue" counts as moving through the
+  form, so one that sends on the last step is let through; an "Apply" control outside any form is not
+  counted as sending, because the same label starts an application. Browser actions stay in tabs on the
+  application address's site (www.acme.com and acme.com are one site), so a form that moves to another
+  site is handed to the person.
 - **Ways around the gate are switched off for the applying agent**: running page scripts, shell
   commands, web requests and sub-agents are denied by permission rules.
 - **When the person submits themselves**, the agent uses Browse's hand-off: the tab comes to the front
@@ -145,11 +164,17 @@ The app is named **J*b Assist** (filesystem paths, folders and installer filenam
 
 - **Screens:** Setup (first run), Jobs (found and pasted, with scores, CV/letter preview, and apply),
   Assistant (plain-English chat to find jobs by keywords/location/role/company, check links, or talk
-  through the search), Applications (status of each and search), Profile (CV and targets). Questions
+  through the search), Applications (status of each and search), Profile (CV, targets and saved
+  answers, which can be changed or deleted). Questions
   appear as a card on whichever screen is open.
 - **Checks before a document shows as ready:** the claim check (every line cites a CV line, profile
   field or saved answer, and its numbers, names and dates appear in what it cites), then a second
-  reading by the model in a fresh session, then the anti-AI-speak pass, then the claim check again.
+  reading by the model in a fresh session, then the claim check again before the PDFs. The writer
+  loads `ja-voice` with every write and fix, so there is no separate voice pass: on 2026-12-07 two
+  runs each with and without it (GPT-6.1 Terra, low) gave the same checks and nothing left out, and
+  the pass added 5 to 11 seconds to a one-minute run.
+- **A line can be corrected by hand** (Edit text): the app's own checks run on it and the PDFs are
+  made again, with no model run.
 - **Out of scope:** bulk applying, a standing auto-submit setting, auto-update,
   code signing, interview prep, salary research, follow-up emails, more than one profile, Firefox,
   Workday job search, Intel Macs and Windows on ARM (first builds are Apple silicon and Windows x64).

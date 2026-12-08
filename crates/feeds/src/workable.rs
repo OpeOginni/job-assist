@@ -4,26 +4,46 @@
 
 use serde_json::Value;
 
-use crate::{Board, JobRef, Posting, complete, date, http, non_empty, s, text::html_to_text};
+use crate::{
+    Board, JobRef, Posting, complete, date, http, non_empty, s, slug_ok, text::html_to_text,
+};
 
 pub fn board(board: &Board) -> Result<Vec<Posting>, String> {
-    let url = format!("https://apply.workable.com/api/v1/widget/accounts/{}?details=true", board.board);
+    let url = format!(
+        "https://apply.workable.com/api/v1/widget/accounts/{}?details=true",
+        board.board
+    );
     Ok(parse_board(&http::get_json(&url, http::BOARD_GONE)?, board))
 }
 
 pub fn one(board: &Board, shortcode: &str) -> Result<Posting, String> {
-    let url = format!("https://apply.workable.com/api/v2/accounts/{}/jobs/{shortcode}", board.board);
+    let url = format!(
+        "https://apply.workable.com/api/v2/accounts/{}/jobs/{shortcode}",
+        board.board
+    );
     parse_job(&http::get_json(&url, http::POSTING_GONE)?, board)
 }
 
 /// `apply.workable.com/j/{shortcode}` names no account; the page redirects to the one that does.
 pub fn account_for(shortcode: &str) -> Result<String, String> {
-    let target = http::redirect_target(&format!("https://apply.workable.com/j/{shortcode}"))?.ok_or(http::POSTING_GONE)?;
-    let target = url::Url::parse("https://apply.workable.com/").and_then(|base| base.join(&target)).map_err(|_| http::POSTING_GONE)?;
-    let path: Vec<&str> = target.path_segments().into_iter().flatten().filter(|p| !p.is_empty()).collect();
+    let target = http::redirect_target(&format!("https://apply.workable.com/j/{shortcode}"))?
+        .ok_or(http::POSTING_GONE)?;
+    let target = url::Url::parse("https://apply.workable.com/")
+        .and_then(|base| base.join(&target))
+        .map_err(|_| http::POSTING_GONE)?;
+    let path: Vec<&str> = target
+        .path_segments()
+        .into_iter()
+        .flatten()
+        .filter(|p| !p.is_empty())
+        .collect();
     std::thread::sleep(http::PAUSE);
     match path.as_slice() {
-        [account, "j", _, ..] => Ok(account.to_string()),
+        [account, "j", _, ..]
+            if target.host_str() == Some("apply.workable.com") && slug_ok(account, "-_") =>
+        {
+            Ok(account.to_string())
+        }
         _ => Err(http::POSTING_GONE.into()),
     }
 }
@@ -33,7 +53,11 @@ pub fn parse_board(json: &Value, board: &Board) -> Vec<Posting> {
         name if name.is_empty() => company(board),
         name => name,
     };
-    let jobs = json.get("jobs").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+    let jobs = json
+        .get("jobs")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
     jobs.iter()
         .filter_map(|j| {
             let code = s(j, "shortcode");
@@ -83,7 +107,11 @@ pub fn parse_job(j: &Value, board: &Board) -> Result<Posting, String> {
 }
 
 fn company(board: &Board) -> String {
-    if board.name.is_empty() { board.board.clone() } else { board.name.clone() }
+    if board.name.is_empty() {
+        board.board.clone()
+    } else {
+        board.name.clone()
+    }
 }
 
 fn page(board: &Board, code: &str) -> String {
@@ -91,9 +119,19 @@ fn page(board: &Board, code: &str) -> String {
 }
 
 fn locations(j: &Value) -> String {
-    let places = j.get("locations").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+    let places = j
+        .get("locations")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
     let place = |l: &Value| non_empty([s(l, "city"), s(l, "region"), s(l, "country")], ", ");
-    let listed = non_empty(places.iter().filter(|l| l.get("hidden").and_then(Value::as_bool) != Some(true)).map(place), " / ");
+    let listed = non_empty(
+        places
+            .iter()
+            .filter(|l| l.get("hidden").and_then(Value::as_bool) != Some(true))
+            .map(place),
+        " / ",
+    );
     if !listed.is_empty() {
         return listed;
     }
@@ -113,6 +151,11 @@ pub fn job_ref(host: &str, path: &[&str]) -> Option<JobRef> {
         [account, "j", code] | [account, "j", code, "apply"] => (account.to_string(), code),
         _ => return None,
     };
-    let valid = !code.is_empty() && code.chars().all(|c| c.is_ascii_alphanumeric());
-    valid.then(|| JobRef { ats: "workable", board, region: None, id: code.to_uppercase() })
+    let valid = slug_ok(code, "") && (board.is_empty() || slug_ok(&board, "-_"));
+    valid.then(|| JobRef {
+        ats: "workable",
+        board,
+        region: None,
+        id: code.to_uppercase(),
+    })
 }

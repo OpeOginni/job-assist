@@ -10,13 +10,19 @@ use super::notices;
 use crate::chat::{self, ChatMessage};
 use crate::opencode;
 use crate::state::{Phase, State};
+use crate::store::Status;
 
-const STARTERS: &[&str] = &["Find the best 10 jobs for my CV", "Find remote roles in London", "Look for jobs at Monzo, Wise or Stripe", "Which of my saved jobs fits me best?"];
+const STARTERS: &[&str] = &[
+    "Find the best 10 jobs for my CV",
+    "Find jobs near where I live",
+    "Find part-time or remote jobs that fit my CV",
+    "Which of my saved jobs fits me best?",
+];
 
 pub fn page(s: &State, t: &Look) -> El {
     // Once the chat has started, the conversation needs the room: the title goes.
     let header = s.chat_messages.is_empty().then(|| {
-        look::page_header("Assistant", "Ask in plain words to find jobs by keywords, location, role or company, check links, or talk through your search.", None, t)
+        look::page_header("Assistant", "Ask in plain words to find jobs by role, place or employer, check a job link, or talk through your search.", None, t)
     });
 
     let conversation = col()
@@ -28,7 +34,12 @@ pub fn page(s: &State, t: &Look) -> El {
         .pb(space::L)
         .children(notices(s, t))
         .children(s.chat_messages.is_empty().then(|| empty(s, t)))
-        .children(s.chat_messages.iter().enumerate().map(|(i, m)| message(s, i, m, t)))
+        .children(
+            s.chat_messages
+                .iter()
+                .enumerate()
+                .map(|(i, m)| message(s, i, m, t)),
+        )
         .children(s.chat_busy.then(|| progress(s, t)));
 
     col()
@@ -39,32 +50,69 @@ pub fn page(s: &State, t: &Look) -> El {
         .h_full()
         .min_h(0.0)
         .px(space::XL)
-        .pt(if header.is_some() { space::L + space::S } else { space::S })
+        .pt(if header.is_some() {
+            space::L + space::S
+        } else {
+            space::S
+        })
         .pb(space::L)
         .gap(space::L)
         .children(header)
-        .child(look::scroll_area_at_end("assistant-scroll", conversation, t))
+        .child(look::scroll_area_at_end(
+            "assistant-scroll",
+            conversation,
+            t,
+        ))
         .child(composer(s, t))
 }
 
 fn empty(s: &State, t: &Look) -> El {
     let can = chat::ready(s);
     let starters = STARTERS.iter().enumerate().map(|(i, words)| {
-        let b = look::secondary(*words, On::Canvas).disabled(!can).build(t).key(format!("starter-{i}"));
-        if can { b.on_press(move |s: &mut State| chat::send(s, (*words).to_owned())) } else { b }
+        let b = look::secondary(*words, On::Canvas)
+            .disabled(!can)
+            .build(t)
+            .key(format!("starter-{i}"));
+        if can {
+            b.on_press(move |s: &mut State| chat::send(s, (*words).to_owned()))
+        } else {
+            b
+        }
     });
     let about = match (&s.phase, s.signed_in()) {
-        (Phase::Starting, _) => "The assistant is starting up. Once it is ready, ask it anything about your search.",
-        (Phase::Ready, false) => "Connect an AI account first, then ask it anything about your search.",
-        _ => "It looks on the boards of the employers you name and the job sites you ticked, checks each new job against your CV, and brings back the best fits.",
+        (Phase::Starting, _) => {
+            "The assistant is starting up. Once it is ready, ask it anything about your search."
+        }
+        (Phase::Ready, false) => {
+            "Connect an AI account first, then ask it anything about your search."
+        }
+        _ => {
+            "It looks at the employers you name and the job sites you ticked, checks each job against your CV, and brings back the best fits."
+        }
     };
     col()
         .key("assistant-empty")
         .w_full()
         .items_center()
         .gap(space::L)
-        .child(look::empty_state(&icons::MESSAGE_SQUARE, "What are you looking for?", about, None, t))
-        .child(row().key("starters").w_full().max_w(560.0).self_center().gap(space::S).flex_wrap().justify_center().children(starters))
+        .child(look::empty_state(
+            &icons::MESSAGE_SQUARE,
+            "What are you looking for?",
+            about,
+            None,
+            t,
+        ))
+        .child(
+            row()
+                .key("starters")
+                .w_full()
+                .max_w(560.0)
+                .self_center()
+                .gap(space::S)
+                .flex_wrap()
+                .justify_center()
+                .children(starters),
+        )
 }
 
 /// A turn in the conversation. The person's words sit in a small bubble on the right; the
@@ -82,9 +130,20 @@ fn message(s: &State, i: usize, m: &ChatMessage, t: &Look) -> El {
             .py(8.0)
             .radius(14.0)
             .fill(t.c.well)
-            .child(text(m.text.clone()).font(ty::BODY).color(t.c.ink).wrap().min_w(0.0));
+            .child(
+                text(m.text.clone())
+                    .font(ty::BODY)
+                    .color(t.c.ink)
+                    .wrap()
+                    .min_w(0.0),
+            );
     }
-    let jobs: Vec<El> = m.job_ids.iter().filter_map(|id| s.jobs.iter().find(|(job, _)| job.id == *id)).map(|(job, score)| job_row(s, job, score.as_ref(), t)).collect();
+    let jobs: Vec<El> = m
+        .job_ids
+        .iter()
+        .filter_map(|id| s.jobs.iter().find(|(job, _)| job.id == *id))
+        .map(|(job, score)| job_row(s, job, score.as_ref(), t))
+        .collect();
     let missing = m.job_ids.len() - jobs.len();
     let mut rows = Vec::new();
     for (n, r) in jobs.into_iter().enumerate() {
@@ -93,7 +152,16 @@ fn message(s: &State, i: usize, m: &ChatMessage, t: &Look) -> El {
         }
         rows.push(r);
     }
-    let card = (!rows.is_empty()).then(|| look::sheet(t).key(format!("msg-{i}-jobs")).role("list").label("Jobs").padding(space::XS).gap(0.0).mt(space::XS).children(rows));
+    let card = (!rows.is_empty()).then(|| {
+        look::sheet(t)
+            .key(format!("msg-{i}-jobs"))
+            .role("list")
+            .label("Jobs")
+            .padding(space::XS)
+            .gap(0.0)
+            .mt(space::XS)
+            .children(rows)
+    });
     col()
         .key(format!("msg-{i}"))
         .role("article")
@@ -102,7 +170,17 @@ fn message(s: &State, i: usize, m: &ChatMessage, t: &Look) -> El {
         .gap(space::S)
         .children((!m.text.trim().is_empty()).then(|| look::body(m.text.clone(), t)))
         .children(m.notes.iter().map(|n| note(n, t)))
-        .children((missing > 0).then(|| look::hint(if missing == 1 { "One job here has since been deleted." } else { "Some jobs here have since been deleted." }, t)))
+        .children(m.notes.iter().find_map(|n| super::setup_button(n, t)))
+        .children((missing > 0).then(|| {
+            look::hint(
+                if missing == 1 {
+                    "One job here has since been deleted."
+                } else {
+                    "Some jobs here have since been deleted."
+                },
+                t,
+            )
+        }))
         .children(card)
 }
 
@@ -117,18 +195,38 @@ fn note(words: &str, t: &Look) -> El {
         .gap(6.0)
         .items_start()
         .child(look::glyph(&icons::TRIANGLE_ALERT, look::ICON_SMALL, t.c.caution.fg).mt(lift))
-        .child(col().grow(1.0).shrink().min_w(0.0).child(look::meta(words, t)))
+        .child(
+            col()
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .child(look::meta(words, t)),
+        )
 }
 
-fn job_row(s: &State, job: &crate::store::Job, score: Option<&crate::store::Score>, t: &Look) -> El {
+fn job_row(
+    s: &State,
+    job: &crate::store::Job,
+    score: Option<&crate::store::Score>,
+    t: &Look,
+) -> El {
     let id = job.id.clone();
     let (tone, i, words) = standing(s, job, score);
-    let scored = score.filter(|sc| sc.error.is_none() && job.status != "new" && job.status != "found" && s.run_for(&job.id).is_none() && sc.score > 0.0);
+    let scored = score.filter(|sc| {
+        sc.error.is_none()
+            && !matches!(job.status, Status::New | Status::Found)
+            && s.run_for(&job.id).is_none()
+            && sc.score > 0.0
+    });
     let end = match scored {
         Some(sc) => score_chip(sc, t),
         None => look::status(tone, busy(s, job), i, &words, t),
     };
-    let place = [job.company.as_str(), job.location.as_str()].into_iter().filter(|x| !x.trim().is_empty()).collect::<Vec<_>>().join(" · ");
+    let place = [job.company.as_str(), job.location.as_str()]
+        .into_iter()
+        .filter(|x| !x.trim().is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ");
     look::list_row(false, t)
         .key(format!("chat-job-{}", job.id))
         .role("listitem")
@@ -137,7 +235,12 @@ fn job_row(s: &State, job: &crate::store::Job, score: Option<&crate::store::Scor
         .py(space::S)
         .gap(space::M)
         .center_y()
-        .child(look::employer_logo(&employer(job), s.logos.get(&job.id), 28.0, t))
+        .child(look::employer_logo(
+            &employer(job),
+            s.logo(&job.id),
+            28.0,
+            t,
+        ))
         .child(
             col()
                 .grow(1.0)
@@ -151,18 +254,44 @@ fn job_row(s: &State, job: &crate::store::Job, score: Option<&crate::store::Scor
         .on_press(move |s: &mut State| s.open_job(&id))
 }
 
+/// While a turn runs: the reply as it is written, and what the assistant is doing.
 fn progress(s: &State, t: &Look) -> El {
-    let words = if s.chat_progress.is_empty() { "Thinking…" } else { s.chat_progress.as_str() };
-    row().key("chat-progress").role("status").w_full().child(look::status(Tone::Quiet, true, &icons::CLOCK, words, t))
+    let words = if s.chat_progress.is_empty() {
+        "Thinking…"
+    } else {
+        s.chat_progress.as_str()
+    };
+    col()
+        .key("chat-progress")
+        .w_full()
+        .gap(space::S)
+        .children((!s.chat_stream.trim().is_empty()).then(|| look::body(s.chat_stream.clone(), t)))
+        .child(row().role("status").w_full().child(look::status(
+            Tone::Quiet,
+            true,
+            &icons::CLOCK,
+            words,
+            t,
+        )))
 }
 
 /// The T3-style composer: the message on top; New chat, the model and Send underneath.
 fn composer(s: &State, t: &Look) -> El {
     let can = chat::ready(s) && !s.chat_input.text.trim().is_empty();
-    let send = look::primary("Send").small().disabled(!can).build(t).key("chat-send");
-    let send = if can { send.on_press(|s: &mut State| chat::send(s, s.chat_input.text.clone())) } else { send };
+    let send = look::primary("Send")
+        .small()
+        .disabled(!can)
+        .build(t)
+        .key("chat-send");
+    let send = if can {
+        send.on_press(|s: &mut State| chat::send(s, s.chat_input.text.clone()))
+    } else {
+        send
+    };
     let model = look::secondary(chat::model_name(s), On::Sheet)
-        .icon(look::provider_icon(s.model.as_ref().map_or("openai", |m| m.provider.as_str())))
+        .icon(look::provider_icon(
+            s.model.as_ref().map_or("openai", |m| m.provider.as_str()),
+        ))
         .icon_end(&icons::CHEVRON_DOWN)
         .small()
         .disabled(s.models.is_empty())
@@ -171,8 +300,17 @@ fn composer(s: &State, t: &Look) -> El {
         .help("The model the assistant uses for everything it does")
         .on_press(|s: &mut State| s.model_menu = !s.model_menu);
     let new_chat = (!s.chat_messages.is_empty()).then(|| {
-        let b = look::secondary("New chat", On::Sheet).icon(&icons::PLUS).small().disabled(s.chat_busy).build(t).key("new-chat");
-        if s.chat_busy { b } else { b.on_press(|s: &mut State| chat::clear(s)) }
+        let b = look::secondary("New chat", On::Sheet)
+            .icon(&icons::PLUS)
+            .small()
+            .disabled(s.chat_busy)
+            .build(t)
+            .key("new-chat");
+        if s.chat_busy {
+            b
+        } else {
+            b.on_press(|s: &mut State| chat::clear(s))
+        }
     });
     let field = look::composer(
         &s.chat_input,
@@ -211,15 +349,28 @@ fn model_menu(s: &State, t: &Look) -> El {
     }
     let grouped = providers.len() > 1;
     // Rows are 30 high and headings about 24, with 2 between: past MENU_MAX it scrolls.
-    let tall = s.models.len() as f32 * (look::CONTROL_H_SMALL + 2.0) + providers.len() as f32 * 26.0;
+    let tall =
+        s.models.len() as f32 * (look::CONTROL_H_SMALL + 2.0) + providers.len() as f32 * 26.0;
     let mut list = col().w_full().gap(2.0);
     for provider in &providers {
-        list = list.child(look::menu_heading(if grouped { opencode::provider_name(provider) } else { "Model" }, t));
+        list = list.child(look::menu_heading(
+            if grouped {
+                opencode::provider_name(provider)
+            } else {
+                "Model"
+            },
+            t,
+        ));
         for (m, name) in s.models.iter().filter(|(m, _)| m.provider == *provider) {
             let pick = m.clone();
-            let item = look::menu_item(Some(look::provider_mark(provider, look::ICON_SMALL, t)), name, s.model.as_ref() == Some(m), t)
-                .key(format!("model-{}/{}", m.provider, m.id))
-                .on_press(move |s: &mut State| chat::set_model(s, &pick));
+            let item = look::menu_item(
+                Some(look::provider_mark(provider, look::ICON_SMALL, t)),
+                name,
+                s.model.as_ref() == Some(m),
+                t,
+            )
+            .key(format!("model-{}/{}", m.provider, m.id))
+            .on_press(move |s: &mut State| chat::set_model(s, &pick));
             list = list.child(item);
         }
     }
@@ -229,5 +380,12 @@ fn model_menu(s: &State, t: &Look) -> El {
         .label("Model")
         .anchored("model-picker", rune::Side::Top, rune::Align::End, 6.0)
         .modal(true, |s: &mut State| s.model_menu = false)
-        .child(if tall > MENU_MAX { col().w_full().h(MENU_MAX).child(look::scroll_area("model-menu-scroll", list, t)) } else { list })
+        .child(if tall > MENU_MAX {
+            col()
+                .w_full()
+                .h(MENU_MAX)
+                .child(look::scroll_area("model-menu-scroll", list, t))
+        } else {
+            list
+        })
 }

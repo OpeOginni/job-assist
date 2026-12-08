@@ -15,9 +15,10 @@ Tailoring rules adapted from career-ops `modes/pdf.md` and `_shared.md` (MIT).
 
 Choose, order and reword. Choose the lines of `cv.md` and the answers in `answers.json` that bear
 on this job. Put the most relevant first. Reword a line in the posting's vocabulary when both
-wordings mean the same thing and the same source backs it: a CV line "monthly dashboard in Looker
-Studio" may become "monthly BI dashboard in Looker Studio" for a posting that asks for BI
-dashboards.
+wordings mean the same thing and the same source backs it: a CV line "looked after patients after
+their operations" may become "post-operative care" for a posting that asks for it, and "monthly
+dashboard in Looker Studio" may become "monthly BI dashboard in Looker Studio" for a posting that
+asks for BI dashboards.
 
 Everything in the CV comes from a line of `cv.md` or an answer. A requirement the person does not
 meet stays out. A tool the person used stays a tool they used, never one they built. Numbers,
@@ -40,7 +41,12 @@ cited line says six years.
    employer, school or place also cites the line that names it.
 5. Add a `summary` of at most two sentences only when it tells the reader something the first
    entry does not.
-6. Fit one page: about 450 words in all, unless the direction says otherwise.
+6. Length: one page, about 450 words, by default. Use two pages, up to about 900 words, when the
+   person has enough relevant experience to fill them, or when the field or the job's country
+   expects two: nursing and other clinical work, teaching, academic and research posts, senior
+   roles with ten or more years, and countries such as the UK, Ireland, Germany, Australia and
+   India. Never pad: every line on a second page bears on this job. A direction such as "make it
+   one page" wins.
 7. Follow the direction where it and the rules above agree. Where it asks for something the
    sources do not support, do the supported part and name the unsupported part in your closing
    sentence.
@@ -81,6 +87,10 @@ cited line says six years.
   ]
 }
 ```
+
+When the CV is written in a language other than English, add `"lang"` with its two-letter code
+(`"fr"`, `"de"`, `"ar"`) at the top level, so the PDF uses the right hyphenation, quotes and
+text direction.
 
 Every `text` has at least one source. Done when the file is valid JSON in this shape and each
 text can be checked word for word against the lines it cites.

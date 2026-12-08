@@ -10,28 +10,30 @@ to click. You only do this once.
 
 Works on Macs with Apple chips (M1 or newer) running macOS 13 Ventura or later.
 
-1. Double-click the file `JbAssist-...-macos-arm64.dmg`. A window opens.
+1. Double-click the file `Jb Assist ... macos-arm64.dmg`. A window opens.
 2. Drag **J*b Assist** onto the **Applications** folder in that window.
 3. Open your **Applications** folder and double-click **J*b Assist**.
-4. A message says Apple could not check the app. Click **Done** (not "Move to Trash").
+4. A message says Apple could not check the app. Click **Done** (on macOS 13 and 14: **Cancel**),
+   not "Move to Trash".
 5. Open **System Settings**, click **Privacy & Security** in the sidebar, and scroll down.
-   Next to "J*b Assist was blocked" (or "Jb Assist was blocked"), click **Open Anyway**.
-6. Enter your Mac password if asked, then click **Open Anyway** once more.
+   Next to the message that "J*b Assist" (or "Jb Assist") was blocked, click **Open Anyway**.
+6. Enter your Mac password if asked, then click **Open Anyway** once more (on macOS 13 and 14 the
+   button is called **Open**).
 
-From then on it opens like any other app. You can eject the "J*b Assist" disk in Finder
+From then on it opens like any other app. You can eject the "Jb Assist" disk in Finder
 and delete the `.dmg` file.
 
 ## On Windows
 
 Works on Windows 10 and 11 (64-bit, not ARM). You do not need an administrator account.
 
-1. Download `JbAssist-Setup-...-windows-x64.exe`. If your browser says the file
+1. Download `Jb Assist Setup ... windows-x64.exe`. If your browser says the file
    "isn't commonly downloaded", choose **Keep** (in Edge: click **...** then **Keep**, then
    **Show more** and **Keep anyway**).
 2. Double-click the file.
 3. A blue box says "Windows protected your PC". Click **More info**, then **Run anyway**.
-4. The installer finishes by itself and opens the app. Next time, find it in the Start menu
-   under **Jb Assist**.
+4. The installer copies the app, then shows a last page with **Open J*b Assist** ticked. Click
+   **Finish** and the app opens. Next time, find it in the Start menu under **Jb Assist**.
 
 **If Windows says it blocked the app and there is no "Run anyway":** your PC has
 **Smart App Control** turned on. It refuses every app that is not signed, and this one cannot be
@@ -56,3 +58,7 @@ list are in the **Jb Assist** folder in your home folder (on Windows, `C:\Users\
 The app's own settings and sign-in are in a folder named `JobSearchAssistant`, in
 `~/Library/Application Support` on a Mac and in `%APPDATA%` on Windows (paste `%APPDATA%` into the
 File Explorer address bar). Delete both folders to remove everything.
+
+The browser helper keeps its connection to your browser in folders named `browse` inside the hidden
+folders `.config`, `.local/share`, `.local/state` and `.cache` in your home folder. If no other app
+uses it, delete those four `browse` folders and remove the browse extension from Chrome.

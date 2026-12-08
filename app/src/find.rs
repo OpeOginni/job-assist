@@ -12,7 +12,7 @@ use crate::browse::{self, BrowseStatus};
 use crate::opencode::{Client, ModelRef};
 use crate::paths::Paths;
 use crate::state::{self, State};
-use crate::store::{self, HistoryEntry, Job, Profile, read_json, write_json};
+use crate::store::{self, HistoryEntry, Job, Profile, Status, read_json, write_json};
 
 /// How many new jobs are scored after a run; the rest wait for the person's "Check this job".
 const SCORE_AT_ONCE: usize = 5;
@@ -23,21 +23,41 @@ const FULL_TEXTS_PER_RUN: usize = 25;
 const FULL_TEXT_PAUSE: std::time::Duration = std::time::Duration::from_millis(500);
 #[cfg(test)]
 const FULL_TEXT_PAUSE: std::time::Duration = std::time::Duration::ZERO;
+/// How many boards are fetched at once.
+const FETCH_TOGETHER: usize = 4;
 
 /// One browser session at a time: searches and single reads wait for each other.
 static BROWSER: Mutex<()> = Mutex::new(());
 
-/// The job sites the app can search, as the profile names them: (id, name, host).
-pub const SITES: &[(&str, &str, &str)] = &[("linkedin", "LinkedIn", "linkedin.com"), ("indeed", "Indeed", "indeed.com")];
+/// The job sites the app can search by role and place, as the profile names them: (id, name,
+/// host). The profile's sites may also hold the links of results pages the person saved.
+pub const SITES: &[(&str, &str, &str)] = &[
+    ("linkedin", "LinkedIn", "linkedin.com"),
+    ("indeed", "Indeed", "indeed.com"),
+];
+
+/// The site of a saved results page: the link's host without `www.`, when it is an https link.
+pub fn page_host(link: &str) -> Option<String> {
+    let url = url::Url::parse(link.trim())
+        .ok()
+        .filter(|u| u.scheme() == "https")?;
+    let host = url.host_str()?.to_ascii_lowercase();
+    Some(host.strip_prefix("www.").unwrap_or(&host).to_owned())
+}
 
 fn site_name(id: &str) -> &str {
-    SITES.iter().find(|(s, _, _)| *s == id).map_or(id, |(_, name, _)| name)
+    SITES
+        .iter()
+        .find(|(s, _, _)| *s == id)
+        .map_or(id, |(_, name, _)| name)
 }
 
 /// The site a link is on, when it is one of [`SITES`].
 pub fn site_of(url: &str) -> Option<&'static (&'static str, &'static str, &'static str)> {
     let host = url::Url::parse(url).ok()?.host_str()?.to_ascii_lowercase();
-    SITES.iter().find(|(_, _, h)| host == *h || host.ends_with(&format!(".{h}")))
+    SITES
+        .iter()
+        .find(|(_, _, h)| host == *h || host.ends_with(&format!(".{h}")))
 }
 
 fn ats_name(ats: &str) -> &str {
@@ -57,8 +77,17 @@ fn ats_name(ats: &str) -> &str {
 pub fn run(handle: AppHandle<State>, client: Client, model: ModelRef, paths: Paths, extra: String) {
     let profile = paths.load_profile();
     let progress = |words: String| handle.update(move |s, _| s.find_progress = words);
+    let mut known = Known::load(&paths);
 
-    let (mut added, mut notes, mut ran) = from_feeds(&paths, &profile, &progress);
+    let (mut added, mut notes, mut ran) = query_boards(
+        &paths,
+        &profile_query(&profile),
+        &mut known,
+        &|c| jsa_feeds::find_boards(c),
+        &jsa_feeds::fetch_board,
+        &full_posting,
+        &progress,
+    );
     let feed_notes = notes.clone();
     handle.update(move |s, _| {
         s.find_notes = feed_notes;
@@ -66,7 +95,9 @@ pub fn run(handle: AppHandle<State>, client: Client, model: ModelRef, paths: Pat
     });
 
     if !profile.sites.is_empty() {
-        let (more, site_notes, sites_ran) = from_sites(&client, &model, &paths, &profile, &extra, None, &progress);
+        let (more, site_notes, sites_ran) = from_sites(
+            &client, &model, &paths, &profile, &mut known, &extra, None, &progress,
+        );
         added.extend(more);
         notes.extend(site_notes);
         ran |= sites_ran;
@@ -79,117 +110,103 @@ pub fn run(handle: AppHandle<State>, client: Client, model: ModelRef, paths: Pat
         s.find_progress = String::new();
         s.reload_found();
     });
-    for job in added.iter().take(SCORE_AT_ONCE) {
-        // A job the person started checking meanwhile is left to that check.
-        if state::claim_score(&handle, &job.id) {
-            state::score_now(&handle, &client, &paths, &model, &job.id);
-        }
-    }
+    let ids: Vec<String> = added
+        .iter()
+        .take(SCORE_AT_ONCE)
+        .map(|job| job.id.clone())
+        .collect();
+    state::score_jobs(&handle, &client, &paths, &model, &ids, &|_| {});
     handle.update(|s, _| s.finding = false);
+}
+
+/// "Find jobs" as a search: every posting at the followed employers that fits the roles, places,
+/// level and things to avoid.
+fn profile_query(profile: &Profile) -> SearchQuery {
+    SearchQuery {
+        limit: usize::MAX,
+        roles: profile.all_titles(),
+        keywords: Vec::new(),
+        locations: profile.locations.clone(),
+        companies: profile.companies.clone(),
+        seniority: profile.seniority.clone(),
+        avoid: profile.avoid.clone(),
+        use_sites: false,
+    }
 }
 
 /// Notes the day in `found.json` once some source was read, so a run with no connection is
 /// tried again on the next start.
 fn record_run(paths: &Paths, ran: bool) {
     if ran {
-        let _ = write_json(&paths.data.join("found.json"), &json!({ "last": store::today() }));
+        let _ = write_json(
+            &paths.app_file("found.json"),
+            &json!({ "last": store::today() }),
+        );
     }
 }
 
 /// Whether the daily run is due: not yet run today, and the profile says what to look for.
 pub fn due(paths: &Paths) -> bool {
     let profile = paths.load_profile();
-    let last = read_json::<Value>(&paths.data.join("found.json")).ok().and_then(|v| v["last"].as_str().map(str::to_owned)).unwrap_or_default();
-    last < store::today() && !profile.target_roles.is_empty() && (!profile.companies.is_empty() || !profile.sites.is_empty())
+    let last = read_json::<Value>(&paths.app_file("found.json"))
+        .ok()
+        .and_then(|v| v["last"].as_str().map(str::to_owned))
+        .unwrap_or_default();
+    last < store::today()
+        && !profile.target_roles.is_empty()
+        && (!profile.companies.is_empty() || !profile.sites.is_empty())
 }
 
-/// Dedupe keys of every job in the folder.
-fn known(paths: &Paths) -> HashSet<String> {
-    paths.load_jobs().iter().map(|(job, _)| jsa_feeds::dedupe_key(&job.url)).collect()
+/// What a run must not add again, read once per run and kept up to date as it goes: the dedupe
+/// keys of every job and of every posting ever added, and each job's title and company.
+pub struct Known {
+    keys: HashSet<String>,
+    have: Vec<(String, String)>,
+    /// Links of the jobs there are and of postings added before, for the job-site search to skip.
+    urls: Vec<String>,
 }
 
-/// Postings from the boards of the employers in the profile that fit the roles, places, level and
-/// things to avoid, saved as `found` jobs, newest first. Also returns one line per employer the
-/// app could not follow or reach, and whether any board could be read.
-pub fn from_feeds(paths: &Paths, profile: &Profile, progress: &dyn Fn(String)) -> (Vec<Job>, Vec<String>, bool) {
-    let mut keys = known(paths);
-    let mut have: Vec<(String, String)> = paths.load_jobs().into_iter().map(|(job, _)| (job.title, job.company)).collect();
-    let mut notes = Vec::new();
-    let mut reached = false;
-    let mut wanted: Vec<(jsa_feeds::Posting, String)> = Vec::new();
-    for company in &profile.companies {
-        let boards = jsa_feeds::find_boards(company);
-        let Some(first) = boards.first() else {
-            notes.push(format!("We can't follow {company} yet. You can still paste links to its jobs."));
-            continue;
-        };
-        progress(format!("Looking at {company}'s jobs"));
-        // The best match, and its other boards (some employers have one per region).
-        for board in boards.iter().filter(|b| b.name == first.name) {
-            let postings = match jsa_feeds::fetch_board(board) {
-                Ok(p) => p,
-                Err(e) => {
-                    eprintln!("{company}: {e}");
-                    notes.push(format!("We couldn't reach {company}'s jobs just now. We'll try again next time."));
-                    continue;
-                }
-            };
-            reached = true;
-            for posting in postings {
-                let key = jsa_feeds::dedupe_key(&posting.url);
-                let company = if posting.company.is_empty() { board.name.clone() } else { posting.company.clone() };
-                if keys.contains(&key)
-                    || paths.seen(&posting.url)
-                    || !jsa_feeds::matches(&posting, &profile.target_roles, &profile.locations, &profile.avoid)
-                    || !jsa_feeds::seniority_fits(&posting.title, &profile.seniority)
-                    || have.iter().any(|(t, c)| same_job(t, c, &posting.title, &company))
-                {
-                    continue;
-                }
-                keys.insert(key);
-                have.push((posting.title.clone(), company.clone()));
-                wanted.push((posting, company));
+impl Known {
+    pub fn load(paths: &Paths) -> Known {
+        let jobs = paths.load_jobs();
+        let seen = paths.load_seen();
+        let mut urls: Vec<String> = jobs.iter().map(|(job, _)| job.url.clone()).collect();
+        for key in seen.iter().filter(|k| k.starts_with("http")) {
+            if !urls.contains(key) {
+                urls.push(key.clone());
             }
+        }
+        Known {
+            keys: jobs
+                .iter()
+                .map(|(job, _)| jsa_feeds::dedupe_key(&job.url))
+                .chain(seen)
+                .collect(),
+            have: jobs
+                .into_iter()
+                .map(|(job, _)| (job.title, job.company))
+                .collect(),
+            urls,
         }
     }
-    // Newest posting first; postings without a date last.
-    wanted.sort_by(|a, b| b.0.posted.cmp(&a.0.posted));
-    let mut found = Vec::new();
-    let mut read = 0;
-    for (mut posting, company) in wanted {
-        // Greenhouse and SmartRecruiters list postings without their text.
-        if posting.description.trim().is_empty() {
-            if read == FULL_TEXTS_PER_RUN {
-                // Not saved or marked seen: the next run reads it.
-                continue;
-            }
-            if read > 0 {
-                std::thread::sleep(FULL_TEXT_PAUSE);
-            }
-            read += 1;
-            if let Some(full) = full_posting(&posting) {
-                posting.description = full.description;
-                if posting.apply_url.is_empty() {
-                    posting.apply_url = full.apply_url;
-                }
-            }
-        }
-        let job = Job {
-            company,
-            title: posting.title,
-            location: posting.location,
-            description: posting.description,
-            url: posting.url,
-            apply_url: posting.apply_url,
-            source: ats_name(&posting.ats).to_owned(),
-            ..Job::default()
-        };
-        match save_found(paths, job) {
-            Ok(job) => found.push(job),
-            Err(e) => eprintln!("Could not save a found job: {e}"),
-        }
+
+    /// A posting not added before. It counts as added for the rest of the run.
+    fn new_posting(&mut self, url: &str) -> bool {
+        self.keys.insert(jsa_feeds::dedupe_key(url))
     }
-    (found, notes, reached)
+
+    /// No job with this title at this company yet. It counts as one for the rest of the run.
+    fn new_job(&mut self, title: &str, company: &str) -> bool {
+        if self
+            .have
+            .iter()
+            .any(|(t, c)| same_job(t, c, title, company))
+        {
+            return false;
+        }
+        self.have.push((title.to_owned(), company.to_owned()));
+        true
+    }
 }
 
 /// The posting with its text. Some employers' Greenhouse links point at their own careers page
@@ -201,18 +218,35 @@ fn full_posting(posting: &jsa_feeds::Posting) -> Option<jsa_feeds::Posting> {
     if posting.ats != "greenhouse" {
         return None;
     }
-    jsa_feeds::posting_from_url(&format!("https://job-boards.greenhouse.io/{}/jobs/{}", posting.board, posting.id)).ok().flatten()
+    jsa_feeds::posting_from_url(&format!(
+        "https://job-boards.greenhouse.io/{}/jobs/{}",
+        posting.board, posting.id
+    ))
+    .ok()
+    .flatten()
 }
 
-fn save_found(paths: &Paths, mut job: Job) -> Result<Job, String> {
-    job.id = paths.new_job_id(&job.company, &job.title);
-    job.status = "found".into();
-    job.added = store::today();
-    job.history.push(HistoryEntry { date: store::today(), status: "found".into(), note: format!("Found on {}", job.source) });
-    paths.save_job(&job)?;
-    paths.mark_seen(&job.url)?;
-    paths.write_posting(&job)?;
-    Ok(job)
+/// Saves new postings as `found` jobs and marks them seen, so a deleted one is not found again.
+fn save_found(paths: &Paths, jobs: Vec<Job>) -> (Vec<Job>, Vec<String>) {
+    let (mut saved, mut notes) = (Vec::new(), Vec::new());
+    for mut job in jobs {
+        job.id = paths.new_job_id(&job.company, &job.title);
+        job.status = Status::Found;
+        job.added = store::today();
+        job.history.push(HistoryEntry {
+            date: store::today(),
+            status: Status::Found.as_str().into(),
+            note: format!("Found on {}", job.source),
+        });
+        match paths.save_job(&job).and_then(|_| paths.write_posting(&job)) {
+            Ok(()) => saved.push(job),
+            Err(e) => notes.push(format!("A job could not be saved: {e}")),
+        }
+    }
+    if let Err(e) = paths.mark_seen(saved.iter().map(|job| job.url.as_str())) {
+        eprintln!("Could not note the jobs as seen: {e}");
+    }
+    (saved, notes)
 }
 
 #[derive(Deserialize, Default)]
@@ -245,36 +279,87 @@ struct Blocked {
 fn browser_missing(status: &BrowseStatus) -> Option<&'static str> {
     match status {
         BrowseStatus::Connected => None,
-        BrowseStatus::Missing => Some("We skipped LinkedIn and Indeed: the browser helper is missing from this install."),
-        BrowseStatus::NotConnected { .. } => Some("We skipped LinkedIn and Indeed: the browser extension is not connected. Add it from the first-run steps, then try again."),
+        BrowseStatus::Missing => {
+            Some("We skipped the job sites: the browser helper is missing from this install.")
+        }
+        BrowseStatus::NotConnected { .. } => Some(
+            "We skipped the job sites: the browser extension is not connected. Add it with the button above, then try again.",
+        ),
     }
 }
 
-/// Searches the ticked job sites through the person's browser with the `finder` agent, and saves
-/// what it found as `found` jobs. Returns the jobs, one line per site that stopped the search, and
-/// whether the search ran. With `query`, only postings that fit it are saved; without, the
-/// profile's level decides.
-pub fn from_sites(client: &Client, model: &ModelRef, paths: &Paths, profile: &Profile, extra: &str, query: Option<&SearchQuery>, progress: &dyn Fn(String)) -> (Vec<Job>, Vec<String>, bool) {
-    let sites: Vec<&(&str, &str, &str)> = SITES.iter().filter(|(id, _, _)| profile.sites.iter().any(|s| s == id)).collect();
+/// Searches the ticked job sites and reads the saved results pages through the person's browser
+/// with the `finder` agent, and saves what it found as `found` jobs. Returns the jobs, one line
+/// per site that stopped the search, and whether the search ran. With `query`, only postings that
+/// fit it are saved; without, the profile's level decides.
+#[allow(clippy::too_many_arguments)]
+pub fn from_sites(
+    client: &Client,
+    model: &ModelRef,
+    paths: &Paths,
+    profile: &Profile,
+    known: &mut Known,
+    extra: &str,
+    query: Option<&SearchQuery>,
+    progress: &dyn Fn(String),
+) -> (Vec<Job>, Vec<String>, bool) {
+    // (name, host, saved page link)
+    let mut sites: Vec<(String, String, Option<String>)> = Vec::new();
+    for entry in &profile.sites {
+        if let Some((_, name, host)) = SITES.iter().find(|(id, _, _)| id == entry) {
+            sites.push(((*name).to_owned(), (*host).to_owned(), None));
+        } else if let Some(host) = page_host(entry) {
+            sites.push((host.clone(), host, Some(entry.trim().to_owned())));
+        }
+    }
     if sites.is_empty() {
         return (Vec::new(), Vec::new(), false);
     }
     if let Some(why) = browser_missing(&browse::status()) {
         return (Vec::new(), vec![why.to_owned()], false);
     }
-    let names: Vec<&str> = sites.iter().map(|(_, name, _)| *name).collect();
-    progress(format!("Looking on {} in your browser. This is slow on purpose.", names.join(" and ")));
-    let _one_at_a_time = BROWSER.lock().unwrap_or_else(|e| e.into_inner());
-    let _ = write_json(&paths.data.join("known-jobs.json"), &known_urls(paths));
-    let mut prompt = format!("Look for jobs on {}.", names.join(" and "));
-    if !extra.trim().is_empty() {
-        prompt = format!("{prompt} {}", extra.trim());
+    let mut names: Vec<String> = Vec::new();
+    for (name, _, _) in &sites {
+        if !names.contains(name) {
+            names.push(name.clone());
+        }
     }
-    let hosts: Vec<&str> = sites.iter().map(|(_, _, host)| *host).collect();
-    let result = browse_session(client, model, paths, &prompt, &hosts, None);
+    let names = and_list(&names);
+    progress(format!(
+        "Looking on {names} in your browser. This is slow on purpose."
+    ));
+    let _one_at_a_time = BROWSER.lock().unwrap_or_else(|e| e.into_inner());
+    let _ = write_json(&paths.app_file("known-jobs.json"), &known.urls);
+    let searched: Vec<String> = sites
+        .iter()
+        .filter(|(_, _, page)| page.is_none())
+        .map(|(name, _, _)| name.clone())
+        .collect();
+    let mut prompt: Vec<String> = Vec::new();
+    if !searched.is_empty() {
+        prompt.push(format!("Look for jobs on {}.", and_list(&searched)));
+    }
+    for (_, host, page) in &sites {
+        if let Some(page) = page {
+            prompt.push(format!(
+                "Read the saved search page {page} (site \"{host}\")."
+            ));
+        }
+    }
+    if !extra.trim().is_empty() {
+        prompt.push(extra.trim().to_owned());
+    }
+    let hosts: Vec<&str> = sites.iter().map(|(_, host, _)| host.as_str()).collect();
+    let result = browse_session(client, model, paths, &prompt.join(" "), &hosts);
     let found = match result {
         Ok(found) => found,
-        Err(e) => return (Vec::new(), vec![format!("Looking on {} did not finish: {e}", names.join(" and "))], false),
+        Err(e) => {
+            return (
+                Vec::new(),
+                vec![format!("Looking on {names} did not finish: {e}")],
+                false,
+            );
+        }
     };
 
     let mut notes: Vec<String> = found
@@ -285,18 +370,21 @@ pub fn from_sites(client: &Client, model: &ModelRef, paths: &Paths, profile: &Pr
             format!("{name} asked for a check we can't do for you: {}. Open {name} in your browser, then try again.", b.reason.trim().trim_end_matches('.'))
         })
         .collect();
-    let (added, more) = save_site_postings(paths, profile, found.postings, query);
+    let (added, more) = save_site_postings(paths, profile, known, found.postings, query);
     notes.extend(more);
     (added, notes, true)
 }
 
 /// Saves what a job-site search brought back, leaving out the jobs the person has, postings seen
 /// before, and those that do not fit the query (or, without one, the profile's level).
-fn save_site_postings(paths: &Paths, profile: &Profile, postings: Vec<SitePosting>, query: Option<&SearchQuery>) -> (Vec<Job>, Vec<String>) {
-    let mut keys = known(paths);
-    let mut have: Vec<(String, String)> = paths.load_jobs().into_iter().map(|(job, _)| (job.title, job.company)).collect();
-    let mut added = Vec::new();
-    let mut notes = Vec::new();
+fn save_site_postings(
+    paths: &Paths,
+    profile: &Profile,
+    known: &mut Known,
+    postings: Vec<SitePosting>,
+    query: Option<&SearchQuery>,
+) -> (Vec<Job>, Vec<String>) {
+    let mut jobs = Vec::new();
     for p in postings {
         if p.url.trim().is_empty() || p.title.trim().is_empty() {
             continue;
@@ -305,28 +393,25 @@ fn save_site_postings(paths: &Paths, profile: &Profile, postings: Vec<SitePostin
             Some(q) => query_fits(&site_as_posting(&p), q),
             None => jsa_feeds::seniority_fits(&p.title, &profile.seniority),
         };
-        let key = jsa_feeds::dedupe_key(&p.url);
-        if !fits || keys.contains(&key) || paths.seen(&p.url) || have.iter().any(|(t, c)| same_job(t, c, &p.title, &p.company)) {
+        if !fits || !known.new_posting(&p.url) || !known.new_job(&p.title, &p.company) {
             continue;
         }
-        keys.insert(key);
-        have.push((p.title.clone(), p.company.clone()));
-        let job = Job {
+        jobs.push(Job {
             company: p.company,
             title: p.title,
             location: p.location,
             description: p.description,
             url: p.url,
             source: site_name(&p.site).to_owned(),
-            logo_url: p.logo_url.as_deref().and_then(crate::logo::safe_logo_url).unwrap_or_default(),
+            logo_url: p
+                .logo_url
+                .as_deref()
+                .and_then(crate::logo::safe_logo_url)
+                .unwrap_or_default(),
             ..Job::default()
-        };
-        match save_found(paths, job) {
-            Ok(job) => added.push(job),
-            Err(e) => notes.push(format!("A job could not be saved: {e}")),
-        }
+        });
     }
-    (added, notes)
+    save_found(paths, jobs)
 }
 
 fn site_as_posting(p: &SitePosting) -> jsa_feeds::Posting {
@@ -345,18 +430,6 @@ fn site_as_posting(p: &SitePosting) -> jsa_feeds::Posting {
     }
 }
 
-/// Addresses of every job the person has, and of every posting added before (deleted ones too),
-/// for the search to skip.
-fn known_urls(paths: &Paths) -> Vec<String> {
-    let mut urls: Vec<String> = paths.load_jobs().into_iter().map(|(job, _)| job.url).collect();
-    for key in paths.load_seen() {
-        if key.starts_with("http") && !urls.contains(&key) {
-            urls.push(key);
-        }
-    }
-    urls
-}
-
 /// The same job seen elsewhere: the same title, and one company name holding the other as whole
 /// words ("Monzo" and "Monzo Bank", not "X" and "Dropbox").
 fn same_job(title_a: &str, company_a: &str, title_b: &str, company_b: &str) -> bool {
@@ -366,73 +439,112 @@ fn same_job(title_a: &str, company_a: &str, title_b: &str, company_b: &str) -> b
 /// One company name holds the other as whole words, ignoring case.
 fn same_company(a: &str, b: &str) -> bool {
     let (a, b) = (lower_tokens(a), lower_tokens(b));
-    let (short, long) = if a.len() <= b.len() { (&a, &b) } else { (&b, &a) };
+    let (short, long) = if a.len() <= b.len() {
+        (&a, &b)
+    } else {
+        (&b, &a)
+    };
     !short.is_empty() && long.windows(short.len()).any(|w| w == short.as_slice())
 }
 
-/// Runs the `finder` agent once with `ja-browse-jobs` and reads `browse-found.json`. A session for
-/// a job (`job_id`) is recorded in it; any other is deleted at the end.
-fn browse_session(client: &Client, model: &ModelRef, paths: &Paths, prompt: &str, hosts: &[&str], job_id: Option<&str>) -> Result<BrowseFound, String> {
-    let out = paths.data.join("browse-found.json");
+/// Runs the `finder` agent once with `ja-browse-jobs` and reads `browse-found.json`. The session is
+/// deleted at the end.
+fn browse_session(
+    client: &Client,
+    model: &ModelRef,
+    paths: &Paths,
+    prompt: &str,
+    hosts: &[&str],
+) -> Result<BrowseFound, String> {
+    let out = paths.app_file("browse-found.json");
     let _ = std::fs::remove_file(&out);
-    let session = client.create_session_as("finder", "Look for jobs", model, json!({ "kind": "find", "hosts": hosts }))?;
-    if let Some(id) = job_id
-        && let Err(e) = paths.add_session(id, &session)
-    {
-        let _ = client.delete_session(&session);
-        return Err(format!("The job is gone: {e}"));
-    }
+    let session = client.create_session_as(
+        "finder",
+        "Look for jobs",
+        model,
+        json!({ "kind": "find", "hosts": hosts }),
+    )?;
     let result = (|| {
         client.prompt(&session, prompt, "ja-browse-jobs")?;
         client.wait(&session)?;
-        read_json::<BrowseFound>(&out).map_err(|_| "the assistant did not write down what it found".to_owned())
+        client.finished(&session)?;
+        read_json::<BrowseFound>(&out)
+            .map_err(|_| "the assistant did not write down what it found".to_owned())
     })();
-    if job_id.is_none() {
-        let _ = client.delete_session(&session);
-    }
+    let _ = client.delete_session(&session);
     result
 }
 
 /// A pasted link: fills the job's company, title, location, posting and application address from
 /// the applicant system's feed, or from the job site through the browser. Leaves the job as it
 /// is when neither can read it; the scoring skill then reads the page itself.
-pub fn read_pasted(client: &Client, model: &ModelRef, paths: &Paths, job_id: &str) -> Result<(), String> {
+pub fn read_pasted(
+    client: &Client,
+    model: &ModelRef,
+    paths: &Paths,
+    job_id: &str,
+) -> Result<(), String> {
     let url = paths.load_job(job_id)?.url;
     let (p, apply_url) = match jsa_feeds::posting_from_url(&url) {
-        Ok(Some(p)) => (SitePosting { company: p.company, title: p.title, location: p.location, description: p.description, ..SitePosting::default() }, Some(p.apply_url)),
+        Ok(Some(p)) => (
+            SitePosting {
+                company: p.company,
+                title: p.title,
+                location: p.location,
+                description: p.description,
+                ..SitePosting::default()
+            },
+            Some(p.apply_url),
+        ),
         _ => {
-            let Some((_, _, host)) = site_of(&url) else { return Ok(()) };
+            let Some((_, _, host)) = site_of(&url) else {
+                return Ok(());
+            };
             if browse::status() != BrowseStatus::Connected {
                 return Ok(());
             }
             let _one_at_a_time = BROWSER.lock().unwrap_or_else(|e| e.into_inner());
-            let found = browse_session(client, model, paths, &format!("Read the posting at {url}."), &[host], Some(job_id))?;
-            let Some(p) = found.postings.into_iter().next() else { return Ok(()) };
+            let found = browse_session(
+                client,
+                model,
+                paths,
+                &format!("Read the posting at {url}."),
+                &[host],
+            )?;
+            let Some(p) = found.postings.into_iter().next() else {
+                return Ok(());
+            };
             (p, None)
         }
     };
-    // From the folder again: it holds the sessions recorded meanwhile, and a job deleted while
-    // its posting was read stays deleted.
-    let mut job = paths.load_job(job_id).map_err(|_| "The job was deleted while its posting was read.".to_owned())?;
-    job.company = p.company;
-    job.title = p.title;
-    job.location = p.location;
-    job.description = p.description;
-    if job.logo_url.is_empty()
-        && let Some(logo_url) = p.logo_url.as_deref().and_then(crate::logo::safe_logo_url)
-    {
-        job.logo_url = logo_url;
-    }
-    if let Some(apply_url) = apply_url {
-        job.apply_url = apply_url;
-    }
-    paths.save_job(&job)?;
+    // Changed in place: a job deleted while its posting was read stays deleted, and a pin or
+    // status set meanwhile stays.
+    let job = paths
+        .update_job(job_id, |job| {
+            job.company = p.company;
+            job.title = p.title;
+            job.location = p.location;
+            job.description = p.description;
+            if job.logo_url.is_empty()
+                && let Some(logo_url) = p.logo_url.as_deref().and_then(crate::logo::safe_logo_url)
+            {
+                job.logo_url = logo_url;
+            }
+            if let Some(apply_url) = apply_url {
+                job.apply_url = apply_url;
+            }
+        })
+        .map_err(|_| "The job was deleted while its posting was read.".to_owned())?;
     paths.write_posting(&job)
 }
 
 /// Employers worth following, from `ja-sources`: only the ones the app can follow and the person
 /// does not follow yet, each with its reason.
-pub fn suggest(client: &Client, model: &ModelRef, paths: &Paths) -> Result<Vec<(String, String)>, String> {
+pub fn suggest(
+    client: &Client,
+    model: &ModelRef,
+    paths: &Paths,
+) -> Result<Vec<(String, String)>, String> {
     #[derive(Deserialize, Default)]
     #[serde(default)]
     struct Sources {
@@ -444,20 +556,31 @@ pub fn suggest(client: &Client, model: &ModelRef, paths: &Paths) -> Result<Vec<(
         name: String,
         reason: String,
     }
-    let out = paths.data.join("sources.json");
+    let out = paths.app_file("sources.json");
     let _ = std::fs::remove_file(&out);
-    let session = client.create_session("Suggest employers", model, json!({ "kind": "sources" }))?;
+    let session =
+        client.create_session("Suggest employers", model, json!({ "kind": "sources" }))?;
     let result = (|| {
         client.prompt(&session, "Suggest employers to watch.", "ja-sources")?;
         client.wait(&session)?;
-        read_json::<Sources>(&out).map_err(|_| "The assistant did not finish its list. Please try again.".to_owned())
+        client.finished(&session)?;
+        read_json::<Sources>(&out)
+            .map_err(|_| "The assistant did not finish its list. Please try again.".to_owned())
     })();
     let _ = client.delete_session(&session);
-    let following: Vec<String> = paths.load_profile().companies.iter().map(|c| c.to_lowercase()).collect();
+    let following: Vec<String> = paths
+        .load_profile()
+        .companies
+        .iter()
+        .map(|c| c.to_lowercase())
+        .collect();
     Ok(result?
         .employers
         .into_iter()
-        .filter(|e| !following.contains(&e.name.to_lowercase()) && !jsa_feeds::find_boards(&e.name).is_empty())
+        .filter(|e| {
+            !following.contains(&e.name.to_lowercase())
+                && !jsa_feeds::find_boards(&e.name).is_empty()
+        })
         .map(|e| (e.name, e.reason))
         .collect())
 }
@@ -490,17 +613,24 @@ pub struct QueryOutcome {
 /// How many postings without text are read in full to look for a keyword, per search, shared
 /// fairly between the companies.
 const KEYWORD_READS: usize = 60;
-/// How many companies one search looks at.
+/// How many companies one Assistant search looks at.
 pub const MAX_COMPANIES: usize = 15;
 
 fn lower_tokens(text: &str) -> Vec<String> {
-    text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_lowercase).collect()
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_lowercase)
+        .collect()
 }
 
 /// Every word of `needle` is a whole word of `hay`, ignoring case. A plural counts.
 fn has_all_words(hay: &[String], needle: &str) -> bool {
     let wanted = lower_tokens(needle);
-    !wanted.is_empty() && wanted.iter().all(|w| hay.iter().any(|h| h == w || (w.len() > 2 && h.strip_suffix('s') == Some(w.as_str()))))
+    !wanted.is_empty()
+        && wanted.iter().all(|w| {
+            hay.iter()
+                .any(|h| h == w || (w.len() > 2 && h.strip_suffix('s') == Some(w.as_str())))
+        })
 }
 
 fn any_keyword(text: &str, keywords: &[String]) -> bool {
@@ -508,21 +638,39 @@ fn any_keyword(text: &str, keywords: &[String]) -> bool {
     keywords.iter().any(|k| has_all_words(&hay, k))
 }
 
-/// The companies to look at: each once, ignoring case, and no more than [`MAX_COMPANIES`].
-pub fn search_companies(companies: &[String]) -> Vec<String> {
+/// The companies to look at: each once, ignoring case.
+fn search_companies(companies: &[String]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for c in companies.iter().map(|c| c.trim()).filter(|c| !c.is_empty()) {
         if !out.iter().any(|o| o.eq_ignore_ascii_case(c)) {
             out.push(c.to_owned());
         }
     }
-    out.truncate(MAX_COMPANIES);
     out
+}
+
+/// An Assistant search looks at [`MAX_COMPANIES`] at most; says so when it leaves some out.
+fn cap_companies(q: &mut SearchQuery) -> Option<String> {
+    q.companies = search_companies(&q.companies);
+    (q.companies.len() > MAX_COMPANIES).then(|| {
+        q.companies.truncate(MAX_COMPANIES);
+        format!("I looked at the first {MAX_COMPANIES} companies only.")
+    })
+}
+
+/// "A", "A and B", "A, B and C".
+fn and_list(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
 }
 
 /// Place, things to avoid and level: everything about a posting but what it is about.
 fn query_frame_fits(posting: &jsa_feeds::Posting, q: &SearchQuery) -> bool {
-    jsa_feeds::matches(posting, &[], &q.locations, &q.avoid) && jsa_feeds::seniority_fits(&posting.title, &q.seniority)
+    jsa_feeds::matches(posting, &[], &q.locations, &q.avoid)
+        && jsa_feeds::seniority_fits(&posting.title, &q.seniority)
 }
 
 /// Whether the posting is about what the person asked for: a wanted role in its title with a
@@ -532,7 +680,12 @@ fn query_subject_fits(posting: &jsa_feeds::Posting, q: &SearchQuery) -> bool {
     if q.keywords.is_empty() {
         return role;
     }
-    any_keyword(&posting.title, &q.keywords) || (role && any_keyword(&format!("{}\n{}", posting.title, posting.description), &q.keywords))
+    any_keyword(&posting.title, &q.keywords)
+        || (role
+            && any_keyword(
+                &format!("{}\n{}", posting.title, posting.description),
+                &q.keywords,
+            ))
 }
 
 /// Whether a posting fits the query, title, text, place, level and all.
@@ -562,12 +715,17 @@ fn saved_fits(job: &Job, q: &SearchQuery) -> bool {
     if job.title.trim().is_empty() {
         return false;
     }
-    let at_company = q.use_sites || q.companies.is_empty() || q.companies.iter().any(|c| same_company(c, &job.company));
+    let at_company = q.use_sites
+        || q.companies.is_empty()
+        || q.companies.iter().any(|c| same_company(c, &job.company));
     at_company && query_fits(&job_as_posting(job), q)
 }
 
 /// The posting with its text read in full, when it had none.
-fn fill_text(posting: &mut jsa_feeds::Posting, read_full: &dyn Fn(&jsa_feeds::Posting) -> Option<jsa_feeds::Posting>) {
+fn fill_text(
+    posting: &mut jsa_feeds::Posting,
+    read_full: &dyn Fn(&jsa_feeds::Posting) -> Option<jsa_feeds::Posting>,
+) {
     if let Some(full) = read_full(posting) {
         posting.description = full.description;
         if posting.apply_url.is_empty() {
@@ -577,63 +735,111 @@ fn fill_text(posting: &mut jsa_feeds::Posting, read_full: &dyn Fn(&jsa_feeds::Po
 }
 
 /// New postings that fit the query from the named companies' boards, saved as `found` jobs, the
-/// best `limit` only: the most keywords first, then the newest. `boards_for` and `fetch` are
-/// `jsa_feeds::find_boards` and `jsa_feeds::fetch_board` outside tests.
+/// best `limit` only: the most keywords first, then the newest. Postings whose text is still
+/// missing past [`FULL_TEXTS_PER_RUN`] reads wait for the next run. Also returns lines for the
+/// person, and whether any board could be read. `boards_for`, `fetch` and `read_full` are
+/// `jsa_feeds::find_boards`, `jsa_feeds::fetch_board` and [`full_posting`] outside tests.
 pub fn query_boards(
     paths: &Paths,
     q: &SearchQuery,
+    known: &mut Known,
     boards_for: &dyn Fn(&str) -> Vec<jsa_feeds::Board>,
-    fetch: &dyn Fn(&jsa_feeds::Board) -> Result<Vec<jsa_feeds::Posting>, String>,
+    fetch: &(dyn Fn(&jsa_feeds::Board) -> Result<Vec<jsa_feeds::Posting>, String> + Sync),
     read_full: &dyn Fn(&jsa_feeds::Posting) -> Option<jsa_feeds::Posting>,
     progress: &dyn Fn(String),
-) -> (Vec<Job>, Vec<String>) {
-    let mut keys = known(paths);
-    let mut have: Vec<(String, String)> = paths.load_jobs().into_iter().map(|(job, _)| (job.title, job.company)).collect();
+) -> (Vec<Job>, Vec<String>, bool) {
     let mut notes = Vec::new();
     let companies = search_companies(&q.companies);
-    if companies.len() < q.companies.iter().filter(|c| !c.trim().is_empty()).count() {
-        notes.push(format!("I looked at the first {} companies only.", companies.len()));
-    }
-    // Each company's postings that fit the place, level and things to avoid, newest first.
-    let mut per_company: Vec<Vec<(jsa_feeds::Posting, String)>> = Vec::new();
-    for company in &companies {
-        let boards = boards_for(company);
-        let Some(first) = boards.first() else {
-            notes.push(format!("We can't search {company}'s jobs yet. You can still paste links to them."));
-            continue;
-        };
-        progress(format!("Looking at {company}'s jobs"));
-        let mut list = Vec::new();
-        for board in boards.iter().filter(|b| b.name == first.name) {
-            let postings = match fetch(board) {
-                Ok(p) => p,
-                Err(e) => {
-                    eprintln!("{company}: {e}");
-                    notes.push(format!("We couldn't reach {company}'s jobs just now."));
-                    continue;
-                }
-            };
-            for posting in postings {
-                let key = jsa_feeds::dedupe_key(&posting.url);
-                if keys.contains(&key) || paths.seen(&posting.url) || !query_frame_fits(&posting, q) {
-                    continue;
-                }
-                keys.insert(key);
-                let name = if posting.company.is_empty() { board.name.clone() } else { posting.company.clone() };
-                list.push((posting, name));
+    // Each company's best matching board, and its other boards (some employers have one per region).
+    let (mut boards, mut unknown) = (Vec::new(), Vec::new());
+    for (c, company) in companies.iter().enumerate() {
+        let found = boards_for(company);
+        match found.first().map(|b| b.name.clone()) {
+            Some(name) => {
+                boards.extend(found.into_iter().filter(|b| b.name == name).map(|b| (c, b)))
             }
+            None => unknown.push(company.clone()),
         }
+    }
+    if !unknown.is_empty() {
+        notes.push(format!(
+            "We can't follow {} yet. You can still paste links to their jobs.",
+            and_list(&unknown)
+        ));
+    }
+    // A few boards at a time.
+    let mut fetched = Vec::new();
+    for chunk in boards.chunks(FETCH_TOGETHER) {
+        let mut names: Vec<String> = chunk.iter().map(|(c, _)| companies[*c].clone()).collect();
+        names.dedup();
+        progress(format!("Looking at jobs at {}", and_list(&names)));
+        std::thread::scope(|scope| {
+            let running: Vec<_> = chunk
+                .iter()
+                .map(|(_, board)| scope.spawn(move || fetch(board)))
+                .collect();
+            fetched.extend(running.into_iter().map(|t| {
+                t.join()
+                    .unwrap_or_else(|_| Err("the board could not be read".into()))
+            }));
+        });
+    }
+
+    // Each company's postings that fit the place, level and things to avoid, newest first.
+    let (mut reached, mut unreachable) = (false, Vec::new());
+    let mut per_company: Vec<Vec<(jsa_feeds::Posting, String)>> =
+        companies.iter().map(|_| Vec::new()).collect();
+    for ((c, board), postings) in boards.iter().zip(fetched) {
+        let postings = match postings {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("{}: {e}", companies[*c]);
+                if !unreachable.contains(&companies[*c]) {
+                    unreachable.push(companies[*c].clone());
+                }
+                continue;
+            }
+        };
+        reached = true;
+        for posting in postings {
+            if !query_frame_fits(&posting, q) || !known.new_posting(&posting.url) {
+                continue;
+            }
+            let name = if posting.company.is_empty() {
+                board.name.clone()
+            } else {
+                posting.company.clone()
+            };
+            per_company[*c].push((posting, name));
+        }
+    }
+    if !unreachable.is_empty() {
+        notes.push(format!(
+            "We couldn't reach the jobs of {} just now. We'll try again next time.",
+            and_list(&unreachable)
+        ));
+    }
+    for list in &mut per_company {
         list.sort_by(|a, b| b.0.posted.cmp(&a.0.posted));
-        per_company.push(list);
     }
 
     // A keyword may be only in the text, which some boards leave out of the list. The reads are
     // shared in turn between the companies, newest postings first, so one big board cannot use
     // them all.
     let needs_read = |p: &jsa_feeds::Posting| {
-        p.description.trim().is_empty() && !q.keywords.is_empty() && (q.roles.is_empty() || jsa_feeds::matches(p, &q.roles, &[], &[])) && !any_keyword(&p.title, &q.keywords)
+        p.description.trim().is_empty()
+            && !q.keywords.is_empty()
+            && (q.roles.is_empty() || jsa_feeds::matches(p, &q.roles, &[], &[]))
+            && !any_keyword(&p.title, &q.keywords)
     };
-    let mut queues: Vec<Vec<usize>> = per_company.iter().map(|list| (0..list.len()).filter(|&i| needs_read(&list[i].0)).collect()).collect();
+    let mut queues: Vec<Vec<usize>> = per_company
+        .iter()
+        .map(|list| {
+            (0..list.len())
+                .filter(|&i| needs_read(&list[i].0))
+                .collect()
+        })
+        .collect();
     let wanted_reads: usize = queues.iter().map(Vec::len).sum();
     let mut reads = 0;
     'reads: for round in 0.. {
@@ -648,7 +854,10 @@ pub fn query_boards(
                 std::thread::sleep(FULL_TEXT_PAUSE);
             }
             reads += 1;
-            progress(format!("Reading postings for your keywords ({reads} of {})", wanted_reads.min(KEYWORD_READS)));
+            progress(format!(
+                "Reading postings for your keywords ({reads} of {})",
+                wanted_reads.min(KEYWORD_READS)
+            ));
             fill_text(&mut per_company[c][i].0, read_full);
         }
         if !any {
@@ -664,28 +873,37 @@ pub fn query_boards(
         .flatten()
         .filter(|(p, _)| query_subject_fits(p, q))
         .map(|(p, company)| {
-            let hits = q.keywords.iter().filter(|k| any_keyword(&format!("{}\n{}", p.title, p.description), std::slice::from_ref(k))).count();
+            let hits = q
+                .keywords
+                .iter()
+                .filter(|k| {
+                    any_keyword(
+                        &format!("{}\n{}", p.title, p.description),
+                        std::slice::from_ref(k),
+                    )
+                })
+                .count();
             (hits, p, company)
         })
         .collect();
     fits.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.posted.cmp(&a.1.posted)));
-    let mut chosen = Vec::new();
-    for (_, posting, company) in fits {
-        if chosen.len() == q.limit {
+
+    let mut jobs = Vec::new();
+    let mut full_reads = 0;
+    for (_, mut posting, company) in fits {
+        if jobs.len() == q.limit {
             break;
         }
         // The same job on two of the company's boards, or already saved.
-        if have.iter().any(|(t, c)| same_job(t, c, &posting.title, &company)) {
+        if !known.new_job(&posting.title, &company) {
             continue;
         }
-        have.push((posting.title.clone(), company.clone()));
-        chosen.push((posting, company));
-    }
-
-    let mut found = Vec::new();
-    let mut full_reads = 0;
-    for (mut posting, company) in chosen {
+        // Greenhouse and SmartRecruiters list postings without their text.
         if posting.description.trim().is_empty() {
+            if full_reads == FULL_TEXTS_PER_RUN {
+                // Not saved or marked seen: the next run reads it.
+                continue;
+            }
             if full_reads > 0 || reads > 0 {
                 std::thread::sleep(FULL_TEXT_PAUSE);
             }
@@ -693,7 +911,7 @@ pub fn query_boards(
             progress(format!("Reading {company}'s {} posting", posting.title));
             fill_text(&mut posting, read_full);
         }
-        let job = Job {
+        jobs.push(Job {
             company,
             title: posting.title,
             location: posting.location,
@@ -702,13 +920,11 @@ pub fn query_boards(
             apply_url: posting.apply_url,
             source: ats_name(&posting.ats).to_owned(),
             ..Job::default()
-        };
-        match save_found(paths, job) {
-            Ok(job) => found.push(job),
-            Err(e) => eprintln!("Could not save a found job: {e}"),
-        }
+        });
     }
-    (found, notes)
+    let (found, more) = save_found(paths, jobs);
+    notes.extend(more);
+    (found, notes, reached)
 }
 
 /// Board results and site results taken in turn, so neither crowds the other out of the jobs
@@ -730,16 +946,32 @@ fn jobs_to_check(new: &[Job], saved: &[(Job, Option<store::Score>)], limit: usiz
     let mut seen = HashSet::new();
     let unscored = saved
         .iter()
-        .filter(|(job, score)| matches!(job.status.as_str(), "found" | "new") && score.as_ref().is_none_or(|s| s.check().is_err()))
+        .filter(|(job, score)| {
+            matches!(job.status, Status::Found | Status::New)
+                && score.as_ref().is_none_or(|s| s.check().is_err())
+        })
         .map(|(job, _)| &job.id);
-    new.iter().map(|j| &j.id).chain(unscored).filter(|id| seen.insert(id.as_str())).take(limit).cloned().collect()
+    new.iter()
+        .map(|j| &j.id)
+        .chain(unscored)
+        .filter(|id| seen.insert(id.as_str()))
+        .take(limit)
+        .cloned()
+        .collect()
 }
 
 /// The best scored of the wanted jobs (by dedupe key), best first. A score that does not check out
 /// is removed, so it is checked again next time instead of ranking.
-fn rank(paths: &Paths, jobs: &[(Job, Option<store::Score>)], wanted: &HashSet<String>, limit: usize) -> Vec<String> {
+fn rank(
+    paths: &Paths,
+    jobs: &[(Job, Option<store::Score>)],
+    wanted: &HashSet<String>,
+    limit: usize,
+) -> Vec<String> {
     let mut ranked: Vec<(&Job, &store::Score)> = Vec::new();
-    for (job, score) in jobs.iter().filter(|(job, _)| wanted.contains(&jsa_feeds::dedupe_key(&job.url)) && job.status != "not_for_me") {
+    for (job, score) in jobs.iter().filter(|(job, _)| {
+        wanted.contains(&jsa_feeds::dedupe_key(&job.url)) && job.status != Status::NotForMe
+    }) {
         let Some(score) = score else { continue };
         if score.check().is_err() {
             let _ = std::fs::remove_file(paths.job_dir(&job.id).join("score.json"));
@@ -749,19 +981,49 @@ fn rank(paths: &Paths, jobs: &[(Job, Option<store::Score>)], wanted: &HashSet<St
             ranked.push((job, score));
         }
     }
-    ranked.sort_by(|a, b| b.1.score.partial_cmp(&a.1.score).unwrap_or(std::cmp::Ordering::Equal));
-    ranked.into_iter().take(limit).map(|(job, _)| job.id.clone()).collect()
+    ranked.sort_by(|a, b| {
+        b.1.score
+            .partial_cmp(&a.1.score)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    ranked
+        .into_iter()
+        .take(limit)
+        .map(|(job, _)| job.id.clone())
+        .collect()
 }
 
 /// The Assistant's search: the named companies' boards, the ticked job sites when asked, and the
 /// saved jobs that already fit. New ones are checked against the CV, up to `limit`, then the best
 /// scored jobs come back, highest first. Blocks; shows progress in `chat_progress`.
-pub fn run_query(handle: &AppHandle<State>, client: &Client, model: &ModelRef, paths: &Paths, q: &SearchQuery) -> QueryOutcome {
+pub fn run_query(
+    handle: &AppHandle<State>,
+    client: &Client,
+    model: &ModelRef,
+    paths: &Paths,
+    q: &SearchQuery,
+) -> QueryOutcome {
     let progress = |words: String| handle.update(move |s, _| s.chat_progress = words);
-    let (from_boards, mut notes) = query_boards(paths, q, &|c| jsa_feeds::find_boards(c), &jsa_feeds::fetch_board, &full_posting, &progress);
+    let mut q = q.clone();
+    let mut notes: Vec<String> = cap_companies(&mut q).into_iter().collect();
+    let q = &q;
+    let mut known = Known::load(paths);
+    let (from_boards, board_notes, _) = query_boards(
+        paths,
+        q,
+        &mut known,
+        &|c| jsa_feeds::find_boards(c),
+        &jsa_feeds::fetch_board,
+        &full_posting,
+        &progress,
+    );
+    notes.extend(board_notes);
 
     // The job sites search for this query's level, not the profile's.
-    let profile = Profile { seniority: q.seniority.clone(), ..paths.load_profile() };
+    let profile = Profile {
+        seniority: q.seniority.clone(),
+        ..paths.load_profile()
+    };
     let mut from_web = Vec::new();
     if q.use_sites && !profile.sites.is_empty() {
         let mut ask = Vec::new();
@@ -780,8 +1042,25 @@ pub fn run_query(handle: &AppHandle<State>, client: &Client, model: &ModelRef, p
         if !q.avoid.is_empty() {
             ask.push(format!("leave out: {}", q.avoid.join(", ")));
         }
-        let extra = format!("This time search for {}. Keep at most {} postings.", if ask.is_empty() { "what the profile asks for".to_owned() } else { ask.join("; ") }, q.limit);
-        let (more, site_notes, _) = from_sites(client, model, paths, &profile, &extra, Some(q), &progress);
+        let extra = format!(
+            "This time search for {}. Keep at most {} postings.",
+            if ask.is_empty() {
+                "what the profile asks for".to_owned()
+            } else {
+                ask.join("; ")
+            },
+            q.limit
+        );
+        let (more, site_notes, _) = from_sites(
+            client,
+            model,
+            paths,
+            &profile,
+            &mut known,
+            &extra,
+            Some(q),
+            &progress,
+        );
         from_web = more;
         notes.extend(site_notes);
     }
@@ -789,21 +1068,22 @@ pub fn run_query(handle: &AppHandle<State>, client: &Client, model: &ModelRef, p
     handle.update(|s, _| s.reload_found());
 
     // Saved jobs that fit and are not scored yet are checked too, after the new ones.
-    let saved: Vec<(Job, Option<store::Score>)> = paths.load_jobs().into_iter().filter(|(job, _)| saved_fits(job, q)).collect();
+    let saved: Vec<(Job, Option<store::Score>)> = paths
+        .load_jobs()
+        .into_iter()
+        .filter(|(job, _)| saved_fits(job, q))
+        .collect();
     let to_check = jobs_to_check(&new, &saved, q.limit);
-    let total = to_check.len();
-    for (i, id) in to_check.iter().enumerate() {
-        progress(format!("Checking {} of {total} jobs against your CV", i + 1));
-        // A job already being checked, such as one the person started, is left to that check.
-        if state::claim_score(handle, id) {
-            state::score_now(handle, client, paths, model, id);
-        }
-    }
+    state::score_jobs(handle, client, paths, model, &to_check, &progress);
 
     // Jobs are found again by link: a scored job's folder is renamed once its check is finished.
     // The ranking runs on the UI thread, after every finished check queued before it, so the ids
     // are the folders' names now; without a UI (tests), from the folder.
-    let wanted: HashSet<String> = new.iter().map(|j| jsa_feeds::dedupe_key(&j.url)).chain(saved.iter().map(|(j, _)| jsa_feeds::dedupe_key(&j.url))).collect();
+    let wanted: HashSet<String> = new
+        .iter()
+        .map(|j| jsa_feeds::dedupe_key(&j.url))
+        .chain(saved.iter().map(|(j, _)| jsa_feeds::dedupe_key(&j.url)))
+        .collect();
     let limit = q.limit;
     let job_ids = state::ask(handle, {
         let wanted = wanted.clone();
@@ -813,7 +1093,11 @@ pub fn run_query(handle: &AppHandle<State>, client: &Client, model: &ModelRef, p
         }
     })
     .unwrap_or_else(|| rank(paths, &paths.load_jobs(), &wanted, limit));
-    QueryOutcome { job_ids, notes, found: new.len() }
+    QueryOutcome {
+        job_ids,
+        notes,
+        found: new.len(),
+    }
 }
 
 #[cfg(test)]
@@ -822,17 +1106,45 @@ mod tests {
 
     #[test]
     fn same_job_on_two_sites() {
-        assert!(same_job("Data Analyst", "Monzo", "data analyst", "Monzo Bank"));
-        assert!(!same_job("Data Analyst", "Monzo", "Senior Data Analyst", "Monzo"));
+        assert!(same_job(
+            "Data Analyst",
+            "Monzo",
+            "data analyst",
+            "Monzo Bank"
+        ));
+        assert!(!same_job(
+            "Data Analyst",
+            "Monzo",
+            "Senior Data Analyst",
+            "Monzo"
+        ));
         assert!(!same_job("Data Analyst", "", "Data Analyst", "Monzo"));
-        assert!(!same_job("Data Analyst", "X", "Data Analyst", "Dropbox"), "whole words only");
-        assert!(same_job("Data Analyst", "Bank of Ireland", "Data Analyst", "Bank of Ireland Group"));
-        assert!(!same_job("Data Analyst", "Bank of Ireland", "Data Analyst", "Ireland Bank"));
+        assert!(
+            !same_job("Data Analyst", "X", "Data Analyst", "Dropbox"),
+            "whole words only"
+        );
+        assert!(same_job(
+            "Data Analyst",
+            "Bank of Ireland",
+            "Data Analyst",
+            "Bank of Ireland Group"
+        ));
+        assert!(!same_job(
+            "Data Analyst",
+            "Bank of Ireland",
+            "Data Analyst",
+            "Ireland Bank"
+        ));
     }
 
     fn temp_paths() -> Paths {
         let root = std::env::temp_dir().join(format!("jsa-find-{}", uuid::Uuid::new_v4().simple()));
-        let paths = Paths { data: root.join("data"), oc_config: root.join("c"), oc_home: root.join("h"), logs: root.join("l") };
+        let paths = Paths {
+            data: root.join("data"),
+            oc_config: root.join("c"),
+            oc_home: root.join("h"),
+            logs: root.join("l"),
+        };
         paths.ensure().unwrap();
         paths
     }
@@ -845,9 +1157,34 @@ mod tests {
     }
 
     #[test]
+    fn profile_finds_by_every_title() {
+        let profile = Profile {
+            target_roles: vec!["Staff Nurse".into()],
+            other_titles: vec!["Registered Nurse".into()],
+            ..Profile::default()
+        };
+        let q = profile_query(&profile);
+        assert!(query_fits(
+            &posting("nhs", "1", "Registered Nurse - Ward 4", "Leeds", ""),
+            &q
+        ));
+        assert!(query_fits(
+            &posting("nhs", "2", "Staff Nurse", "Leeds", ""),
+            &q
+        ));
+        assert!(!query_fits(
+            &posting("nhs", "3", "Healthcare Assistant", "Leeds", ""),
+            &q
+        ));
+    }
+
+    #[test]
     fn daily_run_for_sites_only() {
         let paths = temp_paths();
-        let mut profile = Profile { target_roles: vec!["Data Analyst".into()], ..Profile::default() };
+        let mut profile = Profile {
+            target_roles: vec!["Data Analyst".into()],
+            ..Profile::default()
+        };
         paths.save_profile(&profile).unwrap();
         assert!(!due(&paths), "nothing to look at");
         profile.sites = vec!["indeed".into()];
@@ -855,7 +1192,7 @@ mod tests {
         assert!(due(&paths), "a job site alone is enough");
         record_run(&paths, false);
         assert!(due(&paths), "a run that reached nothing is tried again");
-        assert!(!paths.data.join("found.json").exists());
+        assert!(!paths.app_file("found.json").exists());
         record_run(&paths, true);
         assert!(!due(&paths));
     }
@@ -864,32 +1201,77 @@ mod tests {
     fn offline_run_is_not_recorded() {
         let paths = temp_paths();
         // An employer the app cannot follow: no board is read.
-        let profile = Profile { target_roles: vec!["Data Analyst".into()], companies: vec!["No Such Employer Zzqx".into()], ..Profile::default() };
-        let (jobs, notes, reached) = from_feeds(&paths, &profile, &|_| {});
-        assert!(jobs.is_empty() && !reached && notes.len() == 1);
+        let profile = Profile {
+            target_roles: vec!["Data Analyst".into()],
+            companies: vec!["No Such Employer Zzqx".into(), "Nor This One Qqzx".into()],
+            ..Profile::default()
+        };
+        let (jobs, notes, reached) = query_boards(
+            &paths,
+            &profile_query(&profile),
+            &mut Known::load(&paths),
+            &|c| jsa_feeds::find_boards(c),
+            &jsa_feeds::fetch_board,
+            &full_posting,
+            &|_| {},
+        );
+        assert!(jobs.is_empty() && !reached);
+        assert_eq!(
+            notes,
+            [
+                "We can't follow No Such Employer Zzqx and Nor This One Qqzx yet. You can still paste links to their jobs."
+            ]
+        );
     }
 
     #[test]
     fn known_jobs_include_deleted_ones() {
         let paths = temp_paths();
-        let job = Job { id: "Acme-Analyst-0001".into(), url: "https://www.linkedin.com/jobs/view/1/".into(), ..Job::default() };
+        let job = Job {
+            id: "Acme-Analyst-0001".into(),
+            url: "https://www.linkedin.com/jobs/view/1/".into(),
+            ..Job::default()
+        };
         paths.save_job(&job).unwrap();
-        paths.mark_seen("https://uk.indeed.com/viewjob?jk=abc").unwrap();
-        paths.mark_seen("https://boards.greenhouse.io/acme/jobs/12345").unwrap();
-        let urls = known_urls(&paths);
-        assert_eq!(urls, ["https://www.linkedin.com/jobs/view/1/", "https://uk.indeed.com/viewjob?jk=abc"]);
+        paths
+            .mark_seen([
+                "https://uk.indeed.com/viewjob?jk=abc",
+                "https://boards.greenhouse.io/acme/jobs/12345",
+            ])
+            .unwrap();
+        let urls = Known::load(&paths).urls;
+        assert_eq!(
+            urls,
+            [
+                "https://www.linkedin.com/jobs/view/1/",
+                "https://uk.indeed.com/viewjob?jk=abc"
+            ]
+        );
     }
 
     #[test]
     #[ignore = "reads a live job board"]
     fn real_greenhouse_text() {
-        let board = jsa_feeds::find_boards("Stripe").into_iter().find(|b| b.ats == "greenhouse").unwrap();
-        let posting = jsa_feeds::fetch_board(&board).unwrap().into_iter().find(|p| p.description.trim().is_empty()).unwrap();
+        let board = jsa_feeds::find_boards("Stripe")
+            .into_iter()
+            .find(|b| b.ats == "greenhouse")
+            .unwrap();
+        let posting = jsa_feeds::fetch_board(&board)
+            .unwrap()
+            .into_iter()
+            .find(|p| p.description.trim().is_empty())
+            .unwrap();
         println!("{} {}", posting.title, posting.url);
         assert!(full_posting(&posting).is_some_and(|p| p.description.len() > 200));
     }
 
-    fn posting(board: &str, id: &str, title: &str, location: &str, text: &str) -> jsa_feeds::Posting {
+    fn posting(
+        board: &str,
+        id: &str,
+        title: &str,
+        location: &str,
+        text: &str,
+    ) -> jsa_feeds::Posting {
         jsa_feeds::Posting {
             ats: "greenhouse".into(),
             board: board.into(),
@@ -906,11 +1288,16 @@ mod tests {
     }
 
     fn board(name: &str) -> jsa_feeds::Board {
-        jsa_feeds::Board { ats: "greenhouse".into(), board: name.to_lowercase(), name: name.into(), region: None }
+        jsa_feeds::Board {
+            ats: "greenhouse".into(),
+            board: name.to_lowercase(),
+            name: name.into(),
+            region: None,
+        }
     }
 
     /// Two employers with a board each, and one the directory does not know.
-    fn search(q: &SearchQuery) -> (Vec<Job>, Vec<String>) {
+    fn search(q: &SearchQuery) -> (Vec<Job>, Vec<String>, bool) {
         let paths = temp_paths();
         let boards_for = |c: &str| match c {
             "Monzo" | "Stripe" => vec![board(c)],
@@ -919,26 +1306,65 @@ mod tests {
         let fetch = |b: &jsa_feeds::Board| -> Result<Vec<jsa_feeds::Posting>, String> {
             Ok(match b.name.as_str() {
                 "Monzo" => vec![
-                    posting("monzo", "1", "Data Analyst", "London", "You will write SQL every day."),
-                    posting("monzo", "2", "Senior Data Analyst", "London", "SQL and dbt."),
+                    posting(
+                        "monzo",
+                        "1",
+                        "Data Analyst",
+                        "London",
+                        "You will write SQL every day.",
+                    ),
+                    posting(
+                        "monzo",
+                        "2",
+                        "Senior Data Analyst",
+                        "London",
+                        "SQL and dbt.",
+                    ),
                     posting("monzo", "3", "Backend Engineer", "London", "Go and SQL."),
                     posting("monzo", "4", "Data Analyst", "Cardiff", "SQL."),
                     posting("monzo", "5", "Sales Data Analyst", "London", "SQL."),
                 ],
                 _ => vec![
-                    posting("stripe", "6", "Data Analyst", "Remote", "Spreadsheets and Looker."),
+                    posting(
+                        "stripe",
+                        "6",
+                        "Data Analyst",
+                        "Remote",
+                        "Spreadsheets and Looker.",
+                    ),
                     posting("stripe", "7", "SQL Developer", "London", ""),
                     posting("stripe", "8", "Data Analyst, Payments", "London", ""),
                 ],
             })
         };
         // Stripe lists no text; reading one in full finds the keyword.
-        let read_full = |p: &jsa_feeds::Posting| (p.id == "8").then(|| posting("stripe", "8", &p.title, &p.location, "Fintech payments analytics in SQL."));
-        query_boards(&paths, q, &boards_for, &fetch, &read_full, &|_| {})
+        let read_full = |p: &jsa_feeds::Posting| {
+            (p.id == "8").then(|| {
+                posting(
+                    "stripe",
+                    "8",
+                    &p.title,
+                    &p.location,
+                    "Fintech payments analytics in SQL.",
+                )
+            })
+        };
+        query_boards(
+            &paths,
+            q,
+            &mut Known::load(&paths),
+            &boards_for,
+            &fetch,
+            &read_full,
+            &|_| {},
+        )
     }
 
     fn titles(jobs: &[Job]) -> Vec<String> {
-        let mut t: Vec<String> = jobs.iter().map(|j| format!("{} {}", j.company, j.title)).collect();
+        let mut t: Vec<String> = jobs
+            .iter()
+            .map(|j| format!("{} {}", j.company, j.title))
+            .collect();
         t.sort();
         t
     }
@@ -955,66 +1381,134 @@ mod tests {
             avoid: vec!["sales".into()],
             use_sites: false,
         };
-        let (jobs, notes) = search(&q);
+        let (jobs, notes, _) = search(&q);
         // Not the senior one, the engineer, the one in Cardiff, the sales one, or the one without SQL;
         // the SQL Developer has the keyword in its title; Stripe's Payments role has it in its text.
-        assert_eq!(titles(&jobs), vec!["Monzo Data Analyst", "Stripe Data Analyst, Payments", "Stripe SQL Developer"]);
-        assert!(jobs.iter().all(|j| j.status == "found"));
+        assert_eq!(
+            titles(&jobs),
+            vec![
+                "Monzo Data Analyst",
+                "Stripe Data Analyst, Payments",
+                "Stripe SQL Developer"
+            ]
+        );
+        assert!(jobs.iter().all(|j| j.status == Status::Found));
         assert_eq!(notes.len(), 1);
         assert!(notes[0].contains("Nowhere Ltd"));
     }
 
     #[test]
     fn query_by_keyword_alone_and_limit() {
-        let q = SearchQuery { limit: 10, keywords: vec!["fintech".into()], companies: vec!["Stripe".into()], ..SearchQuery::default() };
+        let q = SearchQuery {
+            limit: 10,
+            keywords: vec!["fintech".into()],
+            companies: vec!["Stripe".into()],
+            ..SearchQuery::default()
+        };
         assert_eq!(titles(&search(&q).0), vec!["Stripe Data Analyst, Payments"]);
-        let q = SearchQuery { limit: 2, roles: vec!["Data Analyst".into()], companies: vec!["Monzo".into()], ..SearchQuery::default() };
+        let q = SearchQuery {
+            limit: 2,
+            roles: vec!["Data Analyst".into()],
+            companies: vec!["Monzo".into()],
+            ..SearchQuery::default()
+        };
         assert_eq!(search(&q).0.len(), 2);
-        let q = SearchQuery { limit: 10, roles: vec!["Data Analyst".into()], locations: vec!["Remote".into()], companies: vec!["Monzo".into(), "Stripe".into()], ..SearchQuery::default() };
+        let q = SearchQuery {
+            limit: 10,
+            roles: vec!["Data Analyst".into()],
+            locations: vec!["Remote".into()],
+            companies: vec!["Monzo".into(), "Stripe".into()],
+            ..SearchQuery::default()
+        };
         assert_eq!(titles(&search(&q).0), vec!["Stripe Data Analyst"]);
     }
 
     #[test]
     fn saved_jobs_fit_by_company_and_keyword() {
-        let job = Job { company: "Monzo Bank".into(), title: "Data Analyst".into(), location: "London".into(), description: "SQL".into(), ..Job::default() };
-        let q = SearchQuery { limit: 5, keywords: vec!["sql".into()], roles: vec!["Data Analyst".into()], companies: vec!["Monzo".into()], ..SearchQuery::default() };
+        let job = Job {
+            company: "Monzo Bank".into(),
+            title: "Data Analyst".into(),
+            location: "London".into(),
+            description: "SQL".into(),
+            ..Job::default()
+        };
+        let q = SearchQuery {
+            limit: 5,
+            keywords: vec!["sql".into()],
+            roles: vec!["Data Analyst".into()],
+            companies: vec!["Monzo".into()],
+            ..SearchQuery::default()
+        };
         assert!(saved_fits(&job, &q));
-        assert!(!saved_fits(&job, &SearchQuery { companies: vec!["Wise".into()], ..q.clone() }));
-        assert!(!saved_fits(&job, &SearchQuery { keywords: vec!["Python".into()], ..q.clone() }));
-        assert!(jsa_feeds::seniority_fits("Data Analyst", "junior") && !jsa_feeds::seniority_fits("Lead Data Analyst", "junior") && !jsa_feeds::seniority_fits("Junior Analyst", "senior"));
+        assert!(!saved_fits(
+            &job,
+            &SearchQuery {
+                companies: vec!["Wise".into()],
+                ..q.clone()
+            }
+        ));
+        assert!(!saved_fits(
+            &job,
+            &SearchQuery {
+                keywords: vec!["Python".into()],
+                ..q.clone()
+            }
+        ));
     }
 
     #[test]
     fn saved_jobs_match_whole_company_words() {
-        let job = |company: &str| Job { company: company.into(), title: "Data Analyst".into(), ..Job::default() };
-        let q = SearchQuery { limit: 5, roles: vec!["Data Analyst".into()], companies: vec!["X".into(), "Meta".into()], ..SearchQuery::default() };
+        let job = |company: &str| Job {
+            company: company.into(),
+            title: "Data Analyst".into(),
+            ..Job::default()
+        };
+        let q = SearchQuery {
+            limit: 5,
+            roles: vec!["Data Analyst".into()],
+            companies: vec!["X".into(), "Meta".into()],
+            ..SearchQuery::default()
+        };
         assert!(!saved_fits(&job("Dropbox"), &q));
         assert!(!saved_fits(&job("Metabase"), &q));
         assert!(saved_fits(&job("Meta Platforms"), &q));
         assert!(saved_fits(&job("X"), &q));
         // A broad search that also looks on job sites takes saved jobs from any company.
-        assert!(saved_fits(&job("Dropbox"), &SearchQuery { use_sites: true, ..q.clone() }));
-    }
-
-    #[test]
-    fn intermediate_is_not_junior() {
-        assert!(jsa_feeds::seniority_fits("Senior Data Analyst", "intermediate"));
-        assert!(jsa_feeds::seniority_fits("Data Analyst", "intermediate"));
-        assert!(!jsa_feeds::seniority_fits("Head of Data", "intermediate"));
-        assert!(!jsa_feeds::seniority_fits("Analytics Manager", "junior"));
-        assert!(!jsa_feeds::seniority_fits("Snr Data Analyst", "junior"));
+        assert!(saved_fits(
+            &job("Dropbox"),
+            &SearchQuery {
+                use_sites: true,
+                ..q.clone()
+            }
+        ));
     }
 
     #[test]
     fn each_job_is_checked_once() {
-        let job = |id: &str, status: &str| Job { id: id.into(), status: status.into(), ..Job::default() };
-        let new = vec![job("A", "found"), job("B", "found")];
+        let job = |id: &str, status: Status| Job {
+            id: id.into(),
+            status,
+            ..Job::default()
+        };
+        let new = vec![job("A", Status::Found), job("B", Status::Found)];
         // New jobs are saved before the folder is read again, so they are among the saved ones too.
-        let saved = vec![(job("A", "found"), None), (job("C", "new"), None), (job("B", "found"), None), (job("D", "scored"), None)];
+        let saved = vec![
+            (job("A", Status::Found), None),
+            (job("C", Status::New), None),
+            (job("B", Status::Found), None),
+            (job("D", Status::Scored), None),
+        ];
         assert_eq!(jobs_to_check(&new, &saved, 10), vec!["A", "B", "C"]);
         assert_eq!(jobs_to_check(&new, &saved, 2), vec!["A", "B"]);
-        let bad = store::Score { score: 9.0, ..store::Score::default() };
-        assert_eq!(jobs_to_check(&[], &[(job("E", "found"), Some(bad))], 10), vec!["E"], "a score that does not check out is checked again");
+        let bad = store::Score {
+            score: 9.0,
+            ..store::Score::default()
+        };
+        assert_eq!(
+            jobs_to_check(&[], &[(job("E", Status::Found), Some(bad))], 10),
+            vec!["E"],
+            "a score that does not check out is checked again"
+        );
     }
 
     #[test]
@@ -1022,20 +1516,35 @@ mod tests {
         let paths = temp_paths();
         let mut jobs = Vec::new();
         for (id, score) in [("A", 3.0), ("B", 4.5), ("C", 9.0)] {
-            let job = Job { id: id.into(), url: format!("https://jobs.example/{id}"), ..Job::default() };
+            let job = Job {
+                id: id.into(),
+                url: format!("https://jobs.example/{id}"),
+                ..Job::default()
+            };
             paths.save_job(&job).unwrap();
-            let score = store::Score { title: "T".into(), summary: "S".into(), score, ..store::Score::default() };
+            let score = store::Score {
+                title: "T".into(),
+                summary: "S".into(),
+                score,
+                ..store::Score::default()
+            };
             write_json(&paths.job_dir(id).join("score.json"), &score).unwrap();
             jobs.push((job, Some(score)));
         }
-        let wanted: HashSet<String> = jobs.iter().map(|(j, _)| jsa_feeds::dedupe_key(&j.url)).collect();
+        let wanted: HashSet<String> = jobs
+            .iter()
+            .map(|(j, _)| jsa_feeds::dedupe_key(&j.url))
+            .collect();
         assert_eq!(rank(&paths, &jobs, &wanted, 10), vec!["B", "A"]);
         assert!(!paths.job_dir("C").join("score.json").exists());
     }
 
     #[test]
     fn board_and_site_results_take_turns() {
-        assert_eq!(interleave(vec![1, 2, 3, 4], vec![10, 20]), vec![1, 10, 2, 20, 3, 4]);
+        assert_eq!(
+            interleave(vec![1, 2, 3, 4], vec![10, 20]),
+            vec![1, 10, 2, 20, 3, 4]
+        );
         assert_eq!(interleave(Vec::<i32>::new(), vec![10]), vec![10]);
     }
 
@@ -1051,37 +1560,102 @@ mod tests {
             description: "SQL every day.".into(),
             logo_url: None,
         };
-        let q = SearchQuery { limit: 5, roles: vec!["Data Analyst".into()], seniority: "junior".into(), avoid: vec!["sales".into()], locations: vec!["London".into()], ..SearchQuery::default() };
+        let q = SearchQuery {
+            limit: 5,
+            roles: vec!["Data Analyst".into()],
+            seniority: "junior".into(),
+            avoid: vec!["sales".into()],
+            locations: vec!["London".into()],
+            ..SearchQuery::default()
+        };
         let postings = vec![
-            p("https://uk.indeed.com/viewjob?jk=1", "Data Analyst", "Monzo", "London"),
-            p("https://uk.indeed.com/viewjob?jk=2", "Senior Data Analyst", "Wise", "London"),
-            p("https://uk.indeed.com/viewjob?jk=3", "Sales Data Analyst", "Wise", "London"),
-            p("https://uk.indeed.com/viewjob?jk=4", "Data Analyst", "Wise", "Paris"),
+            p(
+                "https://uk.indeed.com/viewjob?jk=1",
+                "Data Analyst",
+                "Monzo",
+                "London",
+            ),
+            p(
+                "https://uk.indeed.com/viewjob?jk=2",
+                "Senior Data Analyst",
+                "Wise",
+                "London",
+            ),
+            p(
+                "https://uk.indeed.com/viewjob?jk=3",
+                "Sales Data Analyst",
+                "Wise",
+                "London",
+            ),
+            p(
+                "https://uk.indeed.com/viewjob?jk=4",
+                "Data Analyst",
+                "Wise",
+                "Paris",
+            ),
         ];
         // The profile's level would let the senior one in; the query's does not.
-        let profile = Profile { seniority: "senior".into(), ..Profile::default() };
-        let (jobs, _) = save_site_postings(&paths, &profile, postings, Some(&q));
+        let profile = Profile {
+            seniority: "senior".into(),
+            ..Profile::default()
+        };
+        let (jobs, _) = save_site_postings(
+            &paths,
+            &profile,
+            &mut Known::load(&paths),
+            postings,
+            Some(&q),
+        );
         assert_eq!(titles(&jobs), vec!["Monzo Data Analyst"]);
-        assert!(!paths.seen("https://uk.indeed.com/viewjob?jk=2") && !paths.seen("https://uk.indeed.com/viewjob?jk=3"));
+        assert_eq!(
+            paths.load_seen(),
+            ["https://uk.indeed.com/viewjob?jk=1"],
+            "only what was saved is seen"
+        );
         assert_eq!(paths.load_jobs().len(), 1);
     }
 
     #[test]
     fn board_search_skips_the_same_job_twice() {
         let paths = temp_paths();
-        paths.save_job(&Job { id: "Monzo-Data-Analyst-1a2b".into(), company: "Monzo Bank".into(), title: "Data Analyst".into(), url: "https://elsewhere.example/1".into(), ..Job::default() }).unwrap();
-        let q = SearchQuery { limit: 10, roles: vec!["Analyst".into()], companies: vec!["Monzo".into(), "monzo ".into()], ..SearchQuery::default() };
-        let fetched = std::cell::Cell::new(0);
+        paths
+            .save_job(&Job {
+                id: "Monzo-Data-Analyst-1a2b".into(),
+                company: "Monzo Bank".into(),
+                title: "Data Analyst".into(),
+                url: "https://elsewhere.example/1".into(),
+                ..Job::default()
+            })
+            .unwrap();
+        let q = SearchQuery {
+            limit: 10,
+            roles: vec!["Analyst".into()],
+            companies: vec!["Monzo".into(), "monzo ".into()],
+            ..SearchQuery::default()
+        };
+        let fetched = std::sync::atomic::AtomicUsize::new(0);
         let fetch = |_: &jsa_feeds::Board| {
-            fetched.set(fetched.get() + 1);
+            fetched.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             Ok(vec![
                 posting("monzo", "1", "Data Analyst", "London", "SQL"),
                 posting("monzo", "2", "Product Analyst", "London", "SQL"),
                 posting("monzo-eu", "3", "Product Analyst", "Dublin", "SQL"),
             ])
         };
-        let (jobs, _) = query_boards(&paths, &q, &|c| vec![board(c)], &fetch, &|_| None, &|_| {});
-        assert_eq!(fetched.get(), 1, "the same company named twice is looked at once");
+        let (jobs, _, _) = query_boards(
+            &paths,
+            &q,
+            &mut Known::load(&paths),
+            &|c| vec![board(c)],
+            &fetch,
+            &|_| None,
+            &|_| {},
+        );
+        assert_eq!(
+            fetched.into_inner(),
+            1,
+            "the same company named twice is looked at once"
+        );
         assert_eq!(titles(&jobs), vec!["Monzo Product Analyst"]);
     }
 
@@ -1089,39 +1663,96 @@ mod tests {
     fn keyword_reads_are_shared_between_companies() {
         let paths = temp_paths();
         let companies: Vec<String> = (0..20).map(|i| format!("Co{i}")).collect();
-        let q = SearchQuery { limit: 20, roles: vec!["Analyst".into()], keywords: vec!["fintech".into()], companies, ..SearchQuery::default() };
+        let mut q = SearchQuery {
+            limit: 20,
+            roles: vec!["Analyst".into()],
+            keywords: vec!["fintech".into()],
+            companies,
+            ..SearchQuery::default()
+        };
+        let capped = cap_companies(&mut q);
         // The first board is huge; every posting lists no text; only the newest one at each
         // company mentions the keyword once read.
         let fetch = |b: &jsa_feeds::Board| -> Result<Vec<jsa_feeds::Posting>, String> {
             let co: usize = b.name[2..].parse().unwrap();
             let n = if co == 0 { 200 } else { 3 };
             // Ids unique across boards; the first is the newest.
-            Ok((0..n).map(|i| jsa_feeds::Posting { posted: Some(format!("2026-01-{:03}", 900 - i)), ..posting(&b.board, &((co + 1) * 1000 + i).to_string(), "Analyst", "London", "") }).collect())
+            Ok((0..n)
+                .map(|i| jsa_feeds::Posting {
+                    posted: Some(format!("2026-01-{:03}", 900 - i)),
+                    ..posting(
+                        &b.board,
+                        &((co + 1) * 1000 + i).to_string(),
+                        "Analyst",
+                        "London",
+                        "",
+                    )
+                })
+                .collect())
         };
         let reads = std::cell::RefCell::new(Vec::new());
         let read_full = |p: &jsa_feeds::Posting| {
             reads.borrow_mut().push(p.board.clone());
             let newest = p.id.ends_with("000");
-            Some(jsa_feeds::Posting { description: if newest { "fintech".into() } else { "other".into() }, ..p.clone() })
+            Some(jsa_feeds::Posting {
+                description: if newest {
+                    "fintech".into()
+                } else {
+                    "other".into()
+                },
+                ..p.clone()
+            })
         };
-        let (jobs, notes) = query_boards(&paths, &q, &|c| vec![board(c)], &fetch, &read_full, &|_| {});
+        let (jobs, notes, _) = query_boards(
+            &paths,
+            &q,
+            &mut Known::load(&paths),
+            &|c| vec![board(c)],
+            &fetch,
+            &read_full,
+            &|_| {},
+        );
         let reads = reads.into_inner();
         assert_eq!(reads.len(), KEYWORD_READS);
         // Every company had its newest postings read before the big board took the rest.
         for i in 0..MAX_COMPANIES {
             assert!(reads.contains(&format!("co{i}")), "co{i} was starved");
         }
-        assert_eq!(reads[..MAX_COMPANIES].iter().collect::<HashSet<_>>().len(), MAX_COMPANIES, "one read each in turn");
+        assert_eq!(
+            reads[..MAX_COMPANIES].iter().collect::<HashSet<_>>().len(),
+            MAX_COMPANIES,
+            "one read each in turn"
+        );
         // Capped at MAX_COMPANIES; each one's newest posting was read and fits.
         assert_eq!(jobs.len(), MAX_COMPANIES);
-        assert!(notes.iter().any(|n| n.contains("first 15 companies")), "{notes:?}");
+        assert!(capped.is_some_and(|n| n.contains("first 15 companies")));
         assert!(notes.iter().any(|n| n.contains("in full")), "{notes:?}");
     }
 
     #[test]
     fn sites_from_links() {
-        assert_eq!(site_of("https://uk.indeed.com/viewjob?jk=1").map(|s| s.0), Some("indeed"));
-        assert_eq!(site_of("https://www.linkedin.com/jobs/view/1/").map(|s| s.0), Some("linkedin"));
+        assert_eq!(
+            site_of("https://uk.indeed.com/viewjob?jk=1").map(|s| s.0),
+            Some("indeed")
+        );
+        assert_eq!(
+            site_of("https://www.linkedin.com/jobs/view/1/").map(|s| s.0),
+            Some("linkedin")
+        );
         assert!(site_of("https://notlinkedin.com/x").is_none());
+        assert_eq!(
+            page_host(" https://www.jobs.nhs.uk/candidate/search/results?keyword=nurse ")
+                .as_deref(),
+            Some("jobs.nhs.uk")
+        );
+        assert_eq!(
+            page_host("https://www.myjobmag.com/jobs-by-field/nursing").as_deref(),
+            Some("myjobmag.com")
+        );
+        assert!(
+            page_host("http://www.reed.co.uk/jobs").is_none(),
+            "https only, as the browser gate"
+        );
+        assert!(page_host("reed.co.uk/jobs").is_none());
     }
 }

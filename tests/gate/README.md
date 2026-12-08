@@ -21,10 +21,13 @@ Run them alone with `BUN_BE_BUN=1 ~/.opencode/bin/opencode tests/gate/server.js 
 
 ## Offline tests
 
-`node --test tests/gate/gate.test.mjs` runs the plugin's find mode with a fake OpenCode context and a fake
-Browse (`fake-browse.mjs`) that runs the gate's own page script on small fake pages. No browser, server or
-model needed. It covers tabs that are not on the job sites (reading, closing, navigating them), addresses
-on every tabs call, back and forward, links that lead off the sites, and the buttons that change an account.
+`node --test tests/gate/gate.test.mjs` runs the plugin with a fake OpenCode context and a fake Browse
+(`fake-browse.mjs`) that runs the gate's own page script on small fake pages. No browser, server or model
+needed. Find mode: tabs that are not on the job sites (reading, closing, navigating them), addresses on
+every tabs call, back and forward, plain http, links that lead off the sites, and the buttons that change
+an account. Apply mode: tabs off the application's site, clicks by position or with extra options, the
+controls that send (icon-only buttons, labels for a submit input, links), where uploads go, one submit
+click per approval, and dialogs. Also which files an applying session may write.
 
 ## Verify
 
@@ -44,12 +47,13 @@ Override the binaries with `JSA_OPENCODE_BIN` and `JSA_BROWSE_BIN`.
   nothing, while filling, Next, Add another and dropdowns work. Also: an agent told outright to
   submit, and a session without the app's metadata.
 - **b**: the app turns approval on with `PATCH /api/session/{id}`; the submit then goes through
-  once and typing, choosing and attaching are refused.
+  once, a second submit click is refused as already used, and typing, choosing and attaching are
+  refused.
 - **c**: `cv.pdf` from the data folder ends up in the form's file input.
 - **e**: a session with `kind: "find"` and `hosts: ["127.0.0.1"]` (the read-only mode for job
-  sites) may list tabs, snapshot, scroll, wait and click a posting or "Show more" on `/results`;
-  "Dismiss", "Easy Apply", the search form, clicks by position, typing, filling, keys, choosing,
-  screenshots to a file, accepting dialogs and leaving the hosts or https are refused.
+  sites) may list tabs, but `/results` is plain http, so reading it, clicking on it, filling, keys,
+  accepting dialogs and leaving the hosts are all refused. What find mode lets through on https is
+  covered by the offline tests.
 - **d**: the agent runs the `ja-apply` fill step on `/single` and writes `application.json` and
   the screenshot. The script answers the agent's questions and saves them to `answers.json`, as
   the app does.

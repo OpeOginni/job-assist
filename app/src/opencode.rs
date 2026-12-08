@@ -20,7 +20,7 @@ static CONFIG: Dir = include_dir!("$CARGO_MANIFEST_DIR/../opencode-config");
 pub const AGENT: &str = "assistant";
 
 /// A model: the provider it runs on (`openai`, `openrouter`, ...) and its id there.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ModelRef {
     pub provider: String,
     pub id: String,
@@ -28,14 +28,19 @@ pub struct ModelRef {
 
 impl ModelRef {
     pub fn new(provider: &str, id: &str) -> ModelRef {
-        ModelRef { provider: provider.to_owned(), id: id.to_owned() }
+        ModelRef {
+            provider: provider.to_owned(),
+            id: id.to_owned(),
+        }
     }
 
     /// `openrouter/deepseek/deepseek-v4-pro` (the provider is before the first slash), or a bare id, which is a ChatGPT model (as `JSA_MODEL` and old
     /// settings were written).
     pub fn parse(text: &str) -> ModelRef {
         match text.split_once('/') {
-            Some((provider, id)) if !provider.is_empty() && !id.is_empty() => ModelRef::new(provider, id),
+            Some((provider, id)) if !provider.is_empty() && !id.is_empty() => {
+                ModelRef::new(provider, id)
+            }
             _ => ModelRef::new("openai", text),
         }
     }
@@ -45,7 +50,10 @@ impl ModelRef {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Connect {
     /// Sign in in the browser: OpenCode's method id, and the server to sign in to, if it asks.
-    OAuth { method: &'static str, server: Option<&'static str> },
+    OAuth {
+        method: &'static str,
+        server: Option<&'static str>,
+    },
     /// Paste an API key.
     Key,
 }
@@ -58,10 +66,29 @@ pub struct Provider {
 
 /// The AI providers the app lists models from, in the order it shows them.
 pub const PROVIDERS: &[Provider] = &[
-    Provider { id: "openai", name: "ChatGPT", connect: Connect::OAuth { method: "chatgpt-token-sharing", server: None } },
-    Provider { id: "openrouter", name: "OpenRouter", connect: Connect::Key },
-    Provider { id: "opencode", name: "OpenCode Zen", connect: Connect::Key },
-    Provider { id: "opencode-go", name: "OpenCode Go", connect: Connect::Key },
+    Provider {
+        id: "openai",
+        name: "ChatGPT",
+        connect: Connect::OAuth {
+            method: "chatgpt-token-sharing",
+            server: None,
+        },
+    },
+    Provider {
+        id: "openrouter",
+        name: "OpenRouter",
+        connect: Connect::Key,
+    },
+    Provider {
+        id: "opencode",
+        name: "OpenCode Zen",
+        connect: Connect::Key,
+    },
+    Provider {
+        id: "opencode-go",
+        name: "OpenCode Go",
+        connect: Connect::Key,
+    },
 ];
 
 /// The API-key accounts shown in Setup and Profile. One OpenCode key connects both Zen and Go.
@@ -85,7 +112,10 @@ pub fn connected_accounts(connected: &[String]) -> Vec<(&'static str, &'static s
 }
 
 pub fn key_account_name(id: &str) -> &str {
-    KEY_ACCOUNTS.iter().find(|(k, _)| *k == id).map_or_else(|| provider_name(id), |(_, name)| *name)
+    KEY_ACCOUNTS
+        .iter()
+        .find(|(k, _)| *k == id)
+        .map_or_else(|| provider_name(id), |(_, name)| *name)
 }
 
 pub fn provider(id: &str) -> Option<&'static Provider> {
@@ -126,13 +156,22 @@ pub struct Client {
     http: ureq::Agent,
     /// For calls that last as long as the assistant works: never gives up.
     patient: ureq::Agent,
+    /// Whether each model offers the reasoning variant.
+    variants: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<ModelRef, bool>>>,
 }
 
 pub fn start(paths: &Paths) -> Result<Server, String> {
-    paths.ensure().map_err(|e| format!("Could not create the app's folders: {e}"))?;
+    paths
+        .ensure()
+        .map_err(|e| format!("Could not create the app's folders: {e}"))?;
     write_config(paths)?;
-    let bin = sidecar("opencode").ok_or("The assistant's engine (OpenCode) is missing from this install.")?;
-    let password = format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple());
+    let bin = sidecar("opencode")
+        .ok_or("The assistant's engine (OpenCode) is missing from this install.")?;
+    let password = format!(
+        "{}{}",
+        uuid::Uuid::new_v4().simple(),
+        uuid::Uuid::new_v4().simple()
+    );
     let log = std::fs::File::create(paths.logs.join("opencode.log")).map_err(|e| e.to_string())?;
 
     let mut cmd = Command::new(&bin);
@@ -161,7 +200,9 @@ pub fn start(paths: &Paths) -> Result<Server, String> {
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: no console flashes up
     }
 
-    let mut child = cmd.spawn().map_err(|e| format!("Could not start the assistant's engine: {e}"))?;
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Could not start the assistant's engine: {e}"))?;
     let stdin = child.stdin.take().ok_or("no stdin")?;
     let mut stdout = BufReader::new(child.stdout.take().ok_or("no stdout")?);
     let mut first = String::new();
@@ -169,19 +210,45 @@ pub fn start(paths: &Paths) -> Result<Server, String> {
     let url = serde_json::from_str::<Value>(&first)
         .ok()
         .and_then(|v| v["url"].as_str().map(str::to_owned))
-        .ok_or_else(|| format!("The assistant's engine did not start. See {}", paths.logs.join("opencode.log").display()))?;
+        .ok_or_else(|| {
+            format!(
+                "The assistant's engine did not start. See {}",
+                paths.logs.join("opencode.log").display()
+            )
+        })?;
     // Keep reading so the server never blocks on a full pipe.
     std::thread::spawn(move || {
         let mut sink = Vec::new();
         let _ = stdout.read_to_end(&mut sink);
     });
 
-    let http: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).timeout_global(Some(Duration::from_secs(30))).build().into();
-    let patient: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
-    let auth = format!("Basic {}", base64::engine::general_purpose::STANDARD.encode(format!("opencode:{password}")));
-    let client = Client { base: url, auth, dir: paths.data.to_string_lossy().into_owned(), http, patient };
+    let http: ureq::Agent = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .timeout_global(Some(Duration::from_secs(30)))
+        .build()
+        .into();
+    let patient: ureq::Agent = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .build()
+        .into();
+    let auth = format!(
+        "Basic {}",
+        base64::engine::general_purpose::STANDARD.encode(format!("opencode:{password}"))
+    );
+    let client = Client {
+        base: url,
+        auth,
+        dir: paths.data.to_string_lossy().into_owned(),
+        http,
+        patient,
+        variants: Default::default(),
+    };
     client.warm_up()?;
-    Ok(Server { child, _stdin: stdin, client })
+    Ok(Server {
+        child,
+        _stdin: stdin,
+        client,
+    })
 }
 
 /// Settings that do not live in a file: no self-update, and nothing the agents were not given.
@@ -198,26 +265,65 @@ fn write_config(paths: &Paths) -> Result<(), String> {
     // Replace the whole folder so a skill removed from the app is removed here too.
     let _ = std::fs::remove_dir_all(&paths.oc_config);
     std::fs::create_dir_all(&paths.oc_config).map_err(|e| e.to_string())?;
-    CONFIG.extract(&paths.oc_config).map_err(|e| format!("Could not write the assistant's skills: {e}"))
+    CONFIG
+        .extract(&paths.oc_config)
+        .map_err(|e| format!("Could not write the assistant's skills: {e}"))
 }
 
 impl Client {
-    fn call(&self, method: &str, path: &str, body: Option<&Value>, wait: bool) -> Result<Value, String> {
+    fn call(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&Value>,
+        wait: bool,
+    ) -> Result<Value, String> {
         let url = format!("{}{}", self.base, path);
         let http = if wait { &self.patient } else { &self.http };
         let empty = json!({});
         let result = match method {
-            "GET" => http.get(&url).header("Authorization", &self.auth).header("x-opencode-directory", &self.dir).call(),
-            "DELETE" => http.delete(&url).header("Authorization", &self.auth).header("x-opencode-directory", &self.dir).call(),
-            "PATCH" => http.patch(&url).header("Authorization", &self.auth).header("x-opencode-directory", &self.dir).send_json(body.unwrap_or(&empty)),
-            _ => http.post(&url).header("Authorization", &self.auth).header("x-opencode-directory", &self.dir).send_json(body.unwrap_or(&empty)),
+            "GET" => http
+                .get(&url)
+                .header("Authorization", &self.auth)
+                .header("x-opencode-directory", &self.dir)
+                .call(),
+            "DELETE" => http
+                .delete(&url)
+                .header("Authorization", &self.auth)
+                .header("x-opencode-directory", &self.dir)
+                .call(),
+            "PATCH" => http
+                .patch(&url)
+                .header("Authorization", &self.auth)
+                .header("x-opencode-directory", &self.dir)
+                .send_json(body.unwrap_or(&empty)),
+            _ => http
+                .post(&url)
+                .header("Authorization", &self.auth)
+                .header("x-opencode-directory", &self.dir)
+                .send_json(body.unwrap_or(&empty)),
         };
-        let mut response = result.map_err(|e| e.to_string())?;
+        // What went wrong goes to the log; the person gets plain words.
+        let mut response = result.map_err(|e| {
+            eprintln!("{method} {path}: {e}");
+            ENGINE_GONE.to_owned()
+        })?;
         let status = response.status().as_u16();
-        let text = response.body_mut().read_to_string().map_err(|e| e.to_string())?;
-        let value = if text.trim().is_empty() { Value::Null } else { serde_json::from_str(&text).unwrap_or(Value::String(text)) };
+        let text = response.body_mut().read_to_string().map_err(|e| {
+            eprintln!("{method} {path}: {e}");
+            ENGINE_GONE.to_owned()
+        })?;
+        let value = if text.trim().is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_str(&text).unwrap_or(Value::String(text))
+        };
         if status >= 400 {
-            return Err(format!("{method} {path} failed ({status}): {value}"));
+            eprintln!("{method} {path} failed ({status}): {value}");
+            return Err(match status {
+                401 | 403 => ENGINE_GONE.to_owned(),
+                _ => "The assistant could not do that just now. Please try again.".to_owned(),
+            });
         }
         Ok(value.get("data").cloned().unwrap_or(value))
     }
@@ -239,18 +345,47 @@ impl Client {
         self.call("DELETE", path, None, false)
     }
 
-    /// Skills and agents load in the background after the first request. Wait until ours are there.
+    /// Skills, agents and plugins load in the background after the first request. Wait until ours are there. Without
+    /// the submit gate plugin nothing stops a form being sent, so the app does not start (DECISIONS.md, section 6).
     fn warm_up(&self) -> Result<(), String> {
+        const GATE: &str = "jsa.submit-gate";
         let mut last = String::new();
         for _ in 0..120 {
-            match self.get("/api/agent") {
-                Ok(agents) if agents.as_array().is_some_and(|a| a.iter().any(|x| x["id"] == AGENT || x["name"] == AGENT)) => return Ok(()),
-                Ok(_) => last = "the assistant's skills did not load".into(),
-                Err(e) => last = e,
+            match (self.get("/api/agent"), self.get("/api/plugin")) {
+                (Ok(agents), Ok(plugins)) => {
+                    let gate = plugins
+                        .as_array()
+                        .and_then(|p| p.iter().find(|x| x["id"] == GATE))
+                        .map(|g| &g["state"]);
+                    if let Some(state) = gate
+                        && state["status"] == "failed"
+                    {
+                        return Err(format!(
+                            "The check that stops forms being sent without your approval did not load: {}",
+                            state["error"]
+                                .as_str()
+                                .and_then(|e| e.lines().next())
+                                .unwrap_or("no reason given")
+                        ));
+                    }
+                    if !agents
+                        .as_array()
+                        .is_some_and(|a| a.iter().any(|x| x["id"] == AGENT || x["name"] == AGENT))
+                    {
+                        last = "the assistant's skills did not load".into();
+                    } else if gate.is_none_or(|s| s["status"] != "active") {
+                        last = "the check that stops forms being sent without your approval did not load".into();
+                    } else {
+                        return Ok(());
+                    }
+                }
+                (Err(e), _) | (_, Err(e)) => last = e,
             }
             std::thread::sleep(Duration::from_millis(250));
         }
-        Err(format!("The assistant's engine started but is not ready: {last}"))
+        Err(format!(
+            "The assistant's engine started but is not ready: {last}"
+        ))
     }
 
     /// The providers from [`PROVIDERS`] the person has connected in the app's own OpenCode.
@@ -265,11 +400,6 @@ impl Client {
             std::thread::sleep(Duration::from_millis(250));
         }
         Err(last)
-    }
-
-    /// Has the person connected any AI account?
-    pub fn signed_in(&self) -> Result<bool, String> {
-        self.connected_providers().map(|p| !p.is_empty())
     }
 
     /// The model to use: `JSA_MODEL` when set (test runs: a cheaper model, so testing does not
@@ -290,44 +420,78 @@ impl Client {
             .into_iter()
             .map(|(m, _)| m)
             .find(|m| connected.contains(&m.provider))
-            .ok_or_else(|| "No model is available. Check that an AI account is connected.".to_string())
+            .ok_or_else(|| {
+                "No model is available. Check that an AI account is connected.".to_string()
+            })
     }
 
     /// Start a browser sign-in for a provider that has one.
-    pub fn connect_oauth(&self, provider: &str, method: &str, server: Option<&str>) -> Result<OAuthStart, String> {
+    pub fn connect_oauth(
+        &self,
+        provider: &str,
+        method: &str,
+        server: Option<&str>,
+    ) -> Result<OAuthStart, String> {
         let mut body = json!({ "methodID": method });
         if let Some(server) = server {
             body["inputs"] = json!({ "server": server });
         }
         let v = self.post(&format!("/api/integration/{provider}/connect/oauth"), body)?;
         match (v["attemptID"].as_str(), v["url"].as_str()) {
-            (Some(attempt), Some(url)) => Ok(OAuthStart { attempt: attempt.to_owned(), url: url.to_owned(), instructions: v["instructions"].as_str().map(str::to_owned) }),
-            _ => Err(format!("Unexpected sign-in reply: {v}")),
+            (Some(attempt), Some(url)) => Ok(OAuthStart {
+                attempt: attempt.to_owned(),
+                url: url.to_owned(),
+                instructions: v["instructions"].as_str().map(str::to_owned),
+            }),
+            _ => {
+                eprintln!("Unexpected sign-in reply: {v}");
+                Err("The sign-in could not start. Please try again.".into())
+            }
         }
     }
 
     /// `pending`, `complete`, `failed` or `expired`.
     pub fn connect_status(&self, provider: &str, attempt: &str) -> Result<String, String> {
-        let v = self.get(&format!("/api/integration/{provider}/connect/oauth/{attempt}"))?;
+        let v = self.get(&format!(
+            "/api/integration/{provider}/connect/oauth/{attempt}"
+        ))?;
         Ok(v["status"].as_str().unwrap_or("pending").to_owned())
     }
 
     /// Save an API key for an account. One OpenCode key connects both OpenCode Zen (`opencode`)
     /// and OpenCode Go (`opencode-go`). OpenCode keeps the key; the app never stores or shows it.
     pub fn connect_key(&self, provider: &str, key: &str) -> Result<(), String> {
-        let targets: &[&str] = if provider == "opencode" { &["opencode", "opencode-go"] } else { &[provider] };
+        let targets: &[&str] = if provider == "opencode" {
+            &["opencode", "opencode-go"]
+        } else {
+            &[provider]
+        };
         for target in targets {
-            self.post(&format!("/api/integration/{target}/connect/key"), json!({ "key": key }))?;
+            self.post(
+                &format!("/api/integration/{target}/connect/key"),
+                json!({ "key": key }),
+            )?;
         }
         Ok(())
     }
 
-    pub fn create_session(&self, title: &str, model: &ModelRef, metadata: Value) -> Result<String, String> {
+    pub fn create_session(
+        &self,
+        title: &str,
+        model: &ModelRef,
+        metadata: Value,
+    ) -> Result<String, String> {
         self.create_session_as(AGENT, title, model, metadata)
     }
 
     /// A conversation with one of the app's agents (`assistant`, `finder`, `applier`).
-    pub fn create_session_as(&self, agent: &str, title: &str, model: &ModelRef, metadata: Value) -> Result<String, String> {
+    pub fn create_session_as(
+        &self,
+        agent: &str,
+        title: &str,
+        model: &ModelRef,
+        metadata: Value,
+    ) -> Result<String, String> {
         let v = self.post(
             "/api/session",
             json!({
@@ -338,12 +502,19 @@ impl Client {
                 "metadata": metadata,
             }),
         )?;
-        v["id"].as_str().map(str::to_owned).ok_or_else(|| format!("No session id in {v}"))
+        v["id"].as_str().map(str::to_owned).ok_or_else(|| {
+            eprintln!("No session id in {v}");
+            "The assistant could not start on this. Please try again.".to_owned()
+        })
     }
 
     /// Switches a conversation to another model for what comes next.
     pub fn set_session_model(&self, session: &str, model: &ModelRef) -> Result<(), String> {
-        self.post(&format!("/api/session/{session}/model"), json!({ "model": self.model_json(model) })).map(|_| ())
+        self.post(
+            &format!("/api/session/{session}/model"),
+            json!({ "model": self.model_json(model) }),
+        )
+        .map(|_| ())
     }
 
     /// A model as OpenCode takes it, with the reasoning variant (`JSA_VARIANT`, else `medium`)
@@ -351,7 +522,22 @@ impl Client {
     fn model_json(&self, model: &ModelRef) -> Value {
         let wanted = std::env::var("JSA_VARIANT").unwrap_or_else(|_| "medium".into());
         let mut v = json!({ "providerID": model.provider, "id": model.id });
-        if self.get("/api/model").is_ok_and(|list| offers_variant(&list, model, &wanted)) {
+        // Asked once per model: its variants do not change while the app runs.
+        let known = self
+            .variants
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(model)
+            .copied();
+        let offers = known.or_else(|| {
+            let offers = offers_variant(&self.get("/api/model").ok()?, model, &wanted);
+            self.variants
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(model.clone(), offers);
+            Some(offers)
+        });
+        if offers == Some(true) {
             v["variant"] = json!(wanted);
         }
         v
@@ -368,39 +554,8 @@ impl Client {
 
     /// Stop whatever the assistant is doing in a session.
     pub fn interrupt(&self, session: &str) -> Result<(), String> {
-        self.post(&format!("/api/session/{session}/interrupt"), json!({})).map(|_| ())
-    }
-
-    /// Every top-level conversation in this app's data folder, and no other folder: with
-    /// `JSA_SHARED_LOGIN` the server holds the developer's other projects too.
-    pub fn list_sessions(&self) -> Result<Vec<String>, String> {
-        let mut ids = Vec::new();
-        let mut cursor: Option<String> = None;
-        loop {
-            let request = self.http.get(format!("{}/api/session", self.base)).header("Authorization", &self.auth).header("x-opencode-directory", &self.dir);
-            let request = match &cursor {
-                Some(c) => request.query("cursor", c),
-                None => request.query("directory", &self.dir).query("parentID", "null").query("limit", "200"),
-            };
-            let mut response = request.call().map_err(|e| e.to_string())?;
-            let status = response.status().as_u16();
-            let page: Value = response.body_mut().read_json().map_err(|e| e.to_string())?;
-            if status >= 400 {
-                return Err(format!("GET /api/session failed ({status}): {page}"));
-            }
-            let items = page["data"].as_array().cloned().unwrap_or_default();
-            // The filter is checked again here, so a server that ignored it deletes nothing else.
-            ids.extend(
-                items
-                    .iter()
-                    .filter(|s| s["location"]["directory"] == self.dir.as_str() && s["parentID"].is_null())
-                    .filter_map(|s| s["id"].as_str().map(str::to_owned)),
-            );
-            match page["cursor"]["next"].as_str() {
-                Some(next) if !items.is_empty() => cursor = Some(next.to_owned()),
-                _ => return Ok(ids),
-            }
-        }
+        self.post(&format!("/api/session/{session}/interrupt"), json!({}))
+            .map(|_| ())
     }
 
     pub fn prompt(&self, session: &str, text: &str, skill: &str) -> Result<(), String> {
@@ -410,29 +565,77 @@ impl Client {
     /// A prompt that loads several skills together.
     pub fn prompt_with(&self, session: &str, text: &str, skills: &[&str]) -> Result<(), String> {
         let skills: Vec<Value> = skills.iter().map(|id| json!({ "id": id })).collect();
-        self.post(&format!("/api/session/{session}/prompt"), json!({ "text": text, "skills": skills })).map(|_| ())
+        self.post(
+            &format!("/api/session/{session}/prompt"),
+            json!({ "text": text, "skills": skills }),
+        )
+        .map(|_| ())
     }
 
     /// Blocks until the session has nothing left to do. Questions keep it busy, so no timeout.
     pub fn wait(&self, session: &str) -> Result<(), String> {
-        self.call("POST", &format!("/api/experimental/session/{session}/wait"), Some(&json!({})), true).map(|_| ())
+        self.call(
+            "POST",
+            &format!("/api/experimental/session/{session}/wait"),
+            Some(&json!({})),
+            true,
+        )
+        .map(|_| ())
     }
 
     /// How the last run of a session ended: `succeeded`, `failed` or `interrupted`.
     pub fn outcome(&self, session: &str) -> Result<String, String> {
-        let v = self.get(&format!("/api/session/{session}/message?order=desc&limit=5"))?;
-        let items = v.as_array().or_else(|| v["items"].as_array()).cloned().unwrap_or_default();
-        Ok(items.iter().find(|m| m["type"] == "idle").and_then(|m| m["outcome"].as_str()).unwrap_or("succeeded").to_owned())
+        Ok(self.last_idle(session)?["outcome"]
+            .as_str()
+            .unwrap_or("succeeded")
+            .to_owned())
+    }
+
+    /// Whether the last run of a session finished; when it did not, why, in plain words with
+    /// what to do. The engine's own words go to the log.
+    pub fn finished(&self, session: &str) -> Result<(), String> {
+        let idle = self.last_idle(session)?;
+        match idle["outcome"].as_str().unwrap_or("succeeded") {
+            "succeeded" => Ok(()),
+            "interrupted" => Err("It was stopped before it finished.".into()),
+            _ => {
+                eprintln!("Run in {session} failed: {}", idle["error"]);
+                Err(why_stopped(&idle["error"]).into())
+            }
+        }
+    }
+
+    /// The newest `idle` message of a session, or null when there is none.
+    fn last_idle(&self, session: &str) -> Result<Value, String> {
+        let v = self.get(&format!(
+            "/api/session/{session}/message?order=desc&limit=5"
+        ))?;
+        let items = v
+            .as_array()
+            .or_else(|| v["items"].as_array())
+            .cloned()
+            .unwrap_or_default();
+        Ok(items
+            .into_iter()
+            .find(|m| m["type"] == "idle")
+            .unwrap_or(Value::Null))
     }
 
     pub fn reply_form(&self, session: &str, form: &str, answer: Value) -> Result<(), String> {
-        self.post(&format!("/api/session/{session}/form/{form}/reply"), json!({ "answer": answer })).map(|_| ())
+        self.post(
+            &format!("/api/session/{session}/form/{form}/reply"),
+            json!({ "answer": answer }),
+        )
+        .map(|_| ())
     }
 
     /// Questions waiting for an answer, across all sessions.
     pub fn pending_forms(&self) -> Result<Vec<Value>, String> {
         let v = self.get("/api/form")?;
-        Ok(v.as_array().or_else(|| v["items"].as_array()).cloned().unwrap_or_default())
+        Ok(v.as_array()
+            .or_else(|| v["items"].as_array())
+            .cloned()
+            .unwrap_or_default())
     }
 
     /// Follow the server's event stream until it ends. Each event is one JSON object.
@@ -449,11 +652,69 @@ impl Client {
         let reader = BufReader::new(response.body_mut().as_reader());
         for line in reader.lines() {
             let line = line.map_err(|e| e.to_string())?;
-            if let Some(event) = line.strip_prefix("data:").and_then(|d| serde_json::from_str::<Value>(d.trim()).ok()) {
+            if let Some(event) = line
+                .strip_prefix("data:")
+                .and_then(|d| serde_json::from_str::<Value>(d.trim()).ok())
+            {
                 on_event(event);
             }
         }
         Ok(())
+    }
+}
+
+/// When the engine itself stops answering the app.
+pub const ENGINE_GONE: &str = "The assistant is not answering. Close the app and open it again.";
+/// When nothing can run because no AI account is connected.
+pub const NO_ACCOUNT: &str = "Connect an AI account first, then try again.";
+const SIGN_IN_AGAIN: &str = "Your AI account needs connecting again. Open Setup, sign in or paste the key again, then try again.";
+const NOT_ELIGIBLE: &str = "This ChatGPT account cannot be used here. Sign in with a paid ChatGPT plan, such as Plus or Pro, or use another AI account.";
+
+/// Messages whose fix is in Setup, so they come with a way there.
+pub fn opens_setup(message: &str) -> bool {
+    [NO_ACCOUNT, SIGN_IN_AGAIN, NOT_ELIGIBLE].contains(&message)
+}
+
+/// Why a run stopped, from the error OpenCode puts on its `idle` message, in plain words with
+/// what to do.
+fn why_stopped(error: &Value) -> &'static str {
+    let kind = error["type"].as_str().unwrap_or_default();
+    let said = format!(
+        "{} {}",
+        error["message"].as_str().unwrap_or_default(),
+        error["response"]["body"].as_str().unwrap_or_default()
+    );
+    if said.contains("not_eligible") || said.contains("isn't available for this account") {
+        return NOT_ELIGIBLE;
+    }
+    match kind {
+        "provider.auth" => SIGN_IN_AGAIN,
+        "provider.chatgpt-limit" => {
+            "Your ChatGPT plan has reached its limit for now. Try again later, or pick another AI account in the Assistant's model menu."
+        }
+        "provider.chatgpt-workspace-limit" => {
+            "You have reached the limit your ChatGPT workspace admin set for you. Ask them to raise it, or try again later."
+        }
+        "provider.quota"
+        | "provider.budget-limit"
+        | "provider.model-budget-limit"
+        | "provider.free-limit"
+        | "provider.go-limit" => {
+            "Your AI account has run out of credit or reached its limit for now. Add credit, wait for the limit to reset, or pick another model in the Assistant's model menu."
+        }
+        "provider.rate-limit" => {
+            "Your AI account is getting too many requests right now. Wait a minute, then try again."
+        }
+        "provider.transport" | "provider.timeout" => {
+            "Can't reach the AI service. Check that you are connected to the internet, then try again."
+        }
+        "provider.no-route" | "provider.unsupported-operation" | "provider.unknown" => {
+            "The model picked in the Assistant's model menu does not work with your AI account. Pick another one there, then try again."
+        }
+        "provider.content-filter" => {
+            "The AI service refused to answer this. Try again, or pick another model in the Assistant's model menu."
+        }
+        _ => "The assistant stopped before it finished. Please try again.",
     }
 }
 
@@ -462,7 +723,11 @@ fn connected(list: &Value) -> Vec<String> {
     let list = list.as_array().cloned().unwrap_or_default();
     PROVIDERS
         .iter()
-        .filter(|p| list.iter().any(|i| i["id"] == p.id && i["connections"].as_array().is_some_and(|c| !c.is_empty())))
+        .filter(|p| {
+            list.iter().any(|i| {
+                i["id"] == p.id && i["connections"].as_array().is_some_and(|c| !c.is_empty())
+            })
+        })
         .map(|p| p.id.to_owned())
         .collect()
 }
@@ -493,7 +758,11 @@ fn enabled_models(list: &Value) -> Vec<(ModelRef, String)> {
 /// Does `/api/model` list this model with this reasoning variant?
 fn offers_variant(list: &Value, model: &ModelRef, variant: &str) -> bool {
     list.as_array().into_iter().flatten().any(|m| {
-        m["providerID"] == model.provider.as_str() && m["id"] == model.id.as_str() && m["variants"].as_array().is_some_and(|v| v.iter().any(|x| x["id"] == variant))
+        m["providerID"] == model.provider.as_str()
+            && m["id"] == model.id.as_str()
+            && m["variants"]
+                .as_array()
+                .is_some_and(|v| v.iter().any(|x| x["id"] == variant))
     })
 }
 
@@ -528,17 +797,36 @@ mod tests {
             stream.write_all(reply.as_bytes()).unwrap();
             request
         });
-        let http: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
-        (Client { base, auth: "Basic x".into(), dir: "/tmp".into(), http: http.clone(), patient: http }, server)
+        let http: ureq::Agent = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .build()
+            .into();
+        (
+            Client {
+                base,
+                auth: "Basic x".into(),
+                dir: "/tmp".into(),
+                http: http.clone(),
+                patient: http,
+                variants: Default::default(),
+            },
+            server,
+        )
     }
 
     #[test]
     fn a_key_is_saved_with_no_content_back() {
-        let (client, server) = client_answering("HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n");
+        let (client, server) =
+            client_answering("HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n");
         client.connect_key("openrouter", "sk-test").unwrap();
         let request = server.join().unwrap();
-        assert!(request.starts_with("POST /api/integration/openrouter/connect/key "), "{request}");
-        let body: Value = serde_json::from_str(request.split("\r\n\r\n").nth(1).unwrap_or_default()).unwrap_or_default();
+        assert!(
+            request.starts_with("POST /api/integration/openrouter/connect/key "),
+            "{request}"
+        );
+        let body: Value =
+            serde_json::from_str(request.split("\r\n\r\n").nth(1).unwrap_or_default())
+                .unwrap_or_default();
         assert_eq!(body, json!({ "key": "sk-test" }), "{request}");
     }
 
@@ -553,7 +841,12 @@ mod tests {
                 let mut reader = BufReader::new(stream.try_clone().unwrap());
                 let mut line = String::new();
                 reader.read_line(&mut line).unwrap();
-                paths.push(line.split_whitespace().nth(1).unwrap_or_default().to_owned());
+                paths.push(
+                    line.split_whitespace()
+                        .nth(1)
+                        .unwrap_or_default()
+                        .to_owned(),
+                );
                 let mut length = 0usize;
                 loop {
                     let mut h = String::new();
@@ -569,14 +862,32 @@ mod tests {
                 }
                 let mut body = vec![0; length];
                 reader.read_exact(&mut body).unwrap();
-                stream.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n").unwrap();
+                stream
+                    .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+                    .unwrap();
             }
             paths
         });
-        let http: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
-        let client = Client { base, auth: "Basic x".into(), dir: "/tmp".into(), http: http.clone(), patient: http };
+        let http: ureq::Agent = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .build()
+            .into();
+        let client = Client {
+            base,
+            auth: "Basic x".into(),
+            dir: "/tmp".into(),
+            http: http.clone(),
+            patient: http,
+            variants: Default::default(),
+        };
         client.connect_key("opencode", "sk-oc").unwrap();
-        assert_eq!(server.join().unwrap(), vec!["/api/integration/opencode/connect/key", "/api/integration/opencode-go/connect/key"]);
+        assert_eq!(
+            server.join().unwrap(),
+            vec![
+                "/api/integration/opencode/connect/key",
+                "/api/integration/opencode-go/connect/key"
+            ]
+        );
         assert_eq!(
             connected_accounts(&["openai".into(), "opencode".into(), "opencode-go".into()]),
             vec![("openai", "ChatGPT"), ("opencode", "OpenCode")]
@@ -585,16 +896,67 @@ mod tests {
 
     #[test]
     fn a_refused_key_says_so() {
-        let (client, server) = client_answering("HTTP/1.1 400 Bad Request\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}");
+        let (client, server) = client_answering(
+            "HTTP/1.1 400 Bad Request\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+        );
         assert!(client.connect_key("opencode-go", "bad").is_err());
         server.join().unwrap();
     }
 
     #[test]
+    fn a_stopped_run_says_why_in_plain_words() {
+        let why = |error: Value| why_stopped(&error);
+        assert_eq!(
+            why(json!({ "type": "provider.auth", "message": "401" })),
+            SIGN_IN_AGAIN
+        );
+        assert!(opens_setup(why(json!({ "type": "provider.auth" }))));
+        assert!(why(json!({ "type": "provider.chatgpt-limit", "message": "ChatGPT usage limit reached." })).starts_with("Your ChatGPT plan has reached its limit"));
+        assert!(why(json!({ "type": "provider.go-limit" })).contains("run out of credit"));
+        assert!(why(json!({ "type": "provider.transport" })).starts_with("Can't reach"));
+        assert!(
+            why(json!({ "type": "provider.no-route", "message": "Model unavailable: openai/x" }))
+                .contains("model menu")
+        );
+        assert_eq!(
+            why(
+                json!({ "type": "provider.error", "response": { "body": "{\"code\":\"subscription_sharing_user_not_eligible\"}" } })
+            ),
+            NOT_ELIGIBLE
+        );
+        assert_eq!(
+            why(Value::Null),
+            "The assistant stopped before it finished. Please try again."
+        );
+    }
+
+    #[test]
+    fn engine_errors_never_reach_the_screen() {
+        let (client, server) = client_answering(
+            "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 27\r\nConnection: close\r\n\r\n{\"error\":\"boom at line 3\"}",
+        );
+        let e = client.get("/api/session/x").unwrap_err();
+        server.join().unwrap();
+        assert!(
+            !e.contains("boom") && !e.contains("/api") && !e.contains("500"),
+            "{e}"
+        );
+    }
+
+    #[test]
     fn model_names_with_and_without_a_provider() {
-        assert_eq!(ModelRef::parse("openrouter/deepseek/deepseek-v4-pro"), ModelRef::new("openrouter", "deepseek/deepseek-v4-pro"));
-        assert_eq!(ModelRef::parse("opencode-go/kimi-k2"), ModelRef::new("opencode-go", "kimi-k2"));
-        assert_eq!(ModelRef::parse("gpt-6.2-sol"), ModelRef::new("openai", "gpt-6.2-sol"));
+        assert_eq!(
+            ModelRef::parse("openrouter/deepseek/deepseek-v4-pro"),
+            ModelRef::new("openrouter", "deepseek/deepseek-v4-pro")
+        );
+        assert_eq!(
+            ModelRef::parse("opencode-go/kimi-k2"),
+            ModelRef::new("opencode-go", "kimi-k2")
+        );
+        assert_eq!(
+            ModelRef::parse("gpt-6.2-sol"),
+            ModelRef::new("openai", "gpt-6.2-sol")
+        );
         assert_eq!(ModelRef::parse("/odd"), ModelRef::new("openai", "/odd"));
     }
 
@@ -606,7 +968,11 @@ mod tests {
             { "id": "opencode", "connections": [] },
             { "id": "302ai", "connections": [{ "type": "credential" }] },
         ]);
-        assert_eq!(connected(&integrations), vec!["openai", "openrouter"], "in the app's order, only providers it offers");
+        assert_eq!(
+            connected(&integrations),
+            vec!["openai", "openrouter"],
+            "in the app's order, only providers it offers"
+        );
         let models = json!([
             { "providerID": "openai", "id": "gpt-6.2-sol", "name": "GPT 6.2 Sol", "variants": [{ "id": "medium" }] },
             { "providerID": "openrouter", "id": "deepseek/deepseek-v4-pro", "name": "DeepSeek V4 Pro", "variants": [{ "id": "high" }] },
@@ -616,9 +982,26 @@ mod tests {
             { "providerID": "openrouter", "id": "deepseek/deepseek-old", "enabled": false },
             { "providerID": "302ai", "id": "other" },
         ]);
-        let names: Vec<String> = enabled_models(&models).into_iter().map(|(m, n)| format!("{}/{} {n}", m.provider, m.id)).collect();
-        assert_eq!(names, vec!["openai/gpt-6.2-sol GPT 6.2 Sol", "openrouter/deepseek/deepseek-v4-pro DeepSeek V4 Pro"]);
-        assert!(offers_variant(&models, &ModelRef::new("openai", "gpt-6.2-sol"), "medium"));
-        assert!(!offers_variant(&models, &ModelRef::new("openrouter", "deepseek/deepseek-v4-pro"), "medium"));
+        let names: Vec<String> = enabled_models(&models)
+            .into_iter()
+            .map(|(m, n)| format!("{}/{} {n}", m.provider, m.id))
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                "openai/gpt-6.2-sol GPT 6.2 Sol",
+                "openrouter/deepseek/deepseek-v4-pro DeepSeek V4 Pro"
+            ]
+        );
+        assert!(offers_variant(
+            &models,
+            &ModelRef::new("openai", "gpt-6.2-sol"),
+            "medium"
+        ));
+        assert!(!offers_variant(
+            &models,
+            &ModelRef::new("openrouter", "deepseek/deepseek-v4-pro"),
+            "medium"
+        ));
     }
 }

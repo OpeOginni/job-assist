@@ -63,7 +63,9 @@ const PLATFORM_HOSTS: &[&str] = &[
 ];
 
 /// Subdomains commonly used for career portals; strip these so the company's root domain is queried.
-const CAREERS_PREFIXES: &[&str] = &["www.", "careers.", "jobs.", "apply.", "hire.", "work.", "talent.", "join."];
+const CAREERS_PREFIXES: &[&str] = &[
+    "www.", "careers.", "jobs.", "apply.", "hire.", "work.", "talent.", "join.",
+];
 
 static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
     ureq::Agent::config_builder()
@@ -78,33 +80,33 @@ static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
 /// Loads any cached `logo.png` already on disk for current jobs, and queues background fetches for
 /// jobs that have a logo URL (or employer domain) not yet cached or tried.
 pub fn sync(s: &mut State) {
-    // 1. Fast local disk loads (already normalized 96×96 PNGs).
-    for (job, _) in &s.jobs {
-        if s.logos.contains_key(&job.id) {
-            continue;
-        }
-        if let Some(px) = load_cached(&s.paths, &job.id) {
-            s.logos.insert(job.id.clone(), px);
-        }
-    }
-
-    // 2. Background fetch for anything still missing a cached logo.
-    let Some(handle) = s.handle.clone() else { return };
     let mut todo: Vec<(String, String, PathBuf)> = Vec::new();
     for (job, _) in &s.jobs {
-        if s.logos.contains_key(&job.id) {
+        if s.per_job.get(&job.id).is_some_and(|p| p.logo.is_some()) {
             continue;
         }
-        let Some(url) = candidate_url(job) else { continue };
-        if !s.logos_tried.insert((job.id.clone(), url.clone())) {
+        // Fast local disk loads (already normalized 96×96 PNGs).
+        if let Some(px) = load_cached(&s.paths, &job.id) {
+            s.per_job.entry(job.id.clone()).or_default().logo = Some(px);
             continue;
         }
-        let dest = s.paths.job_dir(&job.id).join(LOGO_FILE);
-        todo.push((job.id.clone(), url, dest));
+        let Some(url) = candidate_url(job).filter(|_| s.handle.is_some()) else {
+            continue;
+        };
+        let held = s.per_job.entry(job.id.clone()).or_default();
+        if held.logo_tried.as_deref() == Some(url.as_str()) {
+            continue;
+        }
+        held.logo_tried = Some(url.clone());
+        todo.push((
+            job.id.clone(),
+            url,
+            s.paths.job_dir(&job.id).join(LOGO_FILE),
+        ));
     }
-    if todo.is_empty() {
+    let Some(handle) = s.handle.clone().filter(|_| !todo.is_empty()) else {
         return;
-    }
+    };
 
     std::thread::spawn(move || {
         for (job_id, url, dest) in todo {
@@ -115,7 +117,7 @@ pub fn sync(s: &mut State) {
             if let Some(px) = fetch_and_cache(&url, &dest) {
                 handle.update(move |s, _| {
                     if s.jobs.iter().any(|(j, _)| j.id == job_id) {
-                        s.logos.insert(job_id, px);
+                        s.per_job_mut(&job_id).logo = Some(px);
                     }
                 });
             }
@@ -132,7 +134,9 @@ pub fn candidate_url(job: &Job) -> Option<String> {
     for raw in [&job.url, &job.apply_url] {
         if let Some(domain) = employer_domain(raw) {
             let mut url = Url::parse("https://www.google.com/s2/favicons").ok()?;
-            url.query_pairs_mut().append_pair("domain", &domain).append_pair("sz", "128");
+            url.query_pairs_mut()
+                .append_pair("domain", &domain)
+                .append_pair("sz", "128");
             return Some(url.to_string());
         }
     }
@@ -146,7 +150,10 @@ pub fn safe_logo_url(raw: &str) -> Option<String> {
         return None;
     }
     let url = Url::parse(trimmed).ok()?;
-    if !matches!(url.scheme(), "https" | "http") || !url.username().is_empty() || url.password().is_some() {
+    if !matches!(url.scheme(), "https" | "http")
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
         return None;
     }
     if !is_public_host(url.host()?) {
@@ -183,7 +190,13 @@ fn is_public_host(host: Host<&str>) -> bool {
 fn is_public_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => {
-            !(v4.is_private() || v4.is_loopback() || v4.is_link_local() || v4.is_broadcast() || v4.is_documentation() || v4.is_unspecified() || v4.is_multicast())
+            !(v4.is_private()
+                || v4.is_loopback()
+                || v4.is_link_local()
+                || v4.is_broadcast()
+                || v4.is_documentation()
+                || v4.is_unspecified()
+                || v4.is_multicast())
         }
         IpAddr::V6(v6) => {
             if let Some(v4) = v6.to_ipv4_mapped() {
@@ -205,10 +218,15 @@ pub fn employer_domain(raw: &str) -> Option<String> {
         return None;
     }
     let host = match url.host()? {
-        Host::Domain(d) if is_public_host(Host::Domain(d)) => d.trim_end_matches('.').to_ascii_lowercase(),
+        Host::Domain(d) if is_public_host(Host::Domain(d)) => {
+            d.trim_end_matches('.').to_ascii_lowercase()
+        }
         _ => return None,
     };
-    if PLATFORM_HOSTS.iter().any(|p| host == *p || host.ends_with(&format!(".{p}"))) {
+    if PLATFORM_HOSTS
+        .iter()
+        .any(|p| host == *p || host.ends_with(&format!(".{p}")))
+    {
         return None;
     }
     let mut domain = host.as_str();
@@ -244,7 +262,10 @@ fn fetch_bytes(start_url: &str) -> Option<Vec<u8>> {
     for _ in 0..=MAX_REDIRECTS {
         let mut response = AGENT
             .get(&current)
-            .header("Accept", "image/png,image/webp,image/jpeg,image/x-icon,image/*;q=0.8")
+            .header(
+                "Accept",
+                "image/png,image/webp,image/jpeg,image/x-icon,image/*;q=0.8",
+            )
             .call()
             .ok()?;
         let status = response.status().as_u16();
@@ -258,7 +279,12 @@ fn fetch_bytes(start_url: &str) -> Option<Vec<u8>> {
         if !(200..300).contains(&status) {
             return None;
         }
-        let bytes = response.body_mut().with_config().limit(MAX_BYTES).read_to_vec().ok()?;
+        let bytes = response
+            .body_mut()
+            .with_config()
+            .limit(MAX_BYTES)
+            .read_to_vec()
+            .ok()?;
         return (!bytes.is_empty()).then_some(bytes);
     }
     None
@@ -290,7 +316,8 @@ fn normalize_image(bytes: &[u8]) -> Option<RgbaImage> {
 
 fn save_png_atomic(img: &RgbaImage, dest: &Path) -> Result<(), String> {
     let mut buf = Vec::new();
-    img.write_to(&mut std::io::Cursor::new(&mut buf), ImageFormat::Png).map_err(|e| e.to_string())?;
+    img.write_to(&mut std::io::Cursor::new(&mut buf), ImageFormat::Png)
+        .map_err(|e| e.to_string())?;
     let tmp = dest.with_extension(format!("png.tmp.{}", uuid::Uuid::new_v4()));
     std::fs::write(&tmp, &buf).map_err(|e| e.to_string())?;
     if let Err(e) = std::fs::rename(&tmp, dest) {
@@ -301,7 +328,9 @@ fn save_png_atomic(img: &RgbaImage, dest: &Path) -> Result<(), String> {
 }
 
 fn decode_pixels(bytes: &[u8]) -> Option<Pixels> {
-    let img = image::load_from_memory_with_format(bytes, ImageFormat::Png).ok()?.to_rgba8();
+    let img = image::load_from_memory_with_format(bytes, ImageFormat::Png)
+        .ok()?
+        .to_rgba8();
     let (w, h) = img.dimensions();
     (w >= MIN_DIM && h >= MIN_DIM).then(|| Pixels::from_rgba(w, h, img.into_raw()))
 }
@@ -313,7 +342,9 @@ mod tests {
     #[test]
     fn safe_logo_url_blocks_private_and_local_hosts() {
         assert!(safe_logo_url("https://moniepoint.com/logo.png").is_some());
-        assert!(safe_logo_url("https://www.google.com/s2/favicons?domain=stripe.com&sz=128").is_some());
+        assert!(
+            safe_logo_url("https://www.google.com/s2/favicons?domain=stripe.com&sz=128").is_some()
+        );
         assert!(safe_logo_url("http://127.0.0.1/logo.png").is_none());
         assert!(safe_logo_url("http://localhost:8080/logo.png").is_none());
         assert!(safe_logo_url("http://192.168.1.5/logo.png").is_none());
@@ -325,11 +356,26 @@ mod tests {
 
     #[test]
     fn employer_domain_skips_ats_and_strips_careers_subdomain() {
-        assert_eq!(employer_domain("https://careers.moniepoint.com/jobs/123").as_deref(), Some("moniepoint.com"));
-        assert_eq!(employer_domain("https://www.oxfam.org.uk/jobs/analyst").as_deref(), Some("oxfam.org.uk"));
-        assert_eq!(employer_domain("https://boards.greenhouse.io/stripe/jobs/123"), None);
-        assert_eq!(employer_domain("https://www.linkedin.com/jobs/view/123456"), None);
-        assert_eq!(employer_domain("https://uk.indeed.com/viewjob?jk=abc"), None);
+        assert_eq!(
+            employer_domain("https://careers.moniepoint.com/jobs/123").as_deref(),
+            Some("moniepoint.com")
+        );
+        assert_eq!(
+            employer_domain("https://www.oxfam.org.uk/jobs/analyst").as_deref(),
+            Some("oxfam.org.uk")
+        );
+        assert_eq!(
+            employer_domain("https://boards.greenhouse.io/stripe/jobs/123"),
+            None
+        );
+        assert_eq!(
+            employer_domain("https://www.linkedin.com/jobs/view/123456"),
+            None
+        );
+        assert_eq!(
+            employer_domain("https://uk.indeed.com/viewjob?jk=abc"),
+            None
+        );
         assert_eq!(employer_domain("https://jobs.lever.co/monzo/123"), None);
     }
 
@@ -340,12 +386,24 @@ mod tests {
             logo_url: "https://cdn.moniepoint.com/brand/icon.png".into(),
             ..Job::default()
         };
-        assert_eq!(candidate_url(&with_agent).as_deref(), Some("https://cdn.moniepoint.com/brand/icon.png"));
+        assert_eq!(
+            candidate_url(&with_agent).as_deref(),
+            Some("https://cdn.moniepoint.com/brand/icon.png")
+        );
 
-        let from_company_site = Job { url: "https://careers.moniepoint.com/roles/1".into(), ..Job::default() };
-        assert_eq!(candidate_url(&from_company_site).as_deref(), Some("https://www.google.com/s2/favicons?domain=moniepoint.com&sz=128"));
+        let from_company_site = Job {
+            url: "https://careers.moniepoint.com/roles/1".into(),
+            ..Job::default()
+        };
+        assert_eq!(
+            candidate_url(&from_company_site).as_deref(),
+            Some("https://www.google.com/s2/favicons?domain=moniepoint.com&sz=128")
+        );
 
-        let linkedin_no_logo = Job { url: "https://www.linkedin.com/jobs/view/123".into(), ..Job::default() };
+        let linkedin_no_logo = Job {
+            url: "https://www.linkedin.com/jobs/view/123".into(),
+            ..Job::default()
+        };
         assert_eq!(candidate_url(&linkedin_no_logo), None);
     }
 
@@ -354,7 +412,8 @@ mod tests {
         // Wide-ish 64×32 mark scales cleanly into 96×96.
         let wide = RgbaImage::from_pixel(64, 32, image::Rgba([20, 120, 220, 255]));
         let mut png = Vec::new();
-        wide.write_to(&mut std::io::Cursor::new(&mut png), ImageFormat::Png).unwrap();
+        wide.write_to(&mut std::io::Cursor::new(&mut png), ImageFormat::Png)
+            .unwrap();
         let norm = normalize_image(&png).expect("normalizes 2:1 mark");
         assert_eq!(norm.dimensions(), (LOGO_PX, LOGO_PX));
         assert_eq!(norm.get_pixel(48, 48).0, [20, 120, 220, 255]);
@@ -363,13 +422,16 @@ mod tests {
         // 8×8 pixel is rejected as too small.
         let tiny = RgbaImage::from_pixel(8, 8, image::Rgba([0, 0, 0, 255]));
         let mut tiny_png = Vec::new();
-        tiny.write_to(&mut std::io::Cursor::new(&mut tiny_png), ImageFormat::Png).unwrap();
+        tiny.write_to(&mut std::io::Cursor::new(&mut tiny_png), ImageFormat::Png)
+            .unwrap();
         assert!(normalize_image(&tiny_png).is_none());
 
         // 600×50 banner (12:1) is rejected.
         let banner = RgbaImage::from_pixel(600, 50, image::Rgba([0, 0, 0, 255]));
         let mut banner_png = Vec::new();
-        banner.write_to(&mut std::io::Cursor::new(&mut banner_png), ImageFormat::Png).unwrap();
+        banner
+            .write_to(&mut std::io::Cursor::new(&mut banner_png), ImageFormat::Png)
+            .unwrap();
         assert!(normalize_image(&banner_png).is_none());
     }
 }

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds "Jb Assist.app" (displayed as "J*b Assist" in Finder/Dock) and a .dmg for Apple silicon, ad-hoc signed.
-#   packaging/macos/build-app.sh      -> dist/Jb Assist.app, dist/JbAssist-<version>-macos-arm64.dmg
+#   packaging/macos/build-app.sh      -> dist/Jb Assist.app, dist/Jb Assist <version> macos-arm64.dmg
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -10,15 +10,16 @@ target=aarch64-apple-darwin
 version="$(cd "$root" && cargo pkgid -p job-search-assistant | sed 's/.*[@#]//')"
 dist="$root/dist"
 app="$dist/$name.app"
-dmg="$dist/JbAssist-$version-macos-arm64.dmg"
+dmg="$dist/$name $version macos-arm64.dmg"
 
 export MACOSX_DEPLOYMENT_TARGET=13.0
-(cd "$root" && cargo build --release -p job-search-assistant)
-[ -x "$root/sidecars/$target/opencode" ] && [ -x "$root/sidecars/$target/browse" ] || "$root/scripts/fetch-sidecars.sh" "$target"
+(cd "$root" && cargo build --release --target "$target" -p job-search-assistant)
+# Always fetched: helpers left from an older version would otherwise ship.
+"$root/scripts/fetch-sidecars.sh" "$target"
 
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/en.lproj"
-cp "$root/target/release/job-search-assistant" "$app/Contents/MacOS/"
+cp "$root/target/$target/release/job-search-assistant" "$app/Contents/MacOS/"
 cp "$root/sidecars/$target/opencode" "$root/sidecars/$target/browse" "$app/Contents/MacOS/"
 cp "$root/packaging/macos/Info.plist" "$app/Contents/Info.plist"
 cat > "$app/Contents/Resources/en.lproj/InfoPlist.strings" <<EOF
@@ -44,7 +45,7 @@ ditto "$app" "$staging/$name.app"
 ln -s /Applications "$staging/Applications"
 rm -f "$dmg"
 for attempt in 1 2 3 4 5; do  # hdiutil sometimes reports "resource busy" on CI machines
-  hdiutil create -quiet -fs APFS -format ULFO -volname "$display_name" -srcfolder "$staging" "$dmg" && break
+  hdiutil create -quiet -fs APFS -format ULFO -volname "$name" -srcfolder "$staging" "$dmg" && break
   [ "$attempt" -lt 5 ] || exit 1
   sleep 5
 done

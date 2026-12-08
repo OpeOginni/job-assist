@@ -1,9 +1,9 @@
-// Cover letter template. Text arrives as data in `sys.inputs.data`; see cv.typ.
-#let d = json(bytes(sys.inputs.data))
+// Cover letter template. Text arrives as data in `/data.json`; see cv.typ.
+#let d = json("/data.json")
 
 #set document(title: "Cover letter, " + d.name, author: d.name)
-#set page(paper: sys.inputs.paper, margin: (x: 1in, y: 0.9in))
-#set text(font: "Source Sans 3", size: 11pt, hyphenate: false, lang: "en", fill: luma(25))
+#set page(paper: d.paper, margin: (x: 1in, y: 0.9in))
+#set text(font: "Source Sans 3", size: 11pt, hyphenate: false, lang: d.lang, fill: luma(25))
 #set par(leading: 0.62em, spacing: 1.05em)
 
 #text(size: 18pt, weight: "bold", d.name) \

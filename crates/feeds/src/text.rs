@@ -2,15 +2,37 @@
 //! Same aim as career-ops `providers/_html-to-text.mjs` (MIT), written smaller.
 
 const BLOCKS: &[&str] = &[
-    "p", "div", "br", "ul", "ol", "h1", "h2", "h3", "h4", "h5", "h6", "tr", "table", "section",
-    "article", "header", "footer", "blockquote", "pre", "hr", "dl", "dt", "dd",
+    "p",
+    "div",
+    "br",
+    "ul",
+    "ol",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "tr",
+    "table",
+    "section",
+    "article",
+    "header",
+    "footer",
+    "blockquote",
+    "pre",
+    "hr",
+    "dl",
+    "dt",
+    "dd",
 ];
 const SKIPPED: &[&str] = &["script", "style", "head", "title"];
 
 pub fn html_to_text(html: &str) -> String {
     // Greenhouse escapes its HTML (`&lt;p&gt;`): unescape once more when that is the case.
     let unescaped;
-    let html = if html.contains("&lt;") && html.matches("&lt;").count() > html.matches('<').count() {
+    let html = if html.contains("&lt;") && html.matches("&lt;").count() > html.matches('<').count()
+    {
         unescaped = html_escape::decode_html_entities(html).into_owned();
         &unescaped
     } else {
@@ -18,6 +40,17 @@ pub fn html_to_text(html: &str) -> String {
     };
 
     let mut out = Lines::default();
+    // Plain text keeps its own line breaks.
+    if !html
+        .match_indices('<')
+        .any(|(i, _)| starts_tag(&html[i + 1..]))
+    {
+        for line in html.lines() {
+            out.text(line);
+            out.break_line();
+        }
+        return out.lines.join("\n");
+    }
     let mut rest = html;
     let mut skipping: Option<String> = None;
     while !rest.is_empty() {
@@ -28,8 +61,7 @@ pub fn html_to_text(html: &str) -> String {
             break;
         };
         let tag_and_rest = &rest[open + 1..];
-        // A tag starts with a letter, `/`, `!` or `?`; any other `<` is text ("Salary < $100k").
-        if !tag_and_rest.starts_with(|c: char| c.is_ascii_alphabetic() || matches!(c, '/' | '!' | '?')) {
+        if !starts_tag(tag_and_rest) {
             if skipping.is_none() {
                 out.text(&rest[..open + 1]);
             }
@@ -67,8 +99,10 @@ pub fn html_to_text(html: &str) -> String {
             continue;
         }
         // Browsers ignore the `/` in `<script/>`: skip to its closing tag when there is one.
-        let self_closed = tag.ends_with('/') && !rest.to_ascii_lowercase().contains(&format!("</{name}"));
-        if !closing && SKIPPED.contains(&name.as_str()) && !self_closed {
+        if !closing
+            && SKIPPED.contains(&name.as_str())
+            && !(tag.ends_with('/') && !rest.to_ascii_lowercase().contains(&format!("</{name}")))
+        {
             skipping = Some(name);
         } else if name == "li" {
             // An empty item leaves no dash behind.
@@ -88,6 +122,11 @@ pub fn html_to_text(html: &str) -> String {
     }
     out.break_line();
     out.lines.join("\n")
+}
+
+/// A tag starts with a letter, `/`, `!` or `?`; any other `<` is text ("Salary < $100k").
+fn starts_tag(after_lt: &str) -> bool {
+    after_lt.starts_with(|c: char| c.is_ascii_alphabetic() || matches!(c, '/' | '!' | '?'))
 }
 
 #[derive(Default)]
@@ -131,7 +170,10 @@ mod tests {
     #[test]
     fn paragraphs_lists_and_entities() {
         let html = "<h2>About</h2><p>We&rsquo;re  small &amp;\n kind.</p><ul><li><p>Write SQL</p></li><li>Ship&nbsp;it</li></ul><script>x()</script>";
-        assert_eq!(html_to_text(html), "About\nWe’re small & kind.\n- Write SQL\n- Ship it");
+        assert_eq!(
+            html_to_text(html),
+            "About\nWe’re small & kind.\n- Write SQL\n- Ship it"
+        );
     }
 
     #[test]
@@ -143,24 +185,52 @@ mod tests {
     #[test]
     fn plain_text_passes_through() {
         assert_eq!(html_to_text("Just text, 5 < 6."), "Just text, 5 < 6.");
+        assert_eq!(
+            html_to_text("About us\r\n\n  We  care.\n- Nights &amp; weekends"),
+            "About us\nWe care.\n- Nights & weekends"
+        );
     }
 
     #[test]
     fn bare_angle_brackets_are_text() {
         assert_eq!(html_to_text("<p>Salary < $100k</p>"), "Salary < $100k");
         assert_eq!(html_to_text("&lt;p&gt;5 &lt; 6&lt;/p&gt;"), "5 < 6");
-        assert_eq!(html_to_text("< 3 years, > 99% uptime"), "< 3 years, > 99% uptime");
+        assert_eq!(
+            html_to_text("< 3 years, > 99% uptime"),
+            "< 3 years, > 99% uptime"
+        );
     }
 
     #[test]
     fn nested_and_empty_list_items() {
-        assert_eq!(html_to_text("<ul><li><ul><li>Child</li></ul></li></ul>"), "- Child");
+        assert_eq!(
+            html_to_text("<ul><li><ul><li>Child</li></ul></li></ul>"),
+            "- Child"
+        );
         assert_eq!(html_to_text("<ul><li></li></ul><p>After</p>"), "After");
     }
 
     #[test]
+    fn many_self_closed_tags_stay_fast() {
+        let html = "<p>line<br/></p>".repeat(50_000);
+        let start = std::time::Instant::now();
+        assert_eq!(html_to_text(&html).lines().count(), 50_000);
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(2),
+            "{:?}",
+            start.elapsed()
+        );
+    }
+
+    #[test]
     fn comments_and_self_closed_scripts() {
-        assert_eq!(html_to_text("<!--[if gte mso 9]><xml>meta</xml><![endif]--><p>Role</p>"), "Role");
-        assert_eq!(html_to_text("<script type=\"text/javascript\"/>alert(1)</script><p>Role</p>"), "Role");
+        assert_eq!(
+            html_to_text("<!--[if gte mso 9]><xml>meta</xml><![endif]--><p>Role</p>"),
+            "Role"
+        );
+        assert_eq!(
+            html_to_text("<script type=\"text/javascript\"/>alert(1)</script><p>Role</p>"),
+            "Role"
+        );
     }
 }

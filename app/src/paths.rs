@@ -8,6 +8,24 @@ pub const APP_NAME: &str = "J*b Assist";
 const DATA_DIR_NAME: &str = "Jb Assist";
 const LEGACY_DATA_DIR_NAME: &str = "Job Search Assistant";
 const DIR_NAME: &str = "JobSearchAssistant";
+/// The data folder's subfolder for files only the app and its assistant use. The CV, profile,
+/// answers and jobs stay at the top, where the person looks.
+pub const APP_FILES: &str = "App files";
+/// The files that live in [`APP_FILES`], moved there from the top on start.
+const APP_FILE_NAMES: &[&str] = &[
+    "cv.raw.txt",
+    "cv.tidy.txt",
+    "profile.suggested.json",
+    "chat.json",
+    "chat-action.json",
+    "chat-context.json",
+    "browse-found.json",
+    "known-jobs.json",
+    "sources.json",
+    "seen.json",
+    "settings.json",
+    "found.json",
+];
 
 #[derive(Clone, Debug)]
 pub struct Paths {
@@ -30,10 +48,16 @@ impl Paths {
             .map(|home| {
                 let next = home.join(DATA_DIR_NAME);
                 let legacy = home.join(LEGACY_DATA_DIR_NAME);
-                if !next.exists() && legacy.is_dir() { legacy } else { next }
+                if !next.exists() && legacy.is_dir() {
+                    legacy
+                } else {
+                    next
+                }
             })
             .unwrap_or_else(|| PathBuf::from(DATA_DIR_NAME));
-        let root = dirs::data_dir().map(|d| d.join(DIR_NAME)).unwrap_or_else(|| PathBuf::from(DIR_NAME));
+        let root = dirs::data_dir()
+            .map(|d| d.join(DIR_NAME))
+            .unwrap_or_else(|| PathBuf::from(DIR_NAME));
         Paths::under(data, root)
     }
 
@@ -47,10 +71,39 @@ impl Paths {
     }
 
     pub fn ensure(&self) -> std::io::Result<()> {
-        for dir in [&self.data.join("jobs"), &self.oc_config, &self.oc_home, &self.logs] {
+        for dir in [
+            &self.data.join("jobs"),
+            &self.data.join(APP_FILES),
+            &self.oc_config,
+            &self.oc_home,
+            &self.logs,
+        ] {
             std::fs::create_dir_all(dir)?;
         }
+        // Folders made before there was one for the app's own files. A file that can't move now (open
+        // elsewhere on Windows) is tried again next start rather than stopping the app.
+        for name in APP_FILE_NAMES {
+            let (old, new) = (self.data.join(name), self.data.join(APP_FILES).join(name));
+            if old.is_file()
+                && !new.exists()
+                && let Err(e) = std::fs::rename(&old, &new)
+            {
+                eprintln!("could not move {} into {APP_FILES}: {e}", old.display());
+            }
+        }
         Ok(())
+    }
+
+    /// A file only the app and its assistant use, in [`APP_FILES`]. One the app keeps for itself
+    /// that could not be moved there yet is used where it is, so its history is not lost while it
+    /// waits for the next start. The assistant's files are always in [`APP_FILES`], where the
+    /// skills look.
+    pub fn app_file(&self, name: &str) -> PathBuf {
+        let old = self.data.join(name);
+        if ["seen.json", "settings.json", "chat.json"].contains(&name) && old.is_file() {
+            return old;
+        }
+        self.data.join(APP_FILES).join(name)
     }
 
     pub fn job_dir(&self, id: &str) -> PathBuf {
@@ -78,22 +131,40 @@ pub fn job_id_ok(id: &str) -> bool {
 }
 
 /// A helper program shipped with the app (`opencode`, `browse`).
-/// Order: an override for development, the folder the app runs from, then a copy the
-/// developer already has installed.
+/// Order: an override for development, the folder the app runs from, then, in development
+/// builds only, a copy the developer already has installed.
 pub fn sidecar(name: &str) -> Option<PathBuf> {
-    let exe = if cfg!(windows) { format!("{name}.exe") } else { name.to_string() };
+    let exe = if cfg!(windows) {
+        format!("{name}.exe")
+    } else {
+        name.to_string()
+    };
     let env = format!("JSA_{}_BIN", name.to_uppercase());
-    if let Some(path) = std::env::var_os(env).map(PathBuf::from).filter(|p| p.is_file()) {
+    if let Some(path) = std::env::var_os(env)
+        .map(PathBuf::from)
+        .filter(|p| p.is_file())
+    {
         return Some(path);
     }
-    let beside = std::env::current_exe().ok().and_then(|p| p.canonicalize().ok());
-    if let Some(path) = beside.as_deref().and_then(Path::parent).map(|d| d.join(&exe)).filter(|p| p.is_file()) {
-        return Some(path);
-    }
-    let home = dirs::home_dir()?;
-    [home.join(".opencode").join("bin").join(&exe), home.join(".local").join("bin").join(&exe)]
+    let beside = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.canonicalize().ok());
+    let beside = beside
+        .as_deref()
+        .and_then(Path::parent)
+        .map(|d| d.join(&exe))
+        .filter(|p| p.is_file());
+    #[cfg(debug_assertions)]
+    let beside = beside.or_else(|| {
+        let home = dirs::home_dir()?;
+        [
+            home.join(".opencode").join("bin").join(&exe),
+            home.join(".local").join("bin").join(&exe),
+        ]
         .into_iter()
         .find(|p| p.is_file())
+    });
+    beside
 }
 
 #[cfg(test)]
@@ -105,7 +176,36 @@ mod tests {
         const ILLEGAL: [char; 9] = ['<', '>', ':', '"', '/', '\\', '|', '?', '*'];
         assert_eq!(APP_NAME, "J*b Assist");
         for name in [DATA_DIR_NAME, LEGACY_DATA_DIR_NAME, DIR_NAME] {
-            assert!(!name.chars().any(|c| ILLEGAL.contains(&c)), "{name:?} contains a Windows-illegal character");
+            assert!(
+                !name.chars().any(|c| ILLEGAL.contains(&c)),
+                "{name:?} contains a Windows-illegal character"
+            );
         }
+    }
+
+    #[test]
+    fn app_files_move_into_their_folder() {
+        let root =
+            std::env::temp_dir().join(format!("jsa-paths-{}", uuid::Uuid::new_v4().simple()));
+        let paths = Paths::under(root.join("data"), root.clone());
+        std::fs::create_dir_all(&paths.data).unwrap();
+        for name in ["seen.json", "profile.json", "cv.raw.txt"] {
+            std::fs::write(paths.data.join(name), name).unwrap();
+        }
+        paths.ensure().unwrap();
+        assert_eq!(
+            std::fs::read_to_string(paths.app_file("seen.json")).unwrap(),
+            "seen.json"
+        );
+        assert!(
+            paths.app_file("cv.raw.txt").exists()
+                && !paths.data.join("seen.json").exists()
+                && !paths.data.join("cv.raw.txt").exists()
+        );
+        assert!(
+            paths.data.join("profile.json").exists(),
+            "the person's own files stay at the top"
+        );
+        let _ = std::fs::remove_dir_all(root);
     }
 }

@@ -2519,7 +2519,6 @@ name = "jsa-doc"
 version = "0.1.0"
 dependencies = [
  "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -2529,6 +2528,7 @@ dependencies = [
  "html-escape",
  "serde",
  "serde_json",
+ "unicode-normalization",
  "ureq",
  "url",
 ]
@@ -2537,6 +2537,7 @@ dependencies = [
 name = "jsa-render"
 version = "0.1.0"
 dependencies = [
+ "fontdb",
  "jsa-doc",
  "pdf-extract",
  "png",

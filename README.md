@@ -1,0 +1,78 @@
+# J*b Assist
+
+A desktop app that helps you look for work, whatever the job. Give it your CV once. It then:
+
+- finds jobs at the employers and on the job sites you choose, or checks a job link you paste;
+- tells you how well each job fits your CV, and why;
+- writes a CV and cover letter for the job, and checks every line against your CV and your own
+  answers, so nothing is made up;
+- fills in the application form in your own Chrome, and sends it only when you say so.
+
+It runs on an AI account you already have: a paid ChatGPT plan (Plus or Pro), or an OpenCode
+or OpenRouter key.
+
+## Install
+
+Download the installer for your computer and follow [docs/INSTALL.md](docs/INSTALL.md). It shows
+what to click on a Mac and on Windows.
+
+## First steps
+
+1. **Connect your AI account.** Click "Sign in with ChatGPT", or open "Other AI accounts" to
+   paste a key.
+2. **Add your CV.** Choose a PDF or Word file, or paste the text.
+3. **Find jobs.** On the Jobs screen, paste a job link, or click "Find jobs". You can also ask
+   the Assistant in plain words, such as "Find jobs near where I live".
+4. **Prepare an application.** Pick a job and click "Prepare my application". Your CV and
+   cover letter appear when they are ready. Click "Edit text" to correct a line yourself.
+5. **Apply.** Have the form filled in, check it, then send it yourself or let the app send it.
+   Applications shows where each one stands.
+
+To search LinkedIn or Indeed, or to fill in forms, the app asks you to add its Chrome extension
+when it first needs it.
+
+## Where your files are
+
+Everything is in a folder called **Jb Assist** in your home folder, as ordinary files:
+
+- `cv.txt` and `profile.json`: your CV and what you are looking for;
+- `answers.json`: the answers you gave the assistant (also shown on the Profile screen, where you
+  can change or delete them);
+- `jobs/`: one folder per job, with the posting, the fit, your CV and cover letter as PDFs
+  (named like `Amara Okafor CV.pdf`), and a record of what was sent.
+
+Delete a job's folder and it is gone from the app. Profile > "Open my folder" opens it.
+
+## Privacy
+
+- Your files stay on your computer. There is no J*b Assist account or server.
+- To do its work, the assistant sends your CV, profile, answers and the job posting to the AI
+  account you connected (OpenAI, OpenCode or OpenRouter), under that account's terms.
+- The Chrome extension works in your own browser, where you are signed in. Searching job sites
+  only reads pages.
+- Nothing is sent to an employer until you approve it. Legal tick-boxes and CAPTCHAs are always
+  left for you.
+
+## For developers
+
+The app is Rust, with the [Rune](app/src/ui/STYLE.md) UI in `app/src/ui`. It starts a bundled
+OpenCode server whose skills (`opencode-config/skills`) write JSON files the app reads. Design
+decisions are in [DECISIONS.md](DECISIONS.md).
+
+```sh
+scripts/fetch-sidecars.sh          # downloads the pinned OpenCode and browser helper
+cargo run -p job-search-assistant  # builds and opens the app
+cargo test --workspace
+node --test tests/gate/gate.test.mjs
+cargo clippy --workspace --all-targets
+```
+
+`JSA_DATA_DIR=/some/scratch/folder` keeps all data out of your home folder. To look at a screen
+without starting the assistant:
+
+```sh
+target/debug/job-search-assistant --list-scenes
+target/debug/job-search-assistant --scene documents --snap out.png --size 1000x700
+```
+
+Installers are built by `packaging/macos/build-app.sh` and `packaging/windows/build-installer.ps1`.

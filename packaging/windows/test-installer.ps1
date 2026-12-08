@@ -1,6 +1,6 @@
 # Checks a built installer on a throwaway Windows machine (CI): silent install, the app's
 # --self-test, a normal start with a screenshot, then a silent uninstall.
-#   packaging\windows\test-installer.ps1 -Installer dist\JbAssist-Setup-0.1.0-windows-x64.exe -Screenshot shot.png
+#   packaging\windows\test-installer.ps1 -Installer 'dist\Jb Assist Setup 0.1.0 windows-x64.exe' -Screenshot shot.png
 param(
     [Parameter(Mandatory)] [string]$Installer,
     [Parameter(Mandatory)] [string]$Screenshot

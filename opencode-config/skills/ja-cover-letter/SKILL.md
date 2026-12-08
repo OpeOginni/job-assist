@@ -18,7 +18,7 @@ Letter rules adapted from career-ops `modes/cover.md` (MIT).
    and change what the direction asks.
 2. A letter needs the person's own reason for wanting this job. Look in `answers.json` for an
    answer with this job's `job_id` whose question asks why they want this role or this employer.
-   Other answers for the job, such as gap answers from `ja-gaps` ("Have you used SQL?") or a
+   Other answers for the job, such as gap answers from `ja-gaps` ("Have you worked night shifts?", "Have you used SQL?") or a
    direction, are not a reason and do not count. When there is no such answer, ask once with
    the question tool:
    - "Why do you want this job?" Offer two or three honest angles taken from the posting and
