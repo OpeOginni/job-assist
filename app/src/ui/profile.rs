@@ -407,7 +407,12 @@ fn logins(s: &State, t: &Look) -> Option<El> {
             .filter(|(id, _)| *id == login.id)
             .map(|(_, password)| password.clone());
         let copied = s.login_copied.as_deref() == Some(login.id.as_str());
-        let (show, copy, remove) = (login.id.clone(), login.id.clone(), login.id.clone());
+        let (open, show, copy, remove) = (
+            login.id.clone(),
+            login.id.clone(),
+            login.id.clone(),
+            login.id.clone(),
+        );
         let (eye, eye_label) = if shown.is_some() {
             (&icons::EYE_OFF, "Hide the password")
         } else {
@@ -420,6 +425,15 @@ fn logins(s: &State, t: &Look) -> Option<El> {
         };
         let tools = row()
             .gap(6.0)
+            .child(
+                look::icon_button(
+                    &icons::EXTERNAL_LINK,
+                    "Open the sign-in page",
+                    IconKind::Plain,
+                    t,
+                )
+                .on_press(move |s: &mut State| state::open_login(s, &open)),
+            )
             .child(
                 look::icon_button(eye, eye_label, IconKind::Plain, t)
                     .on_press(move |s: &mut State| state::toggle_password(s, &show)),
@@ -452,8 +466,24 @@ fn logins(s: &State, t: &Look) -> Option<El> {
                         .shrink()
                         .min_w(0.0)
                         .gap(2.0)
-                        .child(look::line(login.site.clone(), ty::BODY_STRONG, t.c.ink))
-                        .child(look::line(login.username.clone(), ty::META, t.c.ink_2))
+                        .child(look::line(
+                            if login.company.is_empty() {
+                                login.site.clone()
+                            } else {
+                                login.company.clone()
+                            },
+                            ty::BODY_STRONG,
+                            t.c.ink,
+                        ))
+                        .child(look::line(
+                            if login.company.is_empty() {
+                                login.username.clone()
+                            } else {
+                                format!("{} · {}", login.site, login.username)
+                            },
+                            ty::META,
+                            t.c.ink_2,
+                        ))
                         .children(shown.map(|password| look::words(password, ty::BODY, t.c.ink))),
                 )
                 .child(tools),

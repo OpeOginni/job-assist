@@ -22,6 +22,8 @@ const LOCKED: i32 = 3;
 pub struct Login {
     /// Deadbolt's short id.
     pub id: String,
+    /// The company the assistant made the account for; empty for one the person added.
+    pub company: String,
     /// The host the login is for, such as `acme.wd3.myworkdayjobs.com`.
     pub site: String,
     pub username: String,
@@ -181,8 +183,14 @@ impl Logins {
     }
 
     pub fn list(&self) -> Result<Vec<Login>, String> {
-        let out = self.run(&["ls", "-v", VAULT], None)?;
+        let out = self.run(&["ls", "--type", "login", "-v", VAULT], None)?;
         Ok(out.lines().filter_map(parse_line).collect())
+    }
+
+    /// The page to sign in on: where the account was made, or the site for one the person added.
+    pub fn address(&self, id: &str) -> Result<String, String> {
+        let out = self.run(&["get", id, "-f", "url", "-v", VAULT], None)?;
+        Ok(out.trim().to_owned())
     }
 
     pub fn password(&self, id: &str) -> Result<String, String> {
@@ -250,17 +258,20 @@ impl Logins {
     }
 }
 
-/// `ls` prints `id<TAB>label<TAB>username` for a login.
+/// `ls` prints `id<TAB>label<TAB>username` for a login. The assistant names the logins it makes
+/// `<company> · <host>`; the person's are named by the host alone.
 fn parse_line(line: &str) -> Option<Login> {
     let mut parts = line.split('\t');
     let id = parts.next()?.trim();
-    let site = parts.next()?.trim();
+    let label = parts.next()?.trim();
+    let (company, site) = label.rsplit_once(" · ").unwrap_or(("", label));
     if id.is_empty() || site.is_empty() {
         return None;
     }
     Some(Login {
         id: id.to_owned(),
-        site: site.to_owned(),
+        company: company.trim().to_owned(),
+        site: site.trim().to_owned(),
         username: parts.next().unwrap_or_default().trim().to_owned(),
     })
 }
@@ -307,8 +318,18 @@ mod tests {
             parse_line("e8e1\tacme.myworkdayjobs.com\tamara@example.com"),
             Some(Login {
                 id: "e8e1".into(),
+                company: String::new(),
                 site: "acme.myworkdayjobs.com".into(),
                 username: "amara@example.com".into()
+            })
+        );
+        assert_eq!(
+            parse_line("5ae2\tAcme Ltd · acme.wd3.myworkdayjobs.com\ta@b.c"),
+            Some(Login {
+                id: "5ae2".into(),
+                company: "Acme Ltd".into(),
+                site: "acme.wd3.myworkdayjobs.com".into(),
+                username: "a@b.c".into()
             })
         );
         assert_eq!(parse_line(""), None);
@@ -336,6 +357,7 @@ mod tests {
         let list = logins.list().unwrap();
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].site, "linkedin.com");
+        assert_eq!(logins.address(&list[0].id).unwrap(), "https://linkedin.com");
         assert_eq!(list[0].username, "amara@example.com");
         // Locked behind the app's back, it unlocks itself.
         logins.command(&["lock"], None).unwrap();

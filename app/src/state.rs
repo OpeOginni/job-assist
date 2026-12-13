@@ -1919,6 +1919,25 @@ pub fn copy_password(s: &mut State, id: &str, tx: &mut Tx) {
     });
 }
 
+/// Opens the page to sign in on with a login, for the person to sign in themselves.
+pub fn open_login(s: &mut State, id: &str) {
+    let (Some(logins), Some(handle)) = (s.logins.clone(), s.handle.clone()) else {
+        return;
+    };
+    let id = id.to_owned();
+    std::thread::spawn(move || {
+        let address = logins.address(&id);
+        handle.update(move |s, tx: &mut Tx| match address.map(|a| job_url(&a)) {
+            Ok(Some(url)) => {
+                let _ = tx.open_url(&url);
+                s.login_note = None;
+            }
+            Ok(None) => s.login_note = Some("This login has no page to open.".into()),
+            Err(e) => s.login_note = Some(e),
+        });
+    });
+}
+
 /// Lists the logins again, off the UI thread: after an application step, which may have made one.
 pub fn refresh_logins(s: &State) {
     let (Some(logins), Some(handle)) = (s.logins.clone(), s.handle.clone()) else {

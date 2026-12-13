@@ -228,8 +228,10 @@ The app is named **J*b Assist** (filesystem paths, folders and installer filenam
   never used on a subdomain: on a shared host such as myworkdayjobs.com that would hand one
   employer's password to another. Pages must be https (loopback excepted, for tests), and calls run
   one at a time so "password" and "confirm password" filled together make one login. With a
-  `username` and no saved login it has Deadbolt make a password to the site's own rules, saves it
-  with a note naming the job, then fills it. Its answer names the host and username, never the
+  `username` (the person's email) and no saved login it has Deadbolt make a password to the site's
+  own rules, saves it, then fills it. A login the assistant makes is named "<company> · <host>", its
+  address is the sign-in page, and its notes give the role, the date and the application's link,
+  so the person can find it and sign in themselves later. Its answer names the host and username, never the
   password. The agent's own `fill` and `type` are refused on password fields, so every account's
   password is the one saved.
 - **Signing in is not sending.** A submit button whose form has a password field and whose label is
@@ -240,8 +242,10 @@ The app is named **J*b Assist** (filesystem paths, folders and installer filenam
 - **The person stays in charge.** Codes sent to their email or phone, CAPTCHAs, terms tick-boxes on
   account forms, and sites where their email already has an account are handed to them. Other
   sites' sign-ins (Google, LinkedIn, Microsoft) are theirs.
-- **Seeing them.** Profile > "Job site logins" lists every login (site and username), shows or
-  copies a password on request, deletes one, and adds one the person already has.
+- **Seeing them.** Profile > "Job site logins" lists every login (company, site and username),
+  opens its sign-in page, shows or copies a password on request, deletes one, and adds one the
+  person already has. On a host with both, the person's own login is used before one the assistant
+  made.
 
 ## Build order
 

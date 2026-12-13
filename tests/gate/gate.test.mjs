@@ -122,7 +122,7 @@ await gate.setup({
 const SESSIONS = {
   find: { metadata: { kind: "find", hosts: ["linkedin.com", "indeed.com"] }, location: { directory: dir } },
   none: { metadata: {}, location: { directory: dir } },
-  applyA: { metadata: { jobID: JOB, applyUrl: APPLY, submitAllowed: false }, location: { directory: dir } },
+  applyA: { metadata: { jobID: JOB, applyUrl: APPLY, company: "Acme · Ltd\n", role: "Data Analyst", submitAllowed: false }, location: { directory: dir } },
 }
 // An applying session the person approved.
 const approvedSession = (id) => (SESSIONS[id] = { metadata: { jobID: JOB, applyUrl: APPLY, submitAllowed: true }, location: { directory: dir } })
@@ -376,6 +376,8 @@ test("site_password exists only with the app's logins, and only for applying", a
   assert.equal(fills().length, 0)
 })
 
+const PAGE3 = APPLY
+
 test("a new account gets a saved password the agent never sees", async () => {
   setStore({})
   rmSync(FILLS, { force: true })
@@ -385,10 +387,11 @@ test("a new account gets a saved password the agent never sees", async () => {
   const made = await sitePassword({ tab: 3, ref: "pw", username: "amara@example.com" })
   assert.match(made, /Made a new password for acme\.example, saved it/)
   const [item] = store().items
-  assert.equal(item.title, "acme.example")
+  // Named for the person to find: the company and the host, the sign-in page, and the application it came from.
+  assert.equal(item.title, "Acme Ltd · acme.example")
   assert.equal(item.username, "amara@example.com")
-  assert.equal(item.url, "https://acme.example")
-  assert.match(item.notes, /Acme Data Analyst \(2\)/)
+  assert.equal(item.url, PAGE3)
+  assert.match(item.notes, /^Account made by J\*b Assist on \d{4}-\d{2}-\d{2} while applying for Data Analyst at Acme Ltd\.\nApplication: https:\/\/acme\.example\/apply$/)
   assert.ok(!made.includes(item.password), "the answer holds the password")
   assert.match(await sitePassword({ tab: 9, ref: "pw", username: "-" }), /Filled the saved password for acme\.example/)
   rmSync(FILLS, { force: true })
@@ -417,9 +420,17 @@ test("a saved login signs in on its host or its www twin, never a parent domain,
   assert.ok(!answer.includes("s3cret-Pass!"))
   assert.equal(store().locked, false)
   assert.deepEqual(fills(), [{ tab: 9, value: "s3cret-Pass!", ref: "pw" }])
-  // login.acme.example is another host: acme.example's login is not used there (on Workday it would be every employer's).
+  // login.acme.example is another host: acme.example's login is not used there (on Workday it would be every employer's),
+  // whether the person saved it or the assistant made it.
   rmSync(FILLS, { force: true })
   assert.match(await sitePassword({ tab: 8, ref: "pw" }), /refused: No login is saved for login\.acme\.example/)
+  setStore({ items: [{ title: "Acme · acme.example", username: "a", password: "made" }, { title: "Other · xlogin.acme.example", username: "c", password: "x" }] })
+  assert.match(await sitePassword({ tab: 8, ref: "pw" }), /refused: No login is saved for login\.acme\.example/)
+  // The person's own login comes before one the assistant made.
+  setStore({ items: [{ title: "Acme · acme.example", username: "a", password: "made" }, { title: "acme.example", username: "me", password: "mine" }] })
+  assert.match(await sitePassword({ tab: 9, ref: "pw" }), /Its username is me:/)
+  assert.equal(fills()[0].value, "mine")
+  rmSync(FILLS, { force: true })
   setStore({ items: [{ title: "acme.example", username: "a", password: "site" }, { title: "login.acme.example", username: "b", password: "host" }] })
   assert.match(await sitePassword({ tab: 8, ref: "pw" }), /for login\.acme\.example\. Its username is b/)
   assert.equal(fills()[0].value, "host")

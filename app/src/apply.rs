@@ -417,7 +417,14 @@ impl Work {
                 AGENT,
                 &format!("Apply {}", self.id),
                 &self.model,
-                json!({ "jobID": self.id, "applyUrl": url, "submitAllowed": false }),
+                // The company and role name any account made on the way (logins.rs).
+                json!({
+                    "jobID": self.id,
+                    "applyUrl": url,
+                    "company": job.company,
+                    "role": job.title,
+                    "submitAllowed": false,
+                }),
             )
             .map_err(fail)?;
         // Kept with the job, so it is deleted with it, and the later steps use the same tab.

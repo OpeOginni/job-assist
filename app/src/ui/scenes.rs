@@ -318,11 +318,13 @@ pub const SCENES: &[Scene] = &[
         s.login_list = vec![
             Login {
                 id: "e8e1".into(),
+                company: "Acme Analytics".into(),
                 site: "acme.wd3.myworkdayjobs.com".into(),
                 username: "amara.okafor@example.com".into(),
             },
             Login {
                 id: "b20c".into(),
+                company: String::new(),
                 site: "linkedin.com".into(),
                 username: "amara.okafor@example.com".into(),
             },

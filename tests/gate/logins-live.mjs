@@ -65,7 +65,7 @@ try {
   step("made a scratch store and locked it")
 
   process.env.JSA_DEADBOLT = JSON.stringify({ bin: DEADBOLT, key, vault: "job-sites", env })
-  const sessions = { live: { metadata: { jobID: "Live", applyUrl: `${forms.url}/account`, submitAllowed: false }, location: { directory: scratch } } }
+  const sessions = { live: { metadata: { jobID: "Live", applyUrl: `${forms.url}/account`, company: "Acme", role: "Data Analyst", submitAllowed: false }, location: { directory: scratch } } }
   const hooks = {}
   const tools = {}
   await gate.setup({
@@ -83,7 +83,7 @@ try {
   }
   const sitePassword = async (input) => (await tools.site_password.execute(input, { sessionID: "live" })).content
   const value = (selector) => browse("eval", { tab, selector, expression: "(el) => el.value" })
-  const saved = () => deadbolt(["read", "deadbolt://job-sites/127.0.0.1/password"]).replace(/\n$/, "")
+  const saved = (field = "password") => deadbolt(["read", `deadbolt://job-sites/${encodeURIComponent("Acme · 127.0.0.1")}/${field}`]).replace(/\n$/, "")
   const received = () => readFileSync(forms.log, "utf8").trim().split("\n").map((l) => JSON.parse(l))
   const posted = (entry, name) => entry.fields.find((f) => f.name === name)?.value
   const waitFor = async (check) => {
@@ -123,6 +123,9 @@ try {
   assert.ok(!made.includes(password) && !confirm.includes(password), "an answer holds the password")
   assert.equal(value("#pw"), password)
   assert.equal(value("#pw2"), password)
+  // Named and described for the person to find and sign in with later.
+  assert.equal(saved("url"), `${forms.url}/account`)
+  assert.match(saved("notes"), new RegExp(`applying for Data Analyst at Acme\\.\\nApplication: ${forms.url}/account$`))
   step("site_password made, saved and filled the password in both fields, unlocking the store itself")
   const snapshot = JSON.stringify(browse("snapshot", { tab }))
   assert.ok(!snapshot.includes(password), "the page snapshot shows the password")

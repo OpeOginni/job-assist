@@ -476,47 +476,70 @@ const deadbolt = (logins) => {
   }
 }
 
-// A login's title is the host it was made on, or that host with or without "www.": one the person saved as
-// "linkedin.com" serves www.linkedin.com. Never a parent domain, which on Workday, Taleo or iCIMS is every employer's.
+// A login is named "<company> · <host>" when the assistant made it, or "<host>" when the person added it. It serves its
+// host, and that host with or without "www.": one saved as "linkedin.com" serves www.linkedin.com. Never a parent
+// domain, which on Workday, Taleo or iCIMS is every employer's.
 const loginNames = (host) => [host, host.startsWith("www.") ? host.slice(4) : `www.${host}`]
+const servesHost = (label, host) => loginNames(host).some((name) => label === name || label.endsWith(` · ${name}`))
+// A company name fit for a login's name: one line, no separator of its own, not too long.
+const companyName = (company) =>
+  (typeof company === "string" ? company : "").replace(/[\s·]+/g, " ").trim().slice(0, 60).trim()
 // Passwords go over https only, apart from this computer's own test pages.
 const LOOPBACK = new Set(["127.0.0.1", "localhost", "[::1]"])
 
-const reference = (vault, title, field) => `deadbolt://${encodeURIComponent(vault)}/${encodeURIComponent(title)}/${field}`
 const firstLine = (text) => text.replace(/\r?\n$/, "")
 
 const sitePasswordTool = (logins, { browse, inspect, tabUrl, session }) => {
   const db = deadbolt(logins)
   let queue = Promise.resolve()
 
-  // The saved login for host: { title, username, password }, or null when there is none.
+  // The saved login for host: { id, title, username, password }, or null when there is none. `ls` prints
+  // id<TAB>name<TAB>username; the person's own login for a host comes before one the assistant made.
   const find = async (host) => {
-    for (const title of loginNames(host)) {
-      const password = await db(["read", reference(logins.vault, title, "password")])
-      if (password.code === 0) {
-        const username = await db(["read", reference(logins.vault, title, "username")])
-        return { title, username: username.code === 0 ? firstLine(username.stdout) : "", password: firstLine(password.stdout) }
-      }
-      if (!/no item titled/i.test(password.stderr)) throw new Error(`Could not read the job site logins: ${password.stderr.slice(0, 200)}`)
-    }
-    return null
+    const listed = await db(["ls", "--type", "login", "-v", logins.vault])
+    if (listed.code !== 0) throw new Error(`Could not read the job site logins: ${listed.stderr.slice(0, 200)}`)
+    const items = listed.stdout
+      .split("\n")
+      .map((line) => line.split("\t"))
+      .filter(([id, label]) => id && label && servesHost(label.trim(), host))
+      .map(([id, label, username]) => ({ id: id.trim(), title: label.trim(), username: (username ?? "").trim() }))
+      .sort((a, b) => Number(a.title.includes(" · ")) - Number(b.title.includes(" · ")))
+    if (items.length === 0) return null
+    const password = await db(["get", items[0].id, "-v", logins.vault])
+    if (password.code !== 0) throw new Error(`Could not read the job site logins: ${password.stderr.slice(0, 200)}`)
+    return { ...items[0], password: firstLine(password.stdout) }
   }
 
-  // A new login for host with a password Deadbolt makes to the site's own rules.
-  const create = async (host, username, jobID) => {
+  // A new login for host with a password Deadbolt makes to the site's own rules. It is named after the company and
+  // the host, its address is the sign-in page, and its notes say which application made it and where that is, so
+  // the person can find it and sign in themselves later.
+  const create = async (host, username, meta, page) => {
+    const company = companyName(meta.company)
+    const role = companyName(meta.role)
+    const title = company ? `${company} · ${host}` : host
+    const signIn = new URL(page)
+    signIn.search = ""
+    signIn.hash = ""
+    const job = [role, company && `at ${company}`].filter(Boolean).join(" ") || `jobs/${meta.jobID}/`
+    const notes = [
+      `Account made by J*b Assist on ${new Date().toISOString().slice(0, 10)} while applying for ${job}.`,
+      typeof meta.applyUrl === "string" ? `Application: ${meta.applyUrl}` : "",
+    ]
+      .filter(Boolean)
+      .join("\n")
     const made = await db([
       "new",
       "login",
       `username=${username}`,
-      `url=https://${host}`,
-      `notes=Made by J*b Assist when applying for jobs/${jobID}/ on ${new Date().toISOString().slice(0, 10)}.`,
-      `--name=${host}`,
+      `url=${signIn.href}`,
+      `notes=${notes}`,
+      `--name=${title}`,
       "-v",
       logins.vault,
     ])
     if (made.code !== 0) throw new Error(`Could not save a new login: ${made.stderr.slice(0, 200)}`)
     const found = await find(host)
-    if (!found || found.title !== host) throw new Error("The new login was saved but could not be read back.")
+    if (!found) throw new Error("The new login was saved but could not be read back.")
     return found
   }
 
@@ -575,13 +598,13 @@ const sitePasswordTool = (logins, { browse, inspect, tabUrl, session }) => {
       const host = page.hostname.toLowerCase()
       if (page.protocol !== "https:" && !LOOPBACK.has(host)) throw new Error("This page is not secure (http). Hand the sign-in to the person.")
       // One at a time: "password" and "confirm password" called together must not both make a login.
-      const turn = queue.then(() => fill(input, host, meta.jobID, context.sessionID))
+      const turn = queue.then(() => fill(input, host, meta, el.url, context.sessionID))
       queue = turn.catch(() => {})
       return turn
     },
   }
 
-  async function fill(input, host, jobID, sessionID) {
+  async function fill(input, host, meta, page, sessionID) {
     let login = await find(host)
     let made = false
     if (!login) {
@@ -591,7 +614,7 @@ const sitePasswordTool = (logins, { browse, inspect, tabUrl, session }) => {
           `No login is saved for ${host}. To create an account, fill the new-account form's email, then call site_password again with that email as username. If the person already has an account here, hand the sign-in to them.`,
         )
       if (/[\r\n\t]/.test(username) || username === "-") throw new Error("Pass the username exactly as entered on the form, on one line.")
-      login = await create(host, username, jobID)
+      login = await create(host, username, meta, page)
       made = true
     }
     await type(input, login.password)
@@ -600,7 +623,7 @@ const sitePasswordTool = (logins, { browse, inspect, tabUrl, session }) => {
     return {
       content: made
         ? `Made a new password for ${host}, saved it in the person's job site logins and filled it.${who}`
-        : `Filled the saved password for ${login.title}.${who}`,
+        : `Filled the saved password for ${login.title.split(" · ").pop()}.${who}`,
     }
   }
 }

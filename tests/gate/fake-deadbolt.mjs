@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-// A stand-in for the app's Deadbolt for gate.test.mjs: the few commands `site_password` runs, on a JSON store in the
-// file named by FAKE_DEADBOLT_STORE: { locked, key, vault, items: [{ title, username, password, url, notes }] }.
+// A stand-in for the app's Deadbolt for gate.test.mjs: the few commands `site_password` runs (ls, get, new login), on
+// a JSON store in the file named by FAKE_DEADBOLT_STORE: { locked, key, vault, items: [{ id, title, username, password,
+// url, notes }] }.
 // Exits 3 while locked, as Deadbolt does.
 
 import { readFileSync, writeFileSync } from "node:fs"
@@ -28,30 +29,37 @@ if (command === "unlock") {
 }
 if (store.locked) fail("locked: run `deadbolt unlock`", 3)
 
-if (command === "read") {
-  const m = /^deadbolt:\/\/([^/]+)\/([^/]+)\/([^/]+)$/.exec(rest[0] ?? "")
-  if (!m) fail("bad reference")
-  const [vault, title, field] = [decodeURIComponent(m[1]), decodeURIComponent(m[2]), m[3]]
-  if (vault !== store.vault) fail(`no vault ${vault}`)
-  const item = store.items.find((i) => i.title.toLowerCase() === title.toLowerCase())
-  if (!item) fail(`no item titled "${title}" (or with that id) in vault ${vault}`)
-  console.log(item[field])
+// Every command below takes `-v <vault>` last.
+const vault = rest.indexOf("-v")
+if (vault !== rest.length - 2 || rest[vault + 1] !== store.vault) fail("wrong vault")
+const items = () => (store.items ??= [])
+items().forEach((item, i) => (item.id ??= `id${i}`))
+
+if (command === "ls") {
+  if (rest[0] !== "--type" || rest[1] !== "login") fail("expected --type login")
+  for (const item of items()) console.log(`${item.id}\t${item.title}\t${item.username ?? ""}`)
+  process.exit(0)
+}
+if (command === "get") {
+  const field = rest[1] === "-f" ? rest[2] : "password"
+  const item = items().find((i) => i.id === rest[0])
+  if (!item) fail(`no item titled "${rest[0]}" (or with that id) in vault ${store.vault}`)
+  console.log(item[field] ?? "")
   process.exit(0)
 }
 if (command === "new" && rest[0] === "login") {
-  const item = { password: randomBytes(12).toString("base64") + "!a1" }
+  const item = { id: `id${items().length}`, password: randomBytes(12).toString("base64") + "!a1" }
   for (let i = 1; i < rest.length; i++) {
     if (rest[i].startsWith("--name=")) item.title = rest[i].slice("--name=".length)
-    else if (rest[i] === "-v") {
-      if (rest[++i] !== store.vault) fail("wrong vault")
-    } else {
+    else if (rest[i] === "-v") i++
+    else {
       const at = rest[i].indexOf("=")
       item[rest[i].slice(0, at)] = rest[i].slice(at + 1)
     }
   }
-  store.items.push(item)
+  items().push(item)
   save()
-  console.log(randomBytes(2).toString("hex"))
+  console.log(item.id)
   process.exit(0)
 }
 fail(`unknown command ${command}`, 2)
