@@ -204,6 +204,41 @@ The app is named **J*b Assist** (filesystem paths, folders and installer filenam
   marks, in ink.
 - **Not built:** disconnecting an account from inside the app.
 
+## 11. Job site logins (added 2026-12-13)
+
+- **Why.** Workday, Taleo, iCIMS, SuccessFactors and many employers' own sites want an account before
+  the form. Without one the agent could only hand the tab over, so applying stopped there.
+- **Where they are kept: Deadbolt, the app's own vault.** [Deadbolt](https://github.com/anomalyco/deadbolt)
+  (Anomaly, MIT, Rust) ships beside the app like OpenCode and Browse, pinned by hash. The app gives it
+  its own store, settings and daemon (`DEADBOLT_HOME` and the XDG folders under the app's system
+  folder, `deadbolt/`), so a Deadbolt the person installs is never read or changed, and the person
+  needs no password manager of their own. One vault, `job-sites`. Deadbolt has no Windows build yet,
+  so on Windows there are no saved logins and sign-in pages go to the person, as before.
+- **Unlocking.** The app makes the store on first start with a random passphrase kept in
+  `deadbolt/key`, readable only by the person's account, and unlocks it for 15 minutes whenever it
+  needs a login. Deadbolt locks it again when idle or when the Mac sleeps. The 24-word recovery kit is
+  not kept: the key file already opens the store. The key sits outside the data folder, where the
+  agents' permissions cannot read. Protection at rest is therefore the account's file permissions and
+  FileVault; moving the key to the Keychain waits for a signed app (an unsigned one gets a Keychain
+  prompt after every update).
+- **The agent never sees a password.** The submit gate plugin adds a `site_password` tool. Given a
+  tab and a password field, it checks the field is a real password input on the application's site,
+  takes the site from the page the field is on (never from the agent), reads the saved login for that
+  host (or a parent domain on the same site), and types it through `browse fill` itself. With a
+  `username` and no saved login it has Deadbolt make a password to the site's own rules, saves it
+  with a note naming the job, then fills it. Its answer names the host and username, never the
+  password. The agent's own `fill` and `type` are refused on password fields, so every account's
+  password is the one saved.
+- **Signing in is not sending.** A submit button whose form has a password field and whose label is
+  "Sign in", "Log in", "Sign up", "Create account" or "Register" may be clicked before approval.
+  Anything labelled submit, send, apply and the like stays shut. Limit: a site whose "Register"
+  button also sends an application would get through; none of the common applicant systems does.
+- **The person stays in charge.** Codes sent to their email or phone, CAPTCHAs, terms tick-boxes on
+  account forms, and sites where their email already has an account are handed to them. Other
+  sites' sign-ins (Google, LinkedIn, Microsoft) are theirs.
+- **Seeing them.** Profile > "Job site logins" lists every login (site and username), shows or
+  copies a password on request, deletes one, and adds one the person already has.
+
 ## Build order
 
 1. Window starts OpenCode, scores one pasted job URL, shows the result. Packaged for both systems.

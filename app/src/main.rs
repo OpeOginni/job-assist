@@ -9,6 +9,7 @@ mod browse;
 mod chat;
 mod find;
 mod import;
+mod logins;
 mod logo;
 mod opencode;
 mod paths;
@@ -52,6 +53,10 @@ fn main() {
             }
         })
         .try_run();
+    // The app's Deadbolt daemon would otherwise outlive it (it locks itself after 15 minutes).
+    if let Some(logins) = logins::Logins::new(&paths::Paths::new()) {
+        logins.stop();
+    }
     if let Err(e) = result {
         eprintln!("{} could not start: {e}", paths::APP_NAME);
         std::process::exit(1);

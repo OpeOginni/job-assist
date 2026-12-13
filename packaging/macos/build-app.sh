@@ -20,7 +20,8 @@ export MACOSX_DEPLOYMENT_TARGET=13.0
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/en.lproj"
 cp "$root/target/$target/release/job-search-assistant" "$app/Contents/MacOS/"
-cp "$root/sidecars/$target/opencode" "$root/sidecars/$target/browse" "$app/Contents/MacOS/"
+cp "$root/sidecars/$target/opencode" "$root/sidecars/$target/browse" "$root/sidecars/$target/deadbolt" \
+  "$root/sidecars/$target/deadbolt-enclave" "$app/Contents/MacOS/"
 cp "$root/packaging/macos/Info.plist" "$app/Contents/Info.plist"
 cat > "$app/Contents/Resources/en.lproj/InfoPlist.strings" <<EOF
 "CFBundleDisplayName" = "$display_name";
@@ -32,7 +33,8 @@ plist() { /usr/libexec/PlistBuddy -c "Set :$1 $2" "$app/Contents/Info.plist"; }
 plist CFBundleShortVersionString "$version"
 plist CFBundleVersion "$version"
 
-# Sign inside-out. OpenCode keeps its maker's Developer ID signature; the rest is signed ad hoc.
+# Sign inside-out. OpenCode and Deadbolt keep their makers' Developer ID signatures (Deadbolt checks its helper's
+# signed bytes by hash); the rest is signed ad hoc.
 codesign --force --sign - "$app/Contents/MacOS/browse"
 codesign --force --sign - "$app/Contents/MacOS/job-search-assistant"
 codesign --force --sign - "$app"

@@ -52,6 +52,10 @@ Delete a job's folder and it is gone from the app. Profile > "Open my folder" op
   only reads pages.
 - Nothing is sent to an employer until you approve it. Legal tick-boxes and CAPTCHAs are always
   left for you.
+- When an application site needs an account, the assistant makes one with your email and a new
+  password, which it never sees. On a Mac the passwords are kept in a [Deadbolt](https://github.com/anomalyco/deadbolt)
+  vault of the app's own, on your computer only; Profile > "Job site logins" shows them, and you can
+  add a login you already have so the assistant can sign in with it.
 
 ## For developers
 
@@ -60,7 +64,7 @@ OpenCode server whose skills (`opencode-config/skills`) write JSON files the app
 decisions are in [DECISIONS.md](DECISIONS.md).
 
 ```sh
-scripts/fetch-sidecars.sh          # downloads the pinned OpenCode and browser helper
+scripts/fetch-sidecars.sh          # downloads the pinned OpenCode, browser helper and (macOS) Deadbolt
 cargo run -p job-search-assistant  # builds and opens the app
 cargo test --workspace
 node --test tests/gate/gate.test.mjs

@@ -3,19 +3,28 @@
 // pages described in the file named by FAKE_BROWSE_PAGES.
 //
 // Pages: { "<tab>": { url, elements: { "<ref>": { tag, text, attrs, form, anchor: { href }, control: <element> } }, ids: { "<id>": text } } }
-// `control` is the element a label clicks.
+// `control` is the element a label clicks. `form` is true for an element in a form, or "password" for one in a form
+// that has a password field (a sign-in form).
 
-import { readFileSync } from "node:fs"
+import { appendFileSync, readFileSync } from "node:fs"
 
 const [command, flag, json] = process.argv.slice(2)
-if (command !== "eval" || flag !== "--json") process.exit(2)
+if (!["eval", "fill"].includes(command) || flag !== "--json") process.exit(2)
 const args = JSON.parse(json)
+// `fill` only records what it was asked to type, in the file named by FAKE_BROWSE_FILLS.
+if (command === "fill") {
+  appendFileSync(process.env.FAKE_BROWSE_FILLS, JSON.stringify(args) + "\n")
+  console.log(JSON.stringify({ filled: [{ ok: true }] }))
+  process.exit(0)
+}
 const pages = JSON.parse(readFileSync(process.env.FAKE_BROWSE_PAGES, "utf8"))
 const page = pages[String(args.tab)]
 if (!page) {
   console.error("no such tab")
   process.exit(1)
 }
+
+const form = (spec) => ({ querySelector: (selector) => (spec.form === "password" && selector === "input[type=password]" ? {} : null) })
 
 const node = (spec, parent) => {
   const attrs = spec.attrs ?? {}
@@ -24,10 +33,10 @@ const node = (spec, parent) => {
     innerText: spec.text ?? "",
     value: attrs.value ?? "",
     isContentEditable: false,
-    form: spec.form ? {} : null,
+    form: spec.form ? form(spec) : null,
     getAttribute: (name) => (name in attrs ? attrs[name] : null),
     closest: (selector) => {
-      if (selector === "form") return spec.form ? {} : null
+      if (selector === "form") return spec.form ? form(spec) : null
       if (selector === "a[href]") return spec.tag === "a" && "href" in attrs ? n : parent ?? null
       return n
     },

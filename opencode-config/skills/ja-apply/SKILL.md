@@ -21,7 +21,8 @@ The task gives the application address. Read `cv.md`, `profile.json`, `answers.j
    that tab for everything. When the page is not an application form for this job, or the posting
    is closed, write application.json with `"state": "failed"` and the reason in `left_for_you`.
 2. Take a `browse_snapshot` with `interactive: true`. Read the whole form, every step you can see,
-   before filling anything.
+   before filling anything. When the site asks you to sign in or create an account first, do
+   **Sign in or create an account** below, then come back here.
 3. **Questions only the person may answer.** Legal questions, work permit, visa or sponsorship,
    salary, relocation, notice period, demographic and self-identification questions (gender,
    ethnicity, disability, veteran status), background checks, and consent. Use a saved answer from
@@ -55,6 +56,31 @@ The task gives the application address. Read `cv.md`, `profile.json`, `answers.j
 9. Call `browse_screenshot` with `fullPage: true` and `path: "jobs/<id>/application.png"`.
 10. Write application.json with `"state": "needs_person"` when `left_for_you` holds anything,
     else `"filled"`, and stop.
+
+### Sign in or create an account
+
+Some application sites (Workday, Taleo, iCIMS, SuccessFactors and others) want an account before
+the form. Use the person's email from `profile.json` as the username.
+
+- **Passwords only through `site_password`.** Call it with the tab and the password field's ref,
+  once per password field, including "confirm password". It fills the person's saved password for
+  the site and tells you the username that login uses; never type a password with `browse_fill` or
+  `browse_type`. When the `site_password` tool is not there, hand the whole sign-in to the person
+  (see below).
+- **Sign in** when the page has a sign-in form: fill the email, call `site_password` without a
+  username, and click the sign-in button. When it says no login is saved, look for the page's
+  "Create account" link and go on as below.
+- **Create an account** when there is none: fill the email and any name fields from `profile.json`,
+  call `site_password` with `username` set to the email you filled, and again for the confirm
+  field. Then click "Create account" (or "Register", "Sign up").
+- **Hand to the person**, with `browse_handoff` on the tab, anything that needs them: a code or
+  link sent to their email or phone, a CAPTCHA, a terms or privacy tick-box on the account form,
+  and a site that says the email already has an account (they sign in themselves). Say exactly
+  what to do, such as "Open the email from Acme, click its link, then click Continue here."
+  When it returns, take a snapshot and carry on.
+- Any other site's sign-in (Google, LinkedIn, Microsoft) is the person's: hand it over.
+- An account you make is listed for the person under **Job site logins** in the app; it is not
+  something left for them.
 
 Form quirks: re-snapshot after every selection in a search-as-you-type field, because it rebuilds
 itself; a field that looks filled can still be empty to the site, so trust the read-back; when

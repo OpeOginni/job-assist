@@ -35,6 +35,8 @@ pub struct Paths {
     pub oc_config: PathBuf,
     /// OpenCode's own data, state and cache, kept apart from any OpenCode the person has.
     pub oc_home: PathBuf,
+    /// The job site logins: the app's own Deadbolt store, its settings and its key.
+    pub logins: PathBuf,
     pub logs: PathBuf,
 }
 
@@ -61,11 +63,12 @@ impl Paths {
         Paths::under(data, root)
     }
 
-    fn under(data: PathBuf, root: PathBuf) -> Paths {
+    pub(crate) fn under(data: PathBuf, root: PathBuf) -> Paths {
         Paths {
             data,
             oc_config: root.join("opencode").join("config"),
             oc_home: root.join("opencode").join("home"),
+            logins: root.join("deadbolt"),
             logs: root.join("logs"),
         }
     }
@@ -130,7 +133,7 @@ pub fn job_id_ok(id: &str) -> bool {
     !id.is_empty() && !id.starts_with('.') && !id.contains(['/', '\\', ':', '\0'])
 }
 
-/// A helper program shipped with the app (`opencode`, `browse`).
+/// A helper program shipped with the app (`opencode`, `browse`, `deadbolt`).
 /// Order: an override for development, the folder the app runs from, then, in development
 /// builds only, a copy the developer already has installed.
 pub fn sidecar(name: &str) -> Option<PathBuf> {

@@ -12,6 +12,11 @@
 //
 // In an applying session the agent may write one file: jobs/<jobID>/application.json. Every other edit is refused.
 //
+// Job site logins (DECISIONS.md, section 11): when the app passes its Deadbolt in JSA_DEADBOLT, this plugin adds the
+// `site_password` tool. It types the saved password for the page's site into a password field, making and saving a
+// new one for a new account, and reads Deadbolt itself, so no password is ever in the agent's input or output. The
+// agent may not type into password fields itself.
+//
 // Browse tools arrive here as browse_<tool> (direct calls and calls nested in Code Mode alike). Every tool not
 // listed below is refused, so a new Browse tool stays shut until someone decides where it belongs.
 // Runs inside the opencode binary's Bun with Node built-ins only.
@@ -29,6 +34,9 @@ const SEND = /\b(submit|send|finish|finali[sz]e|complete|confirm|place order|pay
 const APPLY = /\bappl(y|ication)\b/i
 // Labels that move through a form. A submit button with one of these labels may be clicked (multi-step forms).
 const MOVE = /^(next|continue|back|previous|add\b|upload\b|attach\b|remove\b|delete\b|edit\b|skip\b|save (and|&) (continue|next))/i
+// Labels of the button that sends a sign-in or new-account form. On a form with a password field it signs in, it does
+// not apply, so it may be clicked before the person approves sending the application.
+const AUTH = /\b(sign ?in|log ?in|sign ?up|create (an |my |your )?account|register)\b/i
 // Keys that never activate a button or send a form.
 const SAFE_KEY = /^((Shift\+)?Tab|Arrow(Up|Down|Left|Right)|Escape|Backspace|Delete|Home|End|PageUp|PageDown|(Control|Meta)\+a)$/i
 // The only click inputs allowed. Position, force and modifier keys would click something other than the checked target.
@@ -53,7 +61,9 @@ const INSPECT = `(el) => {
   const href = a ? a.href : ''
   const submitControl = (tag === 'button' && (type === 'submit' || (!type && !!c.form))) || (tag === 'input' && (type === 'submit' || type === 'image'))
   const textEntry = tag === 'textarea' || el.isContentEditable || (tag === 'input' && !['submit','image','button','reset','checkbox','radio','file','hidden','range','color'].includes(type))
-  return { tag, type, text, labels, href, submitControl, textEntry, inForm: !!(c.form || c.closest('form')), url: location.href }
+  const form = c.form || c.closest('form')
+  const authForm = !!(form && form.querySelector('input[type=password]'))
+  return { tag, type, text, labels, href, submitControl, textEntry, inForm: !!form, authForm, url: location.href }
 }`
 
 // Words in the label of a control that changes the person's account on a job site, anywhere in it. A click on one
@@ -92,6 +102,10 @@ const siteOf = (host) => {
 }
 
 const isSend = (el) => SEND.test(el.text) || (el.submitControl && !MOVE.test(el.text)) || (APPLY.test(el.text) && (el.submitControl || el.inForm))
+// The button of a sign-in or new-account form: a password field in its form, and words that only sign in.
+const signsIn = (el) => el.authForm === true && AUTH.test(el.text) && !SEND.test(el.text) && !APPLY.test(el.text)
+const isPassword = (el) => el?.tag === "input" && el.type === "password"
+const NO_PASSWORDS = "Fill password fields with site_password, which saves the password for the person."
 
 const sameUrl = (a, b) => {
   try {
@@ -279,7 +293,7 @@ export default {
           if (!approved) {
             const el = await inspect(input)
             if (!el) return `Could not check what this click would do. ${HANDOFF}`
-            return !isSend(el) || `This click would send the application ("${el.text}"), and the person has not approved sending it. ${HANDOFF}`
+            return !isSend(el) || signsIn(el) || `This click would send the application ("${el.text}"), and the person has not approved sending it. ${HANDOFF}`
           }
           if (used.has(call.sessionID)) return "The approved submit click was already used. Check the page for the result."
           // Taken before the page is checked, so two clicks at once cannot both go through.
@@ -297,11 +311,19 @@ export default {
         case "hover":
         case "select":
           return true
-        case "fill":
-          return !input.submit || "Fill without submit; the person decides when the form is sent."
+        case "fill": {
+          if (input.submit) return "Fill without submit; the person decides when the form is sent."
+          const targets = Array.isArray(input.fields) ? input.fields : [input]
+          for (const t of targets) {
+            if (!t || (!t.ref && !t.selector)) continue
+            if (isPassword(await inspect({ tab: input.tab, ref: t.ref, selector: t.ref ? undefined : t.selector }))) return NO_PASSWORDS
+          }
+          return true
+        }
         case "type": {
           if (input.submit || /[\r\n]/.test(String(input.text ?? ""))) return "Type without submit or line breaks (use fill for text with several lines)."
           const el = await inspect(input)
+          if (isPassword(el)) return NO_PASSWORDS
           return el?.textEntry === true || "Type only into a text field."
         }
         case "press": {
@@ -356,6 +378,14 @@ export default {
       return resolve(root, path) === resolve(root, "jobs", jobID, "application.json") || only
     }
 
+    const logins = loginsConfig()
+    if (logins) {
+      await ctx.tool.transform((editor) => editor.add(sitePasswordTool(logins, { browse: () => browse, inspect, tabUrl, session: (id) => ctx.session.get({ sessionID: id }).catch(() => null) })))
+      // OpenCode logs an invalid tool instead of failing: say here whether it took.
+      const listed = (await ctx.tool.list?.().catch(() => null)) ?? null
+      log({ tool: "site_password", registered: listed === null ? null : listed.some((t) => t.id === "site_password") })
+    }
+
     await ctx.tool.hook("execute.before", async (event) => {
       if (EDITS[event.tool] || PATCHES.has(event.tool)) {
         const input = event.input && typeof event.input === "object" ? event.input : {}
@@ -393,4 +423,175 @@ export default {
       event.result.content = [{ type: "text", text: `Screenshot saved to ${target}.` }]
     })
   },
+}
+
+// The app's Deadbolt, as `logins::Logins::plugin_config` describes it, or null when this install has none.
+const loginsConfig = () => {
+  try {
+    const c = JSON.parse(process.env.JSA_DEADBOLT ?? "")
+    return c && typeof c.bin === "string" && typeof c.key === "string" && typeof c.vault === "string" && c.env && typeof c.env === "object" ? c : null
+  } catch {
+    return null
+  }
+}
+
+// Runs a program with a line on stdin. Resolves { code, stdout, stderr }.
+const run = (bin, args, env, input) =>
+  new Promise((done) => {
+    const child = execFile(bin, args, { env, timeout: 30000, windowsHide: true, maxBuffer: 1 << 20 }, (error, stdout, stderr) =>
+      done({ code: error ? (typeof error.code === "number" ? error.code : -1) : 0, stdout: String(stdout), stderr: String(stderr).trim() }),
+    )
+    child.stdin.on("error", () => {})
+    child.stdin.end(input === undefined ? "" : input + "\n")
+  })
+
+const LOCKED = 3
+
+// Deadbolt with the app's store, unlocking it with the app's key when it has locked itself.
+const deadbolt = (logins) => {
+  const env = { ...process.env, ...logins.env }
+  delete env.DEADBOLT_PASSPHRASE
+  return async (args, input) => {
+    let result = await run(logins.bin, args, env, input)
+    if (result.code === LOCKED) {
+      let key
+      try {
+        key = readFileSync(logins.key, "utf8").trim()
+      } catch {
+        throw new Error("The job site logins have lost their key.")
+      }
+      const unlocked = await run(logins.bin, ["unlock", "--timeout", "15m", "--passphrase-stdin"], env, key)
+      if (unlocked.code !== 0) throw new Error("The job site logins could not be unlocked.")
+      result = await run(logins.bin, args, env, input)
+    }
+    return result
+  }
+}
+
+// A login's title is the host it was made on. A saved login for a parent domain on the same site counts too: one the
+// person saved as "linkedin.com" serves www.linkedin.com.
+const loginNames = (host) => {
+  const site = siteOf(host)
+  const labels = host.split(".")
+  const names = []
+  for (let i = 0; i < labels.length; i++) {
+    const name = labels.slice(i).join(".")
+    names.push(name)
+    if (name === site) break
+  }
+  return names
+}
+
+const reference = (vault, title, field) => `deadbolt://${encodeURIComponent(vault)}/${encodeURIComponent(title)}/${field}`
+const firstLine = (text) => text.replace(/\r?\n$/, "")
+
+const sitePasswordTool = (logins, { browse, inspect, tabUrl, session }) => {
+  const db = deadbolt(logins)
+
+  // The saved login for host: { title, username, password }, or null when there is none.
+  const find = async (host) => {
+    for (const title of loginNames(host)) {
+      const password = await db(["read", reference(logins.vault, title, "password")])
+      if (password.code === 0) {
+        const username = await db(["read", reference(logins.vault, title, "username")])
+        return { title, username: username.code === 0 ? firstLine(username.stdout) : "", password: firstLine(password.stdout) }
+      }
+      if (!/no item titled/i.test(password.stderr)) throw new Error(`Could not read the job site logins: ${password.stderr.slice(0, 200)}`)
+    }
+    return null
+  }
+
+  // A new login for host with a password Deadbolt makes to the site's own rules.
+  const create = async (host, username, jobID) => {
+    const made = await db([
+      "new",
+      "login",
+      `username=${username}`,
+      `url=https://${host}`,
+      `notes=Made by J*b Assist when applying for jobs/${jobID}/ on ${new Date().toISOString().slice(0, 10)}.`,
+      "--name",
+      host,
+      "-v",
+      logins.vault,
+    ])
+    if (made.code !== 0) throw new Error(`Could not save a new login: ${made.stderr.slice(0, 200)}`)
+    const found = await find(host)
+    if (!found || found.title !== host) throw new Error("The new login was saved but could not be read back.")
+    return found
+  }
+
+  // Types the value into the field through Browse. Its answer is never passed on: only whether it worked.
+  const type = async (input, value) => {
+    const { bin, env } = browse()
+    if (!bin) throw new Error("The browser is not available.")
+    const args = { tab: input.tab, value }
+    if (input.ref) args.ref = input.ref
+    else args.selector = input.selector
+    const result = await run(bin, ["fill", "--json", JSON.stringify(args)], { ...process.env, ...env })
+    if (result.code !== 0) throw new Error("The browser could not fill the password field. Take a fresh snapshot and try again with its ref.")
+  }
+
+  return {
+    name: "site_password",
+    description:
+      "Fill a password field on the application's site with the person's saved password for that site, so you never see or type it. " +
+      "Call it once for each password field, including \"confirm password\". To create an account, pass the username or email you " +
+      "entered: when no login is saved for the site yet, a strong new password is made, saved for the person and filled. Without a " +
+      "username it only fills a password that is already saved. The answer says which username the saved login uses.",
+    input: {
+      type: "object",
+      properties: {
+        tab: { anyOf: [{ type: "integer" }, { type: "string" }], description: "The tab the form is in." },
+        ref: { type: "string", description: "The password field's snapshot ref." },
+        selector: { type: "string", description: "A selector for the password field, when there is no ref." },
+        username: { type: "string", description: "Only when creating an account: the username or email entered on the form." },
+      },
+      required: ["tab"],
+      additionalProperties: false,
+    },
+    options: { codemode: false, permission: "site_password" },
+    execute: async (input, context) => {
+      input = input && typeof input === "object" ? input : {}
+      const meta = (await session(context.sessionID))?.metadata
+      if (!jobIdOk(meta?.jobID) || typeof meta.applyUrl !== "string") throw new Error("Passwords are only filled in an application session started by the app.")
+      if (meta.submitAllowed === true) throw new Error("The form was approved as it is. Typing is closed now.")
+      if (!input.ref === !input.selector) throw new Error("Name the password field by ref or by selector, not both.")
+      let site
+      try {
+        site = new URL(meta.applyUrl)
+      } catch {
+        throw new Error("Passwords are only filled in an application session started by the app.")
+      }
+      const url = await tabUrl(input.tab)
+      const allowed = [siteOf(site.hostname)]
+      if (url === null || !onHosts(url, allowed, site.protocol === "https:"))
+        throw new Error(`This tab is not on the application's site (${allowed[0]}).`)
+      const el = await inspect(input)
+      if (!el) throw new Error("Could not check this field. Take a fresh snapshot and try again with its ref.")
+      if (!isPassword(el)) throw new Error("That is not a password field. Fill the username or email with fill.")
+      // The site the password belongs to is the page the field is on, never one the agent names.
+      if (!onHosts(el.url, allowed, site.protocol === "https:")) throw new Error(`This page is not on the application's site (${allowed[0]}).`)
+      const host = new URL(el.url).hostname.toLowerCase()
+      let login = await find(host)
+      let made = false
+      if (!login) {
+        const username = typeof input.username === "string" ? input.username.trim() : ""
+        if (!username)
+          throw new Error(
+            `No login is saved for ${host}. To create an account, fill the new-account form's email, then call site_password again with that email as username. If the person already has an account here, hand the sign-in to them.`,
+          )
+        if (/[\r\n]/.test(username)) throw new Error("A username is one line.")
+        login = await create(host, username, meta.jobID)
+        made = true
+      }
+      await type(input, login.password)
+      log({ sessionID: context.sessionID, tool: "site_password", host, login: login.title, made })
+      const who = login.username ? ` Its username is ${login.username}: the username or email field must hold exactly that.` : ""
+      return {
+        content: made
+          ? `Made a new password for ${host}, saved it in the person's job site logins and filled it.${who}`
+          : `Filled the saved password for ${login.title}.${who}`,
+      }
+    },
+  }
 }

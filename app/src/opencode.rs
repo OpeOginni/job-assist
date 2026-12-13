@@ -190,6 +190,16 @@ pub fn start(paths: &Paths) -> Result<Server, String> {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(log);
+    // The job site logins, for the gate's `site_password` tool. Without them the agent hands
+    // sign-in pages to the person, as before.
+    if let Some(logins) = crate::logins::Logins::new(paths) {
+        match logins.ensure() {
+            Ok(()) => {
+                cmd.env("JSA_DEADBOLT", logins.plugin_config().to_string());
+            }
+            Err(e) => eprintln!("job site logins are off: {e}"),
+        }
+    }
     // Development only: reuse the developer's own OpenCode sign-in instead of the app's.
     if std::env::var_os("JSA_SHARED_LOGIN").is_none() {
         cmd.env("XDG_DATA_HOME", paths.oc_home.join("data"));
@@ -1003,5 +1013,33 @@ mod tests {
             &ModelRef::new("openrouter", "deepseek/deepseek-v4-pro"),
             "medium"
         ));
+    }
+}
+
+/// The real bundled OpenCode, in a scratch folder, with no AI account: the submit gate loads and adds
+/// `site_password` once the app has its Deadbolt.
+/// `JSA_DATA_DIR=<scratch> JSA_OPENCODE_BIN=... JSA_BROWSE_BIN=... JSA_DEADBOLT_BIN=... cargo test real_gate_tools -- --ignored`
+#[cfg(test)]
+mod real_gate {
+    #[test]
+    #[ignore = "starts the bundled OpenCode and Deadbolt"]
+    fn real_gate_tools() {
+        let root = std::path::PathBuf::from(
+            std::env::var_os("JSA_DATA_DIR").expect("set JSA_DATA_DIR to a scratch folder"),
+        );
+        let log = root.join("gate.log");
+        let _ = std::fs::remove_file(&log);
+        // SAFETY: set before OpenCode starts, and no other thread reads the environment yet.
+        unsafe { std::env::set_var("JSA_GATE_LOG", &log) };
+        let paths = crate::paths::Paths::new();
+        let logins = crate::logins::Logins::new(&paths).expect("the deadbolt sidecar");
+        let server = super::start(&paths).unwrap();
+        drop(server);
+        logins.stop();
+        let text = std::fs::read_to_string(&log).unwrap_or_default();
+        assert!(
+            text.contains(r#""tool":"site_password","registered":true"#),
+            "gate log: {text}"
+        );
     }
 }
