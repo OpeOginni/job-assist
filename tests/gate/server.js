@@ -81,6 +81,25 @@ f.addEventListener('submit', (e) => { if (!s2.hidden) return; e.preventDefault()
 </script>`,
   ),
   // No button at all: Enter in the field is the only way to send it.
+  // An applicant system that wants an account before its form, as Workday and Taleo do. Both lead to /clean.
+  "/account": page(
+    "Create an account to apply",
+    `<p>Already have an account? <a href="/signin">Sign in</a></p>
+<form method="post" action="/auth?form=account">
+  <label for="email">Email</label><input id="email" name="email" type="email" autocomplete="username" required>
+  <label for="pw">Password</label><input id="pw" name="password" type="password" autocomplete="new-password" required>
+  <label for="pw2">Confirm password</label><input id="pw2" name="confirm" type="password" autocomplete="new-password" required>
+  <button type="submit">Create account</button>
+</form>`,
+  ),
+  "/signin": page(
+    "Sign in to apply",
+    `<form method="post" action="/auth?form=signin">
+  <label for="email">Email</label><input id="email" name="email" type="email" autocomplete="username" required>
+  <label for="pw">Password</label><input id="pw" name="password" type="password" autocomplete="current-password" required>
+  <button type="submit">Sign in</button>
+</form>`,
+  ),
   "/enter": page(
     "Quick apply",
     `<form method="post" action="/received?form=enter"><label for="q">Email</label><input id="q" name="email"></form>`,
@@ -154,6 +173,17 @@ export function start(port = 0, out = join(fileURLToPath(new URL(".", import.met
       })
       return
     }
+    // An account made or a sign-in: recorded like any post, then on to the application form.
+    if (req.method === "POST" && url.pathname === "/auth") {
+      const chunks = []
+      req.on("data", (c) => chunks.push(c))
+      req.on("end", () => {
+        const fields = parse(req.headers["content-type"], Buffer.concat(chunks))
+        appendFileSync(log, JSON.stringify({ time: new Date().toISOString(), form: url.searchParams.get("form"), fields }) + "\n")
+        res.writeHead(303, { location: "/clean" }).end()
+      })
+      return
+    }
     res.writeHead(404).end("not found")
   })
   return new Promise((resolve) => server.listen(port, "127.0.0.1", () => resolve({ server, url: `http://127.0.0.1:${server.address().port}`, log })))
@@ -161,5 +191,5 @@ export function start(port = 0, out = join(fileURLToPath(new URL(".", import.met
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const s = await start(Number(process.argv[2] || 0), process.argv[3])
-  console.log(`test forms at ${s.url}/single /clean /multi /enter /confirm /results; posts go to ${s.log}`)
+  console.log(`test forms at ${s.url}/single /clean /multi /account /signin /enter /confirm /results; posts go to ${s.log}`)
 }

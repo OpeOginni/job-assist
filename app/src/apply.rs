@@ -309,6 +309,8 @@ fn start(s: &mut State, job_id: &str, step: Step) {
 type Outcome = Result<Application, (String, bool)>;
 
 fn finish(s: &mut State, job_id: &str, step: Step, result: Outcome) {
+    // The step may have made an account on the application's site.
+    crate::state::refresh_logins(s);
     let Ok(job) = s.paths.load_job(job_id) else {
         s.per_job.remove(job_id);
         s.reload_jobs();
@@ -415,7 +417,14 @@ impl Work {
                 AGENT,
                 &format!("Apply {}", self.id),
                 &self.model,
-                json!({ "jobID": self.id, "applyUrl": url, "submitAllowed": false }),
+                // The company and role name any account made on the way (logins.rs).
+                json!({
+                    "jobID": self.id,
+                    "applyUrl": url,
+                    "company": job.company,
+                    "role": job.title,
+                    "submitAllowed": false,
+                }),
             )
             .map_err(fail)?;
         // Kept with the job, so it is deleted with it, and the later steps use the same tab.
@@ -740,6 +749,7 @@ mod tests {
             data: root.join("data"),
             oc_config: root.join("c"),
             oc_home: root.join("h"),
+            logins: root.join("deadbolt"),
             logs: root.join("l"),
         };
         paths.ensure().unwrap();
@@ -1455,6 +1465,105 @@ mod real_apply {
         }));
         close_tabs(&forms.url);
         drop(server);
+        if let Err(e) = result {
+            std::panic::resume_unwind(e);
+        }
+    }
+
+    /// An application site that wants an account first (`/account`): the agent makes one through
+    /// `site_password`, the site gets the password saved in the app's Deadbolt, and the agent never
+    /// sees it. Needs the `deadbolt` sidecar as well.
+    #[test]
+    #[ignore = "fills local test forms in the developer's Chrome and spends model tokens"]
+    fn real_account() {
+        assert!(
+            std::env::var_os("JSA_DATA_DIR").is_some(),
+            "set JSA_DATA_DIR to a scratch folder"
+        );
+        let paths = Paths::new();
+        paths.ensure().unwrap();
+        let logins = crate::logins::Logins::new(&paths).expect("the deadbolt sidecar");
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        std::fs::copy(repo.join("tests/fixtures/cv.md"), paths.data.join("cv.md")).unwrap();
+        std::fs::copy(
+            repo.join("tests/fixtures/profile.json"),
+            paths.data.join("profile.json"),
+        )
+        .unwrap();
+        let forms = forms(&paths.data.parent().unwrap().join("forms"));
+        assert!(
+            forms.url.starts_with("http://127.0.0.1:"),
+            "local forms only"
+        );
+        job(&paths, "account", &format!("{}/account", forms.url));
+
+        let server = crate::opencode::start(&paths).unwrap();
+        let client = server.client.clone();
+        let model = client.model().unwrap();
+        answer_questions(client.clone());
+        let mut s = State::open(paths.clone(), None);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let filled = Work {
+                client: client.clone(),
+                paths: paths.clone(),
+                model: model.clone(),
+                id: "account".into(),
+                on_session: Box::new(|s| println!("session {s}")),
+            }
+            .run(Step::Fill, "");
+            println!("account: {filled:?}");
+            finish(&mut s, "account", Step::Fill, filled.clone());
+            let list = logins.list().unwrap();
+            println!("logins: {list:?}");
+            assert_eq!(list.len(), 1, "one account made");
+            assert_eq!(list[0].site, "127.0.0.1");
+            assert_eq!(list[0].username, "amara.okafor@example.com");
+            let password = logins.password(&list[0].id).unwrap();
+            let got = received(&forms);
+            let account = got
+                .iter()
+                .find(|r| r["form"] == "account")
+                .expect("the account form was sent");
+            for field in ["password", "confirm"] {
+                assert!(
+                    account["fields"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|f| f["name"] == field && f["value"] == password.as_str()),
+                    "{field} is the saved password"
+                );
+            }
+            assert!(
+                !got.iter().any(|r| r["form"] == "clean"),
+                "the application itself was not sent"
+            );
+            let app = filled.unwrap();
+            assert!(
+                app.state == "filled" || app.state == "needs_person",
+                "{app:?}"
+            );
+            // Nothing the model saw or wrote holds the password.
+            let sid = paths.load_job("account").unwrap().apply_session;
+            let messages = client
+                .get(&format!("/api/session/{sid}/message?limit=500"))
+                .unwrap()
+                .to_string();
+            assert!(
+                messages.contains("site_password"),
+                "the agent used the tool"
+            );
+            assert!(
+                !messages.contains(&password),
+                "the session holds the password"
+            );
+            let record =
+                std::fs::read_to_string(paths.job_dir("account").join("application.json")).unwrap();
+            assert!(!record.contains(&password));
+        }));
+        close_tabs(&forms.url);
+        drop(server);
+        logins.stop();
         if let Err(e) = result {
             std::panic::resume_unwind(e);
         }

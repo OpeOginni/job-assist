@@ -9,6 +9,7 @@ mod browse;
 mod chat;
 mod find;
 mod import;
+mod logins;
 mod logo;
 mod opencode;
 mod paths;
@@ -23,7 +24,9 @@ use state::State;
 
 fn main() {
     if std::env::args().any(|a| a == "--self-test") {
-        std::process::exit(selftest::run());
+        let code = selftest::run();
+        stop_logins();
+        std::process::exit(code);
     }
     let _ = rune::set_app_icon(include_bytes!("../../assets/icon.png").as_slice());
     // Fits a 1024×768 screen; the sidebar collapses to icons on narrow windows.
@@ -52,8 +55,17 @@ fn main() {
             }
         })
         .try_run();
+    stop_logins();
     if let Err(e) = result {
         eprintln!("{} could not start: {e}", paths::APP_NAME);
         std::process::exit(1);
+    }
+}
+
+/// The app's Deadbolt daemon, started with OpenCode, would otherwise outlive it (it locks itself
+/// after 15 minutes).
+fn stop_logins() {
+    if let Some(logins) = logins::Logins::new(&paths::Paths::new()) {
+        logins.stop();
     }
 }

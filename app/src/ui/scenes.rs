@@ -6,6 +6,7 @@ use serde_json::json;
 
 use crate::apply::Shown;
 use crate::chat::ChatMessage;
+use crate::logins::{Login, Logins};
 use crate::opencode::ModelRef;
 use crate::state::{Phase, ProfileTexts, Question, QuestionField, Run, Screen, SignIn, State};
 use crate::store::{Answer, Application, HistoryEntry, Job, LeftField, Score, Status};
@@ -309,6 +310,37 @@ pub const SCENES: &[Scene] = &[
             },
         ];
         s.answer_edit = Some(("a2".into(), TextEdit::new("4,500,000 NGN a year")));
+    }),
+    ("profile-logins", |s| {
+        base(s);
+        s.screen = Screen::Profile;
+        s.logins = Some(Logins::unopened(&s.paths));
+        s.login_list = vec![
+            Login {
+                id: "e8e1".into(),
+                company: "Acme Analytics".into(),
+                site: "acme.wd3.myworkdayjobs.com".into(),
+                username: "amara.okafor@example.com".into(),
+            },
+            Login {
+                id: "b20c".into(),
+                company: String::new(),
+                site: "linkedin.com".into(),
+                username: "amara.okafor@example.com".into(),
+            },
+        ];
+        s.login_shown = Some(("e8e1".into(), "plum-Ferry-41-quiet".into()));
+        s.login_copied = Some("b20c".into());
+        s.login_site = TextEdit::new("linkedin.com");
+        s.login_user = TextEdit::new("amara.okafor@example.com");
+        s.login_password = TextEdit::new("hunter22");
+        s.login_note = Some("There is already a login for linkedin.com.".into());
+    }),
+    ("profile-logins-empty", |s| {
+        base(s);
+        s.screen = Screen::Profile;
+        s.logins = Some(Logins::unopened(&s.paths));
+        s.login_list.clear();
     }),
     ("applications-search", |s| {
         base(s);

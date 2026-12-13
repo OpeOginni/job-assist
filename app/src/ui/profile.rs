@@ -3,7 +3,7 @@
 use rune::{El, FileDialogOptions, TextEdit, Tx, col, row};
 
 use super::icons;
-use super::look::{self, Brand, Look, On, READ_W, Tone, space, ty};
+use super::look::{self, Brand, IconKind, Look, On, READ_W, Tone, space, ty};
 use super::notices;
 use crate::find::{self, SITES};
 use crate::opencode;
@@ -115,6 +115,7 @@ pub fn page(s: &State, t: &Look) -> El {
         .child(targets)
         .child(employers(s, t))
         .child(sites(s, t))
+        .children(logins(s, t))
         .child(super::answers::sheet(s, t))
         .child(accounts(s, t))
         .child(row().w_full().child(look::secondary("Open my folder", On::Canvas).icon(&icons::FOLDER_OPEN).small().build(t).on_press(|s: &mut State| state::reveal_data(s))));
@@ -385,6 +386,178 @@ fn sites(s: &State, t: &Look) -> El {
         col().w_full().gap(space::L).child(boxes).children((s.sites.iter().any(|x| !SITES.iter().any(|(id, _, _)| id == x))).then_some(pages)).child(paste),
         t,
     ))
+}
+
+/// The job site logins in the app's Deadbolt vault, each password read only when the person
+/// shows or copies it, and a way to add one. Nothing when this install has no Deadbolt.
+fn logins(s: &State, t: &Look) -> Option<El> {
+    s.logins.as_ref()?;
+    let mut rows = col()
+        .key("login-list")
+        .role("list")
+        .label("Job site logins")
+        .w_full();
+    for (i, login) in s.login_list.iter().enumerate() {
+        if i > 0 {
+            rows = rows.child(look::rule(t));
+        }
+        let shown = s
+            .login_shown
+            .as_ref()
+            .filter(|(id, _)| *id == login.id)
+            .map(|(_, password)| password.clone());
+        let copied = s.login_copied.as_deref() == Some(login.id.as_str());
+        let (open, show, copy, remove) = (
+            login.id.clone(),
+            login.id.clone(),
+            login.id.clone(),
+            login.id.clone(),
+        );
+        let (eye, eye_label) = if shown.is_some() {
+            (&icons::EYE_OFF, "Hide the password")
+        } else {
+            (&icons::EYE, "Show the password")
+        };
+        let (copy_icon, copy_label) = if copied {
+            (&icons::CHECK, "Password copied")
+        } else {
+            (&icons::COPY, "Copy the password")
+        };
+        let tools = row()
+            .gap(6.0)
+            .child(
+                look::icon_button(
+                    &icons::EXTERNAL_LINK,
+                    "Open the sign-in page",
+                    IconKind::Plain,
+                    t,
+                )
+                .on_press(move |s: &mut State| state::open_login(s, &open)),
+            )
+            .child(
+                look::icon_button(eye, eye_label, IconKind::Plain, t)
+                    .on_press(move |s: &mut State| state::toggle_password(s, &show)),
+            )
+            .child(
+                look::icon_button(copy_icon, copy_label, IconKind::Plain, t).on_press_tx(
+                    move |s: &mut State, tx: &mut Tx| state::copy_password(s, &copy, tx),
+                ),
+            )
+            .child(
+                look::icon_button(&icons::TRASH_2, "Delete this login", IconKind::Danger, t)
+                    .on_press(move |s: &mut State| state::remove_login(s, &remove)),
+            );
+        rows = rows.child(
+            row()
+                .key(format!("login-{}", login.id))
+                .role("listitem")
+                .w_full()
+                .py(space::S)
+                .gap(space::M)
+                .center_y()
+                .child(look::tile(
+                    look::glyph(&icons::KEY_ROUND, look::ICON, t.c.ink_2),
+                    32.0,
+                    t.c.well,
+                ))
+                .child(
+                    col()
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0)
+                        .gap(2.0)
+                        .child(look::line(
+                            if login.company.is_empty() {
+                                login.site.clone()
+                            } else {
+                                login.company.clone()
+                            },
+                            ty::BODY_STRONG,
+                            t.c.ink,
+                        ))
+                        .child(look::line(
+                            if login.company.is_empty() {
+                                login.username.clone()
+                            } else {
+                                format!("{} · {}", login.site, login.username)
+                            },
+                            ty::META,
+                            t.c.ink_2,
+                        ))
+                        .children(shown.map(|password| look::words(password, ty::BODY, t.c.ink))),
+                )
+                .child(tools),
+        );
+    }
+    let list = if s.login_list.is_empty() {
+        look::hint(
+            "None yet. When an application site needs an account, the assistant makes one with your email and saves it here.",
+            t,
+        )
+    } else {
+        rows
+    };
+    let ready = [&s.login_site, &s.login_user, &s.login_password]
+        .iter()
+        .all(|e| !e.text.trim().is_empty());
+    let add = if s.login_adding {
+        look::secondary("Adding", On::Sheet).busy(true).build(t)
+    } else {
+        look::secondary("Add", On::Sheet)
+            .icon(&icons::PLUS)
+            .build(t)
+            .on_press(|s: &mut State| state::add_login(s))
+    };
+    let input = |e: El| e.grow(1.0).shrink().min_w(0.0);
+    let form = col()
+        .key("login-add")
+        .w_full()
+        .gap(4.0)
+        .child(look::words("Add a login", ty::BODY_STRONG, t.c.ink))
+        .child(look::meta(
+            "For a site where you already have an account, such as linkedin.com. The assistant signs in with it when an application needs one.",
+            t,
+        ))
+        .child(
+            row()
+                .w_full()
+                .gap(space::S)
+                .center_y()
+                .mt(space::S - 4.0)
+                .child(input(
+                    look::input(&s.login_site, "Site", "Site address", On::Sheet)
+                        .leading(&icons::LINK)
+                        .build(|s: &mut State| &mut s.login_site, None, t),
+                ))
+                .child(input(
+                    look::input(&s.login_user, "Email or username", "Email or username", On::Sheet)
+                        .leading(&icons::USER_ROUND)
+                        .build(|s: &mut State| &mut s.login_user, None, t),
+                ))
+                .child(input(
+                    look::input(&s.login_password, "Password", "Password", On::Sheet)
+                        .leading(&icons::KEY_ROUND)
+                        .secure()
+                        .build(
+                            |s: &mut State| &mut s.login_password,
+                            Some(Box::new(|s: &mut State, _: &mut Tx| state::add_login(s))),
+                            t,
+                        ),
+                ))
+                .children((ready || s.login_adding).then_some(add)),
+        )
+        .children(
+            s.login_note
+                .as_ref()
+                .map(|e| look::status(Tone::Bad, false, &icons::CIRCLE_ALERT, e, t)),
+        );
+    Some(look::sheet(t).key("logins").child(look::section(
+        "logins-section",
+        "Job site logins",
+        Some("Accounts the assistant made for you on application sites, and any you add so it can sign in. They stay on this computer, in a Deadbolt vault only the app opens."),
+        col().w_full().gap(space::L).child(list).child(form),
+        t,
+    )))
 }
 
 /// The AI accounts the assistant runs on, and a way to connect another.

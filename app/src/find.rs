@@ -1143,6 +1143,7 @@ mod tests {
             data: root.join("data"),
             oc_config: root.join("c"),
             oc_home: root.join("h"),
+            logins: root.join("deadbolt"),
             logs: root.join("l"),
         };
         paths.ensure().unwrap();

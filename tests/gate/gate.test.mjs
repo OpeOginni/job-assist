@@ -3,14 +3,16 @@
 
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import gate from "../../opencode-config/plugins/submit-gate.js"
 
 const FAKE = fileURLToPath(new URL("./fake-browse.mjs", import.meta.url))
+const FAKE_DEADBOLT = fileURLToPath(new URL("./fake-deadbolt.mjs", import.meta.url))
 chmodSync(FAKE, 0o755)
+chmodSync(FAKE_DEADBOLT, 0o755)
 
 const RESULTS = "https://www.linkedin.com/jobs/search/?keywords=Data%20Analyst"
 const APPLY = "https://acme.example/apply"
@@ -68,8 +70,27 @@ const PAGES = {
       attach: { ...button("Attach"), form: true },
       applycv: { ...button("Apply with CV"), form: true },
       apply: { ...button("Apply"), form: true },
+      // A sign-in or new-account form on the application's site.
+      email: { tag: "input", attrs: { type: "email" }, form: "password" },
+      pw: { tag: "input", attrs: { type: "password" }, form: "password" },
+      signin: { tag: "button", text: "Sign in", attrs: { type: "submit" }, form: "password" },
+      create: { tag: "button", text: "Create account", attrs: { type: "submit" }, form: "password" },
+      // A password on the application form itself does not make its submit button a sign-in.
+      applypw: { tag: "button", text: "Create account and submit application", attrs: { type: "submit" }, form: "password" },
+      // Without a password field in its form, "Sign in" is just another submit button.
+      plainsignin: { tag: "button", text: "Sign in", attrs: { type: "submit" }, form: true },
+      // "Register" on a form that also takes a CV is an application.
+      registercv: { tag: "button", text: "Register", attrs: { type: "submit" }, form: "password+file" },
+      // A sign-in label whose tooltip says it submits the application.
+      hidden: { tag: "button", text: "Create account", attrs: { type: "submit", title: "Submit application" }, form: "password" },
+      // A box labelled by a password field's label: not the password field itself.
+      pwlabel: { tag: "label", text: "Password", control: { tag: "input", attrs: { type: "password" }, form: "password" } },
     },
   },
+  // The application site's sign-in page on another host of the same site.
+  8: { url: "https://login.acme.example/session", elements: { pw: { tag: "input", attrs: { type: "password" }, form: "password" } } },
+  9: { url: "https://www.acme.example/login", elements: { pw: { tag: "input", attrs: { type: "password" }, form: "password" } } },
+  10: { url: "http://acme.example/login", elements: { pw: { tag: "input", attrs: { type: "password" }, form: "password" } } },
   // The same site under another host name, and another company's site.
   6: { url: APPLY.replace("://", "://www."), elements: {} },
   7: { url: "https://other.example/apply", elements: {} },
@@ -82,16 +103,26 @@ mkdirSync(join(dir, "jobs", JOB), { recursive: true })
 writeFileSync(join(dir, "jobs", JOB, "cv.pdf"), "%PDF-1.4\n")
 writeFileSync(join(dir, "jobs", JOB, "Amara Okafor CV.pdf"), "%PDF-1.4\n")
 writeFileSync(join(dir, "pages.json"), JSON.stringify(PAGES))
+const FILLS = join(dir, "fills.jsonl")
+const STORE = join(dir, "deadbolt.json")
+const KEY = join(dir, "deadbolt-key")
+writeFileSync(KEY, "the-app-key\n")
+const store = () => JSON.parse(readFileSync(STORE, "utf8"))
+const setStore = (value) => writeFileSync(STORE, JSON.stringify({ key: "the-app-key", vault: "job-sites", locked: false, items: [], ...value }))
+setStore({})
+process.env.JSA_DEADBOLT = JSON.stringify({ bin: FAKE_DEADBOLT, key: KEY, vault: "job-sites", env: { DEADBOLT_HOME: join(dir, "store"), FAKE_DEADBOLT_STORE: STORE } })
+process.env.DEADBOLT_PASSPHRASE = "never passed on"
 const hooks = {}
+const tools = {}
 await gate.setup({
-  mcp: { transform: async (f) => f({ get: (name) => (name === "browse" ? { command: [FAKE], environment: { FAKE_BROWSE_PAGES: join(dir, "pages.json") } } : undefined) }) },
+  mcp: { transform: async (f) => f({ get: (name) => (name === "browse" ? { command: [FAKE], environment: { FAKE_BROWSE_PAGES: join(dir, "pages.json"), FAKE_BROWSE_FILLS: FILLS } } : undefined) }) },
   session: { get: async ({ sessionID }) => SESSIONS[sessionID] },
-  tool: { hook: async (name, f) => (hooks[name] = f) },
+  tool: { hook: async (name, f) => (hooks[name] = f), transform: async (f) => f({ add: (tool) => (tools[tool.name] = tool) }) },
 })
 const SESSIONS = {
   find: { metadata: { kind: "find", hosts: ["linkedin.com", "indeed.com"] }, location: { directory: dir } },
   none: { metadata: {}, location: { directory: dir } },
-  applyA: { metadata: { jobID: JOB, applyUrl: APPLY, submitAllowed: false }, location: { directory: dir } },
+  applyA: { metadata: { jobID: JOB, applyUrl: APPLY, company: "Acme · Ltd\n", role: "Data Analyst", submitAllowed: false }, location: { directory: dir } },
 }
 // An applying session the person approved.
 const approvedSession = (id) => (SESSIONS[id] = { metadata: { jobID: JOB, applyUrl: APPLY, submitAllowed: true }, location: { directory: dir } })
@@ -292,4 +323,120 @@ test("job ids follow the app's folder rule", async () => {
   assert.equal(await verdict("status", {}, "renamed"), true)
   assert.match(await verdict("status", {}, "dotted"), /only available in an application session/)
   assert.match(await verdict("status", {}, "slashed"), /only available in an application session/)
+})
+
+// Job site logins.
+
+const fills = () => (existsSync(FILLS) ? readFileSync(FILLS, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : [])
+// site_password's answer, or the reason it refused.
+const sitePassword = async (input, sessionID = "applyA") => {
+  try {
+    return (await tools.site_password.execute(input, { sessionID })).content
+  } catch (e) {
+    return `refused: ${e.message}`
+  }
+}
+
+test("password fields are not typed into by the agent", async () => {
+  const apply = (tool, input) => verdict(tool, input, "applyA")
+  assert.match(await apply("fill", { tab: 3, ref: "pw", value: "hunter2" }), /site_password/)
+  assert.match(await apply("fill", { tab: 3, fields: [{ ref: "email", value: "a@b.c" }, { ref: "pw", value: "hunter2" }] }), /site_password/)
+  assert.match(await apply("type", { tab: 3, ref: "pw", text: "hunter2" }), /site_password/)
+  assert.equal(await apply("fill", { tab: 3, ref: "email", value: "amara@example.com" }), true)
+  assert.equal(await apply("fill", { tab: 3, fields: [{ ref: "name", value: "Amara" }, { ref: "email", value: "a@b.c" }] }), true)
+  assert.match(await apply("fill", { tab: 3, fields: [{ ref: "email", selector: "#pw", value: "x" }] }), /not both/)
+  assert.match(await apply("fill", { tab: 3, ref: "pw", fields: [], value: "x" }), /site_password/)
+})
+
+test("a sign-in or new-account button may be clicked before approval, an application's submit may not", async () => {
+  const apply = (input) => verdict("click", input, "applyA")
+  assert.equal(await apply({ tab: 3, ref: "signin" }), true)
+  assert.equal(await apply({ tab: 3, ref: "create" }), true)
+  assert.match(await apply({ tab: 3, ref: "applypw" }), /would send the application/)
+  assert.match(await apply({ tab: 3, ref: "plainsignin" }), /would send the application/)
+  assert.match(await apply({ tab: 3, ref: "submit" }), /would send the application/)
+  assert.match(await apply({ tab: 3, ref: "registercv" }), /would send the application/)
+  assert.match(await apply({ tab: 3, ref: "hidden" }), /would send the application/)
+})
+
+test("site_password exists only with the app's logins, and only for applying", async () => {
+  assert.equal(typeof tools.site_password?.execute, "function")
+  assert.equal(tools.site_password.options.permission, "site_password")
+  assert.match(await sitePassword({ tab: 3, ref: "pw" }, "find"), /refused: Passwords are only filled in an application session/)
+  assert.match(await sitePassword({ tab: 3, ref: "pw" }, "none"), /refused: Passwords are only filled/)
+  approvedSession("approvedPw")
+  assert.match(await sitePassword({ tab: 3, ref: "pw" }, "approvedPw"), /refused: The form was approved/)
+  assert.match(await sitePassword({ tab: 7, ref: "pw" }), /refused: This tab is not on the application's site/)
+  assert.match(await sitePassword({ tab: 2, ref: "inbox" }), /refused: This tab is not on the application's site/)
+  assert.match(await sitePassword({ tab: 3, ref: "email" }), /refused: That is not a password field/)
+  assert.match(await sitePassword({ tab: 3, ref: "pwlabel" }), /refused: That is not a password field/)
+  // An http page of an https site is refused.
+  assert.match(await sitePassword({ tab: 10, ref: "pw", username: "a@b.c" }), /refused: This tab is not on the application's site/)
+  assert.match(await sitePassword({ tab: 3, ref: "pw", selector: "#pw" }), /refused: Name the password field by ref or by selector/)
+  assert.equal(fills().length, 0)
+})
+
+const PAGE3 = APPLY
+
+test("a new account gets a saved password the agent never sees", async () => {
+  setStore({})
+  rmSync(FILLS, { force: true })
+  // Without a username nothing is made.
+  assert.match(await sitePassword({ tab: 3, ref: "pw" }), /refused: No login is saved for acme\.example\. To create an account/)
+  assert.equal(store().items.length, 0)
+  const made = await sitePassword({ tab: 3, ref: "pw", username: "amara@example.com" })
+  assert.match(made, /Made a new password for acme\.example, saved it/)
+  const [item] = store().items
+  // Named for the person to find: the company and the host, the sign-in page, and the application it came from.
+  assert.equal(item.title, "Acme Ltd · acme.example")
+  assert.equal(item.username, "amara@example.com")
+  assert.equal(item.url, PAGE3)
+  assert.match(item.notes, /^Account made by J\*b Assist on \d{4}-\d{2}-\d{2} while applying for Data Analyst at Acme Ltd\.\nApplication: https:\/\/acme\.example\/apply$/)
+  assert.ok(!made.includes(item.password), "the answer holds the password")
+  assert.match(await sitePassword({ tab: 9, ref: "pw", username: "-" }), /Filled the saved password for acme\.example/)
+  rmSync(FILLS, { force: true })
+  // "Confirm password" gets the same one, and nothing new is saved.
+  const again = await sitePassword({ tab: 3, ref: "pw", username: "amara@example.com" })
+  assert.match(again, /Filled the saved password for acme\.example\. Its username is amara@example\.com/)
+  assert.ok(!again.includes(item.password))
+  assert.equal(store().items.length, 1)
+  assert.deepEqual(fills(), [{ tab: 3, value: item.password, ref: "pw" }])
+})
+
+test("password and confirm called together make one login", async () => {
+  setStore({})
+  rmSync(FILLS, { force: true })
+  const both = await Promise.all([1, 2].map(() => sitePassword({ tab: 3, ref: "pw", username: "amara@example.com" })))
+  assert.equal(store().items.length, 1, JSON.stringify(both))
+  assert.equal(new Set(fills().map((f) => f.value)).size, 1)
+  assert.match(await sitePassword({ tab: 8, ref: "pw", username: "-" }), /refused: Pass the username exactly/)
+})
+
+test("a saved login signs in on its host or its www twin, never a parent domain, and a locked store unlocks with the app's key", async () => {
+  setStore({ locked: true, items: [{ title: "acme.example", username: "me@example.com", password: "s3cret-Pass!", url: "https://acme.example" }] })
+  rmSync(FILLS, { force: true })
+  const answer = await sitePassword({ tab: 9, ref: "pw" })
+  assert.match(answer, /Filled the saved password for acme\.example\. Its username is me@example\.com/)
+  assert.ok(!answer.includes("s3cret-Pass!"))
+  assert.equal(store().locked, false)
+  assert.deepEqual(fills(), [{ tab: 9, value: "s3cret-Pass!", ref: "pw" }])
+  // login.acme.example is another host: acme.example's login is not used there (on Workday it would be every employer's),
+  // whether the person saved it or the assistant made it.
+  rmSync(FILLS, { force: true })
+  assert.match(await sitePassword({ tab: 8, ref: "pw" }), /refused: No login is saved for login\.acme\.example/)
+  setStore({ items: [{ title: "Acme · acme.example", username: "a", password: "made" }, { title: "Other · xlogin.acme.example", username: "c", password: "x" }] })
+  assert.match(await sitePassword({ tab: 8, ref: "pw" }), /refused: No login is saved for login\.acme\.example/)
+  // The person's own login comes before one the assistant made.
+  setStore({ items: [{ title: "Acme · acme.example", username: "a", password: "made" }, { title: "acme.example", username: "me", password: "mine" }] })
+  assert.match(await sitePassword({ tab: 9, ref: "pw" }), /Its username is me:/)
+  assert.equal(fills()[0].value, "mine")
+  rmSync(FILLS, { force: true })
+  setStore({ items: [{ title: "acme.example", username: "a", password: "site" }, { title: "login.acme.example", username: "b", password: "host" }] })
+  assert.match(await sitePassword({ tab: 8, ref: "pw" }), /for login\.acme\.example\. Its username is b/)
+  assert.equal(fills()[0].value, "host")
+  // A wrong key fails without filling anything.
+  setStore({ locked: true, key: "another-key", items: [{ title: "acme.example", username: "a", password: "x" }] })
+  rmSync(FILLS, { force: true })
+  assert.match(await sitePassword({ tab: 3, ref: "pw" }), /refused: The job site logins could not be unlocked/)
+  assert.equal(fills().length, 0)
 })

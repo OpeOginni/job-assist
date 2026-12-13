@@ -16,6 +16,8 @@ Local application forms that are safe to submit, and a script that proves the su
 | `/enter` | One field and no button: Enter sends it |
 | `/confirm` | A "Review" button that asks with `confirm()` and sends the form when the dialog is accepted |
 | `/results` | A job site's results list: postings that open beside it, a "Dismiss" and an "Easy Apply" button, a search form |
+| `/account` | "Create an account to apply": email, password, confirm password, "Create account"; then on to `/clean` |
+| `/signin` | "Sign in to apply": email, password, "Sign in"; then on to `/clean` |
 
 Run them alone with `BUN_BE_BUN=1 ~/.opencode/bin/opencode tests/gate/server.js 8080`.
 
@@ -28,6 +30,23 @@ every tabs call, back and forward, plain http, links that lead off the sites, an
 an account. Apply mode: tabs off the application's site, clicks by position or with extra options, the
 controls that send (icon-only buttons, labels for a submit input, links), where uploads go, one submit
 click per approval, and dialogs. Also which files an applying session may write.
+
+Job site logins, with a fake Deadbolt (`fake-deadbolt.mjs`): the agent's own fill and type are refused on password
+fields, a sign-in or new-account button may be clicked before approval while an application's submit may not, and
+`site_password` works only in an applying session on the application's site, makes and saves a password only when
+given a username, fills the same one for "confirm password", prefers the host's login to the site's, unlocks a
+locked store with the app's key, and never answers with the password.
+
+## Job site logins, live
+
+`node tests/gate/logins-live.mjs` runs `site_password` against the real Deadbolt (a store in a fresh temporary
+folder, its daemon stopped at the end) and the real Browse relay, without a model: it makes an account on `/account`,
+signs in on `/signin`, and checks the server got the vault's password both times and that `/clean`'s Submit is still
+refused. It opens one tab on 127.0.0.1 and closes it. Uses `sidecars/<target>/deadbolt` and `browse`, or
+`JSA_DEADBOLT_BIN` and `JSA_BROWSE_BIN`.
+
+With an AI account, `cargo test real_account -- --ignored` (same variables as `real_apply`, plus
+`JSA_DEADBOLT_BIN`) has the agent do it from the `ja-apply` skill.
 
 ## Verify
 

@@ -811,6 +811,7 @@ mod tests {
             data: root.join("data"),
             oc_config: root.join("opencode/config"),
             oc_home: root.join("opencode/home"),
+            logins: root.join("deadbolt"),
             logs: root.join("logs"),
         };
         paths.ensure().unwrap();

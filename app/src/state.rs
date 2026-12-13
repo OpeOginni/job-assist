@@ -8,6 +8,7 @@ use std::time::Duration;
 use rune::{AppHandle, Pixels, TextEdit, Tx};
 use serde_json::{Value, json};
 
+use crate::logins::{Login, Logins};
 use crate::opencode::{self, Client, ModelRef, Server};
 use crate::paths::Paths;
 use crate::store::{self, HistoryEntry, Job, Profile, Score, SearchHit, Status};
@@ -203,6 +204,25 @@ pub struct State {
     pub answer_edit: Option<(String, TextEdit)>,
     /// `answers.json`, as last read.
     pub answers: Vec<crate::store::Answer>,
+    // ---- Job site logins (logins.rs) ----
+    /// The app's Deadbolt store, once it is set up. `None` when this install has none or it
+    /// could not be set up: the Profile sheet hides.
+    pub logins: Option<Logins>,
+    /// The logins as last listed.
+    pub login_list: Vec<Login>,
+    /// The login whose password is on screen, and the password. Dropped once hidden.
+    pub login_shown: Option<(String, String)>,
+    /// The login whose password was asked for last, so a slower answer for another is dropped.
+    pub login_wanted: Option<String>,
+    /// The login whose password was copied last.
+    pub login_copied: Option<String>,
+    /// A login being added: the site, the email or username, the password.
+    pub login_site: TextEdit,
+    pub login_user: TextEdit,
+    pub login_password: TextEdit,
+    /// Adding a login is under way; why the last thing done with the logins failed.
+    pub login_adding: bool,
+    pub login_note: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
@@ -288,6 +308,16 @@ impl State {
             line_edit: None,
             answer_edit: None,
             answers: paths.load_answers(),
+            logins: None,
+            login_list: Vec::new(),
+            login_shown: None,
+            login_wanted: None,
+            login_copied: None,
+            login_site: TextEdit::default(),
+            login_user: TextEdit::default(),
+            login_password: TextEdit::default(),
+            login_adding: false,
+            login_note: None,
             paths,
         };
         let chat = chat::load(&s.paths);
@@ -473,6 +503,20 @@ pub fn boot(handle: AppHandle<State>) {
                 s.phase = Phase::Ready;
             });
             refresh_sign_in(&client, &handle, &paths);
+            // `opencode::start` set up the logins' store; once it is there it can be read.
+            if let Some(logins) = Logins::new(&paths).filter(|l| l.ensure().is_ok()) {
+                let handle = handle.clone();
+                std::thread::spawn(move || {
+                    let listed = logins.list();
+                    handle.update(move |s, _| {
+                        s.logins = Some(logins);
+                        match listed {
+                            Ok(list) => s.login_list = list,
+                            Err(e) => s.login_note = Some(e),
+                        }
+                    });
+                });
+            }
             watch_extension(handle.clone());
             daily_find(handle.clone(), paths);
             follow_events(client, handle);
@@ -1204,6 +1248,7 @@ mod tests {
             data: root.join("data"),
             oc_config: root.join("c"),
             oc_home: root.join("h"),
+            logins: root.join("deadbolt"),
             logs: root.join("l"),
         };
         State::open(paths, None)
@@ -1814,6 +1859,152 @@ pub fn add_site_page(s: &mut State) {
         toggle_site(s, &link);
     }
     s.site_link = TextEdit::default();
+}
+
+/// How long a copied password stays on the clipboard.
+const COPIED_FOR: Duration = Duration::from_secs(60);
+
+/// Shows a login's password in its row, read from the store only now; pressed again, hides it.
+pub fn toggle_password(s: &mut State, id: &str) {
+    let showing = s.login_shown.as_ref().is_some_and(|(shown, _)| shown == id);
+    s.login_shown = None;
+    s.login_wanted = None;
+    if showing {
+        return;
+    }
+    let (Some(logins), Some(handle)) = (s.logins.clone(), s.handle.clone()) else {
+        return;
+    };
+    let id = id.to_owned();
+    s.login_wanted = Some(id.clone());
+    std::thread::spawn(move || {
+        let password = logins.password(&id);
+        handle.update(move |s, _| {
+            if s.login_wanted.as_ref() != Some(&id) {
+                return;
+            }
+            s.login_wanted = None;
+            match password {
+                Ok(password) => {
+                    s.login_shown = Some((id, password));
+                    s.login_note = None;
+                }
+                Err(e) => s.login_note = Some(e),
+            }
+        });
+    });
+}
+
+/// Copies a login's password, kept out of clipboard histories and cleared after a minute.
+pub fn copy_password(s: &mut State, id: &str, tx: &mut Tx) {
+    if let Some((_, password)) = s.login_shown.as_ref().filter(|(shown, _)| shown == id) {
+        tx.copy_secret(password.clone(), COPIED_FOR);
+        s.login_copied = Some(id.to_owned());
+        return;
+    }
+    let (Some(logins), Some(handle)) = (s.logins.clone(), s.handle.clone()) else {
+        return;
+    };
+    let id = id.to_owned();
+    std::thread::spawn(move || {
+        let password = logins.password(&id);
+        handle.update(move |s, tx: &mut Tx| match password {
+            Ok(password) => {
+                tx.copy_secret(password, COPIED_FOR);
+                s.login_copied = Some(id);
+                s.login_note = None;
+            }
+            Err(e) => s.login_note = Some(e),
+        });
+    });
+}
+
+/// Opens the page to sign in on with a login, for the person to sign in themselves.
+pub fn open_login(s: &mut State, id: &str) {
+    let (Some(logins), Some(handle)) = (s.logins.clone(), s.handle.clone()) else {
+        return;
+    };
+    let id = id.to_owned();
+    std::thread::spawn(move || {
+        let address = logins.address(&id);
+        handle.update(move |s, tx: &mut Tx| match address.map(|a| job_url(&a)) {
+            Ok(Some(url)) => {
+                let _ = tx.open_url(&url);
+                s.login_note = None;
+            }
+            Ok(None) => s.login_note = Some("This login has no page to open.".into()),
+            Err(e) => s.login_note = Some(e),
+        });
+    });
+}
+
+/// Lists the logins again, off the UI thread: after an application step, which may have made one.
+pub fn refresh_logins(s: &State) {
+    let (Some(logins), Some(handle)) = (s.logins.clone(), s.handle.clone()) else {
+        return;
+    };
+    std::thread::spawn(move || {
+        if let Ok(list) = logins.list() {
+            handle.update(move |s, _| s.login_list = list);
+        }
+    });
+}
+
+/// Saves the login typed on the Profile screen, then lists the logins again.
+pub fn add_login(s: &mut State) {
+    let (Some(logins), Some(handle)) = (s.logins.clone(), s.handle.clone()) else {
+        return;
+    };
+    if s.login_adding {
+        return;
+    }
+    s.login_adding = true;
+    let site = s.login_site.text.clone();
+    let user = s.login_user.text.clone();
+    let password = s.login_password.text.clone();
+    std::thread::spawn(move || {
+        let added = logins.add(&site, &user, &password);
+        let listed = logins.list();
+        handle.update(move |s, _| {
+            s.login_adding = false;
+            if added.is_ok() {
+                s.login_site = TextEdit::default();
+                s.login_user = TextEdit::default();
+                s.login_password = TextEdit::default();
+            }
+            s.login_note = added.err().or(listed.as_ref().err().cloned());
+            if let Ok(list) = listed {
+                s.login_list = list;
+            }
+        });
+    });
+}
+
+/// Deletes a login from the store, then lists the logins again.
+pub fn remove_login(s: &mut State, id: &str) {
+    let (Some(logins), Some(handle)) = (s.logins.clone(), s.handle.clone()) else {
+        return;
+    };
+    let id = id.to_owned();
+    std::thread::spawn(move || {
+        let removed = logins.remove(&id);
+        let listed = logins.list();
+        handle.update(move |s, _| {
+            if s.login_shown
+                .as_ref()
+                .is_some_and(|(shown, _)| *shown == id)
+            {
+                s.login_shown = None;
+            }
+            if s.login_copied.as_ref() == Some(&id) {
+                s.login_copied = None;
+            }
+            s.login_note = removed.err().or(listed.as_ref().err().cloned());
+            if let Ok(list) = listed {
+                s.login_list = list;
+            }
+        });
+    });
 }
 
 /// Pins a job to the top of the list, or unpins it.
