@@ -62,8 +62,11 @@ const INSPECT = `(el) => {
   const submitControl = (tag === 'button' && (type === 'submit' || (!type && !!c.form))) || (tag === 'input' && (type === 'submit' || type === 'image'))
   const textEntry = tag === 'textarea' || el.isContentEditable || (tag === 'input' && !['submit','image','button','reset','checkbox','radio','file','hidden','range','color'].includes(type))
   const form = c.form || c.closest('form')
-  const authForm = !!(form && form.querySelector('input[type=password]'))
-  return { tag, type, text, labels, href, submitControl, textEntry, inForm: !!form, authForm, url: location.href }
+  // A sign-in or new-account form: a password field, and no file to attach (that would be an application).
+  const authForm = !!(form && form.querySelector('input[type=password]') && !form.querySelector('input[type=file]'))
+  // The element named itself, not the control it sits in or labels: what site_password types into.
+  const ownPassword = el.tagName === 'INPUT' && (el.getAttribute('type') || '').toLowerCase() === 'password'
+  return { tag, type, text, labels, href, submitControl, textEntry, inForm: !!form, authForm, ownPassword, url: location.href }
 }`
 
 // Words in the label of a control that changes the person's account on a job site, anywhere in it. A click on one
@@ -103,7 +106,10 @@ const siteOf = (host) => {
 
 const isSend = (el) => SEND.test(el.text) || (el.submitControl && !MOVE.test(el.text)) || (APPLY.test(el.text) && (el.submitControl || el.inForm))
 // The button of a sign-in or new-account form: a password field in its form, and words that only sign in.
-const signsIn = (el) => el.authForm === true && AUTH.test(el.text) && !SEND.test(el.text) && !APPLY.test(el.text)
+const signsIn = (el) => {
+  const words = [...(Array.isArray(el.labels) ? el.labels : []), el.text].filter((l) => typeof l === "string")
+  return el.authForm === true && AUTH.test(el.text) && !words.some((l) => SEND.test(l) || APPLY.test(l))
+}
 const isPassword = (el) => el?.tag === "input" && el.type === "password"
 const NO_PASSWORDS = "Fill password fields with site_password, which saves the password for the person."
 
@@ -313,10 +319,12 @@ export default {
           return true
         case "fill": {
           if (input.submit) return "Fill without submit; the person decides when the form is sent."
-          const targets = Array.isArray(input.fields) ? input.fields : [input]
+          const targets = [input, ...(Array.isArray(input.fields) ? input.fields : [])]
           for (const t of targets) {
-            if (!t || (!t.ref && !t.selector)) continue
-            if (isPassword(await inspect({ tab: input.tab, ref: t.ref, selector: t.ref ? undefined : t.selector }))) return NO_PASSWORDS
+            if (!t || typeof t !== "object" || (!t.ref && !t.selector)) continue
+            if (t.ref && t.selector) return "Name each field by ref or by selector, not both."
+            // A field that cannot be checked is let through: this rule keeps accounts' passwords saved, it guards no secret.
+            if (isPassword(await inspect({ tab: input.tab, ref: t.ref, selector: t.selector }))) return NO_PASSWORDS
           }
           return true
         }
@@ -468,25 +476,18 @@ const deadbolt = (logins) => {
   }
 }
 
-// A login's title is the host it was made on. A saved login for a parent domain on the same site counts too: one the
-// person saved as "linkedin.com" serves www.linkedin.com.
-const loginNames = (host) => {
-  const site = siteOf(host)
-  const labels = host.split(".")
-  const names = []
-  for (let i = 0; i < labels.length; i++) {
-    const name = labels.slice(i).join(".")
-    names.push(name)
-    if (name === site) break
-  }
-  return names
-}
+// A login's title is the host it was made on, or that host with or without "www.": one the person saved as
+// "linkedin.com" serves www.linkedin.com. Never a parent domain, which on Workday, Taleo or iCIMS is every employer's.
+const loginNames = (host) => [host, host.startsWith("www.") ? host.slice(4) : `www.${host}`]
+// Passwords go over https only, apart from this computer's own test pages.
+const LOOPBACK = new Set(["127.0.0.1", "localhost", "[::1]"])
 
 const reference = (vault, title, field) => `deadbolt://${encodeURIComponent(vault)}/${encodeURIComponent(title)}/${field}`
 const firstLine = (text) => text.replace(/\r?\n$/, "")
 
 const sitePasswordTool = (logins, { browse, inspect, tabUrl, session }) => {
   const db = deadbolt(logins)
+  let queue = Promise.resolve()
 
   // The saved login for host: { title, username, password }, or null when there is none.
   const find = async (host) => {
@@ -509,8 +510,7 @@ const sitePasswordTool = (logins, { browse, inspect, tabUrl, session }) => {
       `username=${username}`,
       `url=https://${host}`,
       `notes=Made by J*b Assist when applying for jobs/${jobID}/ on ${new Date().toISOString().slice(0, 10)}.`,
-      "--name",
-      host,
+      `--name=${host}`,
       "-v",
       logins.vault,
     ])
@@ -568,30 +568,39 @@ const sitePasswordTool = (logins, { browse, inspect, tabUrl, session }) => {
         throw new Error(`This tab is not on the application's site (${allowed[0]}).`)
       const el = await inspect(input)
       if (!el) throw new Error("Could not check this field. Take a fresh snapshot and try again with its ref.")
-      if (!isPassword(el)) throw new Error("That is not a password field. Fill the username or email with fill.")
+      if (!isPassword(el) || el.ownPassword !== true) throw new Error("That is not a password field. Name the password input itself; fill the username or email with fill.")
       // The site the password belongs to is the page the field is on, never one the agent names.
       if (!onHosts(el.url, allowed, site.protocol === "https:")) throw new Error(`This page is not on the application's site (${allowed[0]}).`)
-      const host = new URL(el.url).hostname.toLowerCase()
-      let login = await find(host)
-      let made = false
-      if (!login) {
-        const username = typeof input.username === "string" ? input.username.trim() : ""
-        if (!username)
-          throw new Error(
-            `No login is saved for ${host}. To create an account, fill the new-account form's email, then call site_password again with that email as username. If the person already has an account here, hand the sign-in to them.`,
-          )
-        if (/[\r\n]/.test(username)) throw new Error("A username is one line.")
-        login = await create(host, username, meta.jobID)
-        made = true
-      }
-      await type(input, login.password)
-      log({ sessionID: context.sessionID, tool: "site_password", host, login: login.title, made })
-      const who = login.username ? ` Its username is ${login.username}: the username or email field must hold exactly that.` : ""
-      return {
-        content: made
-          ? `Made a new password for ${host}, saved it in the person's job site logins and filled it.${who}`
-          : `Filled the saved password for ${login.title}.${who}`,
-      }
+      const page = new URL(el.url)
+      const host = page.hostname.toLowerCase()
+      if (page.protocol !== "https:" && !LOOPBACK.has(host)) throw new Error("This page is not secure (http). Hand the sign-in to the person.")
+      // One at a time: "password" and "confirm password" called together must not both make a login.
+      const turn = queue.then(() => fill(input, host, meta.jobID, context.sessionID))
+      queue = turn.catch(() => {})
+      return turn
     },
+  }
+
+  async function fill(input, host, jobID, sessionID) {
+    let login = await find(host)
+    let made = false
+    if (!login) {
+      const username = typeof input.username === "string" ? input.username.trim() : ""
+      if (!username)
+        throw new Error(
+          `No login is saved for ${host}. To create an account, fill the new-account form's email, then call site_password again with that email as username. If the person already has an account here, hand the sign-in to them.`,
+        )
+      if (/[\r\n\t]/.test(username) || username === "-") throw new Error("Pass the username exactly as entered on the form, on one line.")
+      login = await create(host, username, jobID)
+      made = true
+    }
+    await type(input, login.password)
+    log({ sessionID, tool: "site_password", host, login: login.title, made })
+    const who = login.username ? ` Its username is ${login.username}: the username or email field must hold exactly that.` : ""
+    return {
+      content: made
+        ? `Made a new password for ${host}, saved it in the person's job site logins and filled it.${who}`
+        : `Filled the saved password for ${login.title}.${who}`,
+    }
   }
 }

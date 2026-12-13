@@ -84,9 +84,9 @@ impl Logins {
             .spawn()
             .map_err(|e| format!("Could not start Deadbolt: {e}"))?;
         if let (Some(text), Some(mut stdin)) = (input, child.stdin.take()) {
-            stdin
-                .write_all(format!("{text}\n").as_bytes())
-                .map_err(|e| e.to_string())?;
+            // A Deadbolt that exits without reading (a bad argument) closes the pipe: its own
+            // error, read below, says why.
+            let _ = stdin.write_all(format!("{text}\n").as_bytes());
         }
         let out = child.wait_with_output().map_err(|e| e.to_string())?;
         Ok((
@@ -132,29 +132,31 @@ impl Logins {
     /// Makes the store and its vault on first use. Later calls only check the key is there.
     pub fn ensure(&self) -> Result<(), String> {
         let key = self.key();
-        if key.is_file() {
-            return Ok(());
-        }
-        if self.dir.join("store").exists() {
-            return Err(format!(
-                "The job site logins in {} have lost their key.",
-                self.dir.display()
-            ));
+        let store = self.dir.join("store");
+        if store.exists() {
+            return if key.is_file() {
+                Ok(())
+            } else {
+                Err(format!(
+                    "The job site logins in {} have lost their key.",
+                    self.dir.display()
+                ))
+            };
         }
         std::fs::create_dir_all(&self.dir).map_err(|e| e.to_string())?;
-        let passphrase = format!(
-            "{}{}",
-            uuid::Uuid::new_v4().simple(),
-            uuid::Uuid::new_v4().simple()
-        );
-        // Written first, readable only by the person's account: a store without its key is lost.
-        let partial = self.dir.join("key.partial");
-        {
+        // The key is written before the store, readable only by the person's account: a store
+        // without its key is lost. A key left by a set-up that failed is used again.
+        if !key.is_file() {
+            let passphrase = format!(
+                "{}{}",
+                uuid::Uuid::new_v4().simple(),
+                uuid::Uuid::new_v4().simple()
+            );
             let mut options = std::fs::OpenOptions::new();
-            options.write(true).create(true).truncate(true);
+            options.write(true).create_new(true);
             #[cfg(unix)]
             std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-            let mut file = options.open(&partial).map_err(|e| e.to_string())?;
+            let mut file = options.open(&key).map_err(|e| e.to_string())?;
             file.write_all(passphrase.as_bytes())
                 .and_then(|_| file.sync_all())
                 .map_err(|e| e.to_string())?;
@@ -169,13 +171,13 @@ impl Logins {
                 "--json",
                 "--passphrase-stdin",
             ],
-            Some(&passphrase),
+            Some(&self.passphrase()?),
         )?;
         if code != 0 {
-            let _ = std::fs::remove_file(&partial);
+            let _ = std::fs::remove_dir_all(&store);
             return Err(format!("Could not set up the job site logins: {err}"));
         }
-        std::fs::rename(&partial, &key).map_err(|e| e.to_string())
+        Ok(())
     }
 
     pub fn list(&self) -> Result<Vec<Login>, String> {
@@ -191,8 +193,14 @@ impl Logins {
     /// Saves a login the person already has, for the assistant to sign in with.
     pub fn add(&self, site: &str, username: &str, password: &str) -> Result<(), String> {
         let host = host(site).ok_or("Enter the site's address, such as linkedin.com.")?;
-        if username.trim().is_empty() || password.is_empty() {
+        let username = username.trim();
+        if username.is_empty() || password.is_empty() {
             return Err("Enter the email or username and the password.".into());
+        }
+        // `-` would make Deadbolt read the username from the password's input, and the listing
+        // is split on tabs.
+        if username == "-" || username.contains(['\t', '\n', '\r']) {
+            return Err("That username cannot be saved.".into());
         }
         if self.list()?.iter().any(|l| l.site == host) {
             return Err(format!("There is already a login for {host}."));
@@ -204,11 +212,10 @@ impl Logins {
             &[
                 "new",
                 "login",
-                &format!("username={}", username.trim()),
+                &format!("username={username}"),
                 &format!("url=https://{host}"),
                 "password=-",
-                "--name",
-                &host,
+                &format!("--name={host}"),
                 "-v",
                 VAULT,
             ],
@@ -318,10 +325,14 @@ mod tests {
         let logins = Logins::new(&paths).expect("deadbolt");
         logins.ensure().unwrap();
         logins.ensure().unwrap();
+        // Locked before anything is saved, adding unlocks it too.
+        logins.command(&["lock"], None).unwrap();
         logins
             .add("linkedin.com", "amara@example.com", "pa ss=word")
             .unwrap();
         assert!(logins.add("https://linkedin.com/login", "x", "y").is_err());
+        assert!(logins.add("indeed.com", "-", "y").is_err());
+        assert!(logins.add("indeed.com", "a\tb", "y").is_err());
         let list = logins.list().unwrap();
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].site, "linkedin.com");

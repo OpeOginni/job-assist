@@ -224,15 +224,19 @@ The app is named **J*b Assist** (filesystem paths, folders and installer filenam
 - **The agent never sees a password.** The submit gate plugin adds a `site_password` tool. Given a
   tab and a password field, it checks the field is a real password input on the application's site,
   takes the site from the page the field is on (never from the agent), reads the saved login for that
-  host (or a parent domain on the same site), and types it through `browse fill` itself. With a
+  exact host or its www twin, and types it through `browse fill` itself. A parent domain's login is
+  never used on a subdomain: on a shared host such as myworkdayjobs.com that would hand one
+  employer's password to another. Pages must be https (loopback excepted, for tests), and calls run
+  one at a time so "password" and "confirm password" filled together make one login. With a
   `username` and no saved login it has Deadbolt make a password to the site's own rules, saves it
   with a note naming the job, then fills it. Its answer names the host and username, never the
   password. The agent's own `fill` and `type` are refused on password fields, so every account's
   password is the one saved.
 - **Signing in is not sending.** A submit button whose form has a password field and whose label is
   "Sign in", "Log in", "Sign up", "Create account" or "Register" may be clicked before approval.
-  Anything labelled submit, send, apply and the like stays shut. Limit: a site whose "Register"
-  button also sends an application would get through; none of the common applicant systems does.
+  Anything labelled submit, send, apply and the like stays shut, and so does a form that also takes a
+  file (a CV upload means it is an application). Limit: a site whose "Register" button also sends
+  an application without a file field would get through; none of the common applicant systems does.
 - **The person stays in charge.** Codes sent to their email or phone, CAPTCHAs, terms tick-boxes on
   account forms, and sites where their email already has an account are handed to them. Other
   sites' sign-ins (Google, LinkedIn, Microsoft) are theirs.

@@ -41,7 +41,7 @@ if (command === "read") {
 if (command === "new" && rest[0] === "login") {
   const item = { password: randomBytes(12).toString("base64") + "!a1" }
   for (let i = 1; i < rest.length; i++) {
-    if (rest[i] === "--name") item.title = rest[++i]
+    if (rest[i].startsWith("--name=")) item.title = rest[i].slice("--name=".length)
     else if (rest[i] === "-v") {
       if (rest[++i] !== store.vault) fail("wrong vault")
     } else {

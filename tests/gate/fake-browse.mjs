@@ -3,8 +3,7 @@
 // pages described in the file named by FAKE_BROWSE_PAGES.
 //
 // Pages: { "<tab>": { url, elements: { "<ref>": { tag, text, attrs, form, anchor: { href }, control: <element> } }, ids: { "<id>": text } } }
-// `control` is the element a label clicks. `form` is true for an element in a form, or "password" for one in a form
-// that has a password field (a sign-in form).
+// `control` is the element a label clicks.
 
 import { appendFileSync, readFileSync } from "node:fs"
 
@@ -24,7 +23,11 @@ if (!page) {
   process.exit(1)
 }
 
-const form = (spec) => ({ querySelector: (selector) => (spec.form === "password" && selector === "input[type=password]" ? {} : null) })
+// `form`: true, "password" (a sign-in form) or "password+file" (a password on a form that also takes a file).
+const form = (spec) => ({
+  querySelector: (selector) =>
+    (selector === "input[type=password]" && String(spec.form).startsWith("password")) || (selector === "input[type=file]" && spec.form === "password+file") ? {} : null,
+})
 
 const node = (spec, parent) => {
   const attrs = spec.attrs ?? {}

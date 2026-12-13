@@ -205,12 +205,15 @@ pub struct State {
     /// `answers.json`, as last read.
     pub answers: Vec<crate::store::Answer>,
     // ---- Job site logins (logins.rs) ----
-    /// The app's Deadbolt store. `None` when this install has none: the Profile sheet hides.
+    /// The app's Deadbolt store, once it is set up. `None` when this install has none or it
+    /// could not be set up: the Profile sheet hides.
     pub logins: Option<Logins>,
     /// The logins as last listed.
     pub login_list: Vec<Login>,
     /// The login whose password is on screen, and the password. Dropped once hidden.
     pub login_shown: Option<(String, String)>,
+    /// The login whose password was asked for last, so a slower answer for another is dropped.
+    pub login_wanted: Option<String>,
     /// The login whose password was copied last.
     pub login_copied: Option<String>,
     /// A login being added: the site, the email or username, the password.
@@ -305,9 +308,10 @@ impl State {
             line_edit: None,
             answer_edit: None,
             answers: paths.load_answers(),
-            logins: Logins::new(&paths),
+            logins: None,
             login_list: Vec::new(),
             login_shown: None,
+            login_wanted: None,
             login_copied: None,
             login_site: TextEdit::default(),
             login_user: TextEdit::default(),
@@ -499,12 +503,18 @@ pub fn boot(handle: AppHandle<State>) {
                 s.phase = Phase::Ready;
             });
             refresh_sign_in(&client, &handle, &paths);
-            // `opencode::start` made the logins' store, so it can be read now.
-            if let Some(logins) = Logins::new(&paths) {
-                let listed = logins.list();
-                handle.update(move |s, _| match listed {
-                    Ok(list) => s.login_list = list,
-                    Err(e) => s.login_note = Some(e),
+            // `opencode::start` set up the logins' store; once it is there it can be read.
+            if let Some(logins) = Logins::new(&paths).filter(|l| l.ensure().is_ok()) {
+                let handle = handle.clone();
+                std::thread::spawn(move || {
+                    let listed = logins.list();
+                    handle.update(move |s, _| {
+                        s.logins = Some(logins);
+                        match listed {
+                            Ok(list) => s.login_list = list,
+                            Err(e) => s.login_note = Some(e),
+                        }
+                    });
                 });
             }
             watch_extension(handle.clone());
@@ -1856,22 +1866,31 @@ const COPIED_FOR: Duration = Duration::from_secs(60);
 
 /// Shows a login's password in its row, read from the store only now; pressed again, hides it.
 pub fn toggle_password(s: &mut State, id: &str) {
-    if s.login_shown.as_ref().is_some_and(|(shown, _)| shown == id) {
-        s.login_shown = None;
+    let showing = s.login_shown.as_ref().is_some_and(|(shown, _)| shown == id);
+    s.login_shown = None;
+    s.login_wanted = None;
+    if showing {
         return;
     }
     let (Some(logins), Some(handle)) = (s.logins.clone(), s.handle.clone()) else {
         return;
     };
     let id = id.to_owned();
+    s.login_wanted = Some(id.clone());
     std::thread::spawn(move || {
         let password = logins.password(&id);
-        handle.update(move |s, _| match password {
-            Ok(password) => {
-                s.login_shown = Some((id, password));
-                s.login_note = None;
+        handle.update(move |s, _| {
+            if s.login_wanted.as_ref() != Some(&id) {
+                return;
             }
-            Err(e) => s.login_note = Some(e),
+            s.login_wanted = None;
+            match password {
+                Ok(password) => {
+                    s.login_shown = Some((id, password));
+                    s.login_note = None;
+                }
+                Err(e) => s.login_note = Some(e),
+            }
         });
     });
 }
@@ -1957,6 +1976,9 @@ pub fn remove_login(s: &mut State, id: &str) {
                 .is_some_and(|(shown, _)| *shown == id)
             {
                 s.login_shown = None;
+            }
+            if s.login_copied.as_ref() == Some(&id) {
+                s.login_copied = None;
             }
             s.login_note = removed.err().or(listed.as_ref().err().cloned());
             if let Ok(list) = listed {
