@@ -1,16 +1,19 @@
 #!/usr/bin/env bash
-# Builds "Jb Assist.app" (displayed as "J*b Assist" in Finder/Dock) and a .dmg for Apple silicon, ad-hoc signed.
-#   packaging/macos/build-app.sh      -> dist/Jb Assist.app, dist/Jb Assist <version> macos-arm64.dmg
+# Builds an ad-hoc signed app and disk image for the host Mac architecture.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 name="Jb Assist"
 display_name="J*b Assist"
-target=aarch64-apple-darwin
+case "$(uname -m)" in
+  arm64) target=aarch64-apple-darwin; arch=arm64 ;;
+  x86_64) target=x86_64-apple-darwin; arch=x64 ;;
+  *) echo "Unsupported Mac architecture" >&2; exit 1 ;;
+esac
 version="$(cd "$root" && cargo pkgid -p job-search-assistant | sed 's/.*[@#]//')"
 dist="$root/dist"
 app="$dist/$name.app"
-dmg="$dist/$name $version macos-arm64.dmg"
+dmg="$dist/$name $version macos-$arch.dmg"
 
 export MACOSX_DEPLOYMENT_TARGET=13.0
 (cd "$root" && cargo build --release --target "$target" -p job-search-assistant)

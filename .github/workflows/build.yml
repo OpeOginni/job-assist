@@ -10,7 +10,7 @@ on:
       platform:
         description: Which installers to build
         type: choice
-        options: [windows, macos, both]
+        options: [windows, macos, macos-intel, both]
         default: windows
 
 # A newer push replaces an older push's run; a manual run is never cancelled by a push.
@@ -20,7 +20,7 @@ concurrency:
 
 jobs:
   windows:
-    if: github.event_name != 'workflow_dispatch' || inputs.platform != 'macos'
+    if: github.event_name != 'workflow_dispatch' || inputs.platform == 'windows' || inputs.platform == 'both'
     runs-on: windows-latest
     timeout-minutes: 90
     steps:
@@ -66,7 +66,7 @@ jobs:
           if-no-files-found: ignore
 
   macos:
-    if: startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && inputs.platform != 'windows')
+    if: startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && (inputs.platform == 'macos' || inputs.platform == 'both'))
     runs-on: macos-15
     timeout-minutes: 60
     steps:
@@ -94,4 +94,34 @@ jobs:
         with:
           name: macos-dmg
           path: dist/*.dmg
+          if-no-files-found: error
+
+  macos-intel:
+    if: startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && (inputs.platform == 'macos-intel' || inputs.platform == 'both'))
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with: { persist-credentials: false }
+      - name: Use stable Rust
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: Swatinem/rust-cache@v2.9.3
+        with: { cache-on-failure: true }
+      - name: Check the tag matches the app's version
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          version="$(cargo pkgid -p job-search-assistant | sed 's/.*[@#]//')"
+          [ "$GITHUB_REF_NAME" = "v$version" ] || { echo "Tag $GITHUB_REF_NAME does not match the app's version $version" >&2; exit 1; }
+      - name: Test the app
+        run: cargo test -p job-search-assistant
+      - name: Build the app and disk image
+        run: packaging/macos/build-app.sh
+      - name: Self-test the bundled app
+        run: |
+          JSA_DATA_DIR="$RUNNER_TEMP/jsa" "dist/Jb Assist.app/Contents/MacOS/job-search-assistant" --self-test
+          grep -qx ok "$RUNNER_TEMP/jsa/logs/selftest.txt"
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: macos-intel-dmg
+          path: dist/*macos-x64.dmg
           if-no-files-found: error

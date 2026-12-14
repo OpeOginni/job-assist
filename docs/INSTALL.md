@@ -8,9 +8,10 @@ to click. You only do this once.
 
 ## On a Mac
 
-Works on Macs with Apple chips (M1 or newer) running macOS 13 Ventura or later.
+Works on Intel Macs and Macs with Apple chips (M1 or newer) running macOS 13 Ventura or later.
 
-1. Double-click the file `Jb Assist ... macos-arm64.dmg`. A window opens.
+1. Double-click the installer: `Jb Assist ... macos-arm64.dmg` for Apple chips, or
+   `Jb Assist ... macos-x64.dmg` for Intel. A window opens.
 2. Drag **J*b Assist** onto the **Applications** folder in that window.
 3. Open your **Applications** folder and double-click **J*b Assist**.
 4. A message says Apple could not check the app. Click **Done** (on macOS 13 and 14: **Cancel**),
