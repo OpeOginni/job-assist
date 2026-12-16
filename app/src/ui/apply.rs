@@ -61,6 +61,7 @@ pub fn sections(s: &State, job: &Job, t: &Look) -> Vec<El> {
         };
         if failed.extension {
             let help = super::setup::extension_help(
+                s,
                 "The assistant fills in forms in your own Chrome, so the app needs its extension there. Nothing is sent without your say.",
                 t,
             );

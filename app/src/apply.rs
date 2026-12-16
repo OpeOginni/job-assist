@@ -558,6 +558,10 @@ fn gone() -> (String, bool) {
 fn connected() -> Result<(), (String, bool)> {
     match browse::status() {
         BrowseStatus::Connected => Ok(()),
+        BrowseStatus::NotConnected { paired: true } => Err((
+            "Chrome is closed, or its extension is turned off.".into(),
+            true,
+        )),
         _ => Err((
             "Filling in forms needs the browser extension in Chrome. Add it, then try again."
                 .into(),

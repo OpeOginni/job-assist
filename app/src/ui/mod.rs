@@ -19,6 +19,7 @@ mod setup;
 
 use rune::{Cx, El, HelpLook, Icon, Side, Tx, col, el, row, text};
 
+use crate::browse::BrowseStatus;
 use crate::paths::APP_NAME;
 use crate::state::{self, Phase, Question, Screen, State};
 use look::{Look, On, Tone, space, ty};
@@ -112,14 +113,15 @@ fn notices(s: &State, t: &Look) -> Vec<El> {
             ),
         );
     }
-    // A job site is ticked, and searching it needs the browser extension.
-    if s.extension == Some(false)
-        && !s.sites.is_empty()
+    // Searching the job sites needs the browser extension. Nothing shows for a Chrome that was
+    // connected before and is only closed: a search says so when it needs it.
+    if s.extension == Some(BrowseStatus::NotConnected { paired: false })
         && !s.setup_open
-        && s.screen != Screen::Applications
+        && matches!(s.screen, Screen::Jobs | Screen::Assistant)
     {
         out.push(look::sheet(t).key("extension-needed").child(setup::extension_help(
-            "LinkedIn and Indeed are searched in your own Chrome, where you are signed in, so the app needs its extension there. It only reads; nothing is sent.",
+            s,
+            "Indeed and other job sites are searched in your own Chrome, where you are signed in, so the app needs its extension there. It only reads; nothing is sent.",
             t,
         )));
     }
@@ -578,5 +580,80 @@ fn send_button(form: &str, ready: bool, t: &Look) -> El {
         b.on_press(move |s: &mut State| state::answer_question(s, &form))
     } else {
         b
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rune::{Env, Key, KeyEvent, Mods, Runtime};
+
+    fn drag(rt: &mut Runtime<State>, from: (f32, f32), to: (f32, f32)) {
+        rt.pointer_move(from.0, from.1);
+        rt.pointer_down(from.0, from.1);
+        rt.frame(0.016);
+        for k in 1..=6 {
+            let f = k as f32 / 6.0;
+            rt.pointer_move(from.0 + (to.0 - from.0) * f, from.1 + (to.1 - from.1) * f);
+            rt.frame(0.016);
+        }
+        rt.pointer_up(to.0, to.1);
+        rt.frame(0.016);
+    }
+
+    fn copy(rt: &mut Runtime<State>, clipboard: &rune::clipboard::MemoryClipboard) -> String {
+        rt.key(KeyEvent {
+            key: Key::Command('c'),
+            mods: Mods {
+                cmd: true,
+                ..Mods::default()
+            },
+        });
+        rt.frame(0.016);
+        clipboard.text().map(|t| t.to_string()).unwrap_or_default()
+    }
+
+    /// Dragging across a question and its answer highlights both, and the copy shortcut takes them.
+    #[test]
+    fn chat_text_can_be_selected_and_copied() {
+        let root = std::env::temp_dir().join(format!("jsa-ui-{}", uuid::Uuid::new_v4().simple()));
+        let paths = crate::paths::Paths::under(root.join("data"), root.clone());
+        paths.ensure().unwrap();
+        let mut s = State::open(paths, None);
+        let scene = scenes::SCENES
+            .iter()
+            .find(|(name, _)| *name == "assistant-files");
+        scene.unwrap().1(&mut s);
+        let mut rt = Runtime::new(s, view, (1000.0, 700.0), Env::new(false, 2.0));
+        let clipboard = rune::clipboard::memory();
+        rt.use_clipboard(&clipboard);
+        rt.frame(1.0);
+        let rect = |rt: &Runtime<State>, key: &str| {
+            let found = rt
+                .elements()
+                .into_iter()
+                .find(|e| e.key.as_deref() == Some(key));
+            found.unwrap_or_else(|| panic!("{key}")).rect
+        };
+        let (ask, answer) = (rect(&rt, "msg-0"), rect(&rt, "msg-1"));
+        // From before the question's first letter to the end of the answer's first line.
+        drag(
+            &mut rt,
+            (ask[0] + 14.0, ask[1] + 18.0),
+            (answer[0] + answer[2] - 2.0, answer[1] + 10.0),
+        );
+        let copied = copy(&mut rt, &clipboard);
+        assert!(
+            copied.starts_with("Find the best 3 data analyst jobs")
+                && copied.contains("\nI put your saved jobs in a table"),
+            "{copied:?}"
+        );
+
+        // What is being written can be highlighted too.
+        let composer = rect(&rt, "composer");
+        let draft = (composer[0] + 20.0, composer[1] + 59.0);
+        drag(&mut rt, draft, (draft.0 + 300.0, draft.1));
+        assert_eq!(copy(&mut rt, &clipboard), "Use this one too");
+        let _ = std::fs::remove_dir_all(root);
     }
 }

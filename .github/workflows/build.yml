@@ -13,9 +13,9 @@ on:
         options: [windows, macos, macos-intel, macos-intel-monterey, both]
         default: windows
 
-# A newer push replaces an older push's run; a manual run is never cancelled by a push.
+# A newer run replaces an older one of the same kind; manual runs for different platforms go side by side.
 concurrency:
-  group: build-${{ github.event_name }}-${{ github.ref }}
+  group: build-${{ github.event_name }}-${{ github.ref }}-${{ inputs.platform }}
   cancel-in-progress: true
 
 jobs:

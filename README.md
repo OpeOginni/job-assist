@@ -28,8 +28,12 @@ what to click on a Mac and on Windows.
 5. **Apply.** Have the form filled in, check it, then send it yourself or let the app send it.
    Applications shows where each one stands.
 
-To search LinkedIn or Indeed, or to fill in forms, the app asks you to add its Chrome extension
-when it first needs it.
+To search job sites (Indeed, Google or any other you name) or fill in forms, the app works in your
+own Chrome. Jobs and Assistant show "Connect Chrome" until its extension is added.
+
+In the Assistant you can also attach documents, such as a certificate or a spreadsheet, and ask for new
+ones: a CSV of your jobs, a web page of your CV. "Stop" ends what it is doing so you can ask for
+something else.
 
 ## Where your files are
 
@@ -38,6 +42,7 @@ Everything is in a folder called **Jb Assist** in your home folder, as ordinary 
 - `cv.txt` and `profile.json`: your CV and what you are looking for;
 - `answers.json`: the answers you gave the assistant (also shown on the Profile screen, where you
   can change or delete them);
+- `Documents/`: the other documents you added, and the ones the assistant made for you;
 - `jobs/`: one folder per job, with the posting, the fit, your CV and cover letter as PDFs
   (named like `Amara Okafor CV.pdf`), and a record of what was sent.
 
@@ -46,8 +51,9 @@ Delete a job's folder and it is gone from the app. Profile > "Open my folder" op
 ## Privacy
 
 - Your files stay on your computer. There is no J*b Assist account or server.
-- To do its work, the assistant sends your CV, profile, answers and the job posting to the AI
-  account you connected (OpenAI, OpenCode or OpenRouter), under that account's terms.
+- To do its work, the assistant sends your CV, profile, answers, the job posting and any
+  document you ask it about to the AI account you connected (OpenAI, OpenCode or OpenRouter), under
+  that account's terms.
 - The Chrome extension works in your own browser, where you are signed in. Searching job sites
   only reads pages.
 - Nothing is sent to an employer until you approve it. Legal tick-boxes and CAPTCHAs are always

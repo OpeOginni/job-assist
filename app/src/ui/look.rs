@@ -124,9 +124,13 @@ pub struct Palette {
     pub caution: Tint,
     pub bad: Tint,
     pub neutral: Tint,
+    /// The Stop button, the same in light and dark: its fill, hover and press, and what is on it.
+    pub stop: [Color; 4],
     /// Shadow colour (light only).
     pub shade: Color,
 }
+
+const STOP: [&str; 4] = ["#CB2F26", "#B42318", "#8F1C13", "#FFFFFF"];
 
 impl Palette {
     pub fn light() -> Self {
@@ -164,6 +168,7 @@ impl Palette {
                 fg: hex("#5E5B54"),
                 bg: hex("#E9E5DE"),
             },
+            stop: STOP.map(hex),
             shade: hex("#1B1A17"),
         }
     }
@@ -203,6 +208,7 @@ impl Palette {
                 fg: hex("#AAA69D"),
                 bg: hex("#312F2B"),
             },
+            stop: STOP.map(hex),
             shade: hex("#000000"),
         }
     }
@@ -297,10 +303,13 @@ fn lift(e: El, t: &Look, strength: f32) -> El {
 
 /// Wrapping text in one style and colour. Every block of words goes through here, so none runs
 /// off the edge.
+/// Reading text: it wraps, and the person can drag across it to select and copy it. Text on a
+/// button or a one-line row is [`line`], which they can't.
 pub fn words(content: impl Into<String>, style: TextStyle, color: Color) -> El {
     text(content.into())
         .font(style)
         .color(color)
+        .selectable(true)
         .wrap()
         .w_full()
         .min_w(0.0)
@@ -328,6 +337,20 @@ pub fn heading(content: impl Into<String>, t: &Look) -> El {
     words(content, ty::SECTION, t.c.ink)
         .role("heading")
         .level(2)
+}
+
+/// A file's name for a button, cut in the middle when long so its ending still shows.
+pub fn short_name(name: &str) -> String {
+    let chars: Vec<char> = name.chars().collect();
+    if chars.len() <= 36 {
+        return name.to_owned();
+    }
+    let part = |c: &[char]| c.iter().collect::<String>();
+    format!(
+        "{}…{}",
+        part(&chars[..22]),
+        part(&chars[chars.len() - 12..])
+    )
 }
 
 /// One line that ends in "…" when it does not fit.
@@ -405,6 +428,8 @@ fn scroll_area_with(key: &str, content: El, stick_bottom: bool, t: &Look) -> El 
         .shrink()
         .min_h(0.0)
         .scroll(ScrollSpec { stick_bottom })
+        // A drag selects across all of the screen's text, as on a web page.
+        .selection_group(true)
         .child(content)
         .scroll_bar_styled(style)
         .grow(1.0)
@@ -420,6 +445,8 @@ pub enum Kind {
     Primary,
     /// Everything else that is a button.
     Secondary,
+    /// Red: ends what is running.
+    Stop,
 }
 
 /// A button. Build with [`primary`] or [`secondary`], then `.icon`, `.small`, and
@@ -446,6 +473,14 @@ pub fn primary(label: impl Into<String>) -> Button {
         small: false,
         busy: false,
         disabled: false,
+    }
+}
+
+/// The red button that ends what is running.
+pub fn stop(label: impl Into<String>) -> Button {
+    Button {
+        kind: Kind::Stop,
+        ..primary(label)
     }
 }
 
@@ -497,6 +532,7 @@ impl Button {
             (CONTROL_H, 16.0, ICON)
         };
         let (fg, fill, hover, press) = match (self.kind, self.on) {
+            (Kind::Stop, _) => (c.stop[3], c.stop[0], c.stop[1], c.stop[2]),
             (Kind::Primary, _) => (c.on_ink, c.ink, c.ink_hover, c.ink_press),
             (Kind::Secondary, On::Canvas) => (c.ink, c.sheet, c.sheet, c.well),
             (Kind::Secondary, On::Sheet) => (c.ink, c.well, c.well_hover, c.well_press),
@@ -700,7 +736,8 @@ pub fn text_area<S: 'static>(
 
 /// A chat composer: a white sheet on the canvas holding a message box that grows with what is
 /// typed (`min_rows` to `max_rows`, then it scrolls), and a toolbar under it with `left` and
-/// `right` controls (New chat; the model and Send). Return sends; Shift+Return starts a new line.
+/// `right` controls (New chat; the model and Send). `above` sits over the message: the documents
+/// going with it. Return sends; Shift+Return starts a new line.
 #[allow(clippy::too_many_arguments)]
 pub fn composer<S: 'static>(
     edit: &TextEdit,
@@ -709,6 +746,7 @@ pub fn composer<S: 'static>(
     rows: (usize, usize),
     get: impl for<'b> Fn(&'b mut S) -> &'b mut TextEdit + 'static,
     submit: Submit<S>,
+    above: Option<El>,
     left: Vec<El>,
     right: Vec<El>,
     t: &Look,
@@ -734,6 +772,7 @@ pub fn composer<S: 'static>(
         .pt(space::S)
         .pb(space::S)
         .gap(space::XS)
+        .children(above)
         .child(col().w_full().px(space::XS).child(area))
         .child(
             row()
@@ -853,44 +892,6 @@ fn choice_inner(label: &str, i: Option<&'static Icon>, picked: bool, t: &Look) -
             .hover_border(c.hint)
             .press_fill(c.well_press)
     }
-}
-
-/// A tick-box and its label, for a setting that is on or off. The box is outlined at rest and
-/// cobalt with a check when ticked; the whole line is the target.
-pub fn tick_box(label: &str, ticked: bool, t: &Look) -> El {
-    let c = &t.c;
-    let mark = if ticked {
-        el().size(18.0, 18.0)
-            .radius(5.0)
-            .center()
-            .fill(c.accent)
-            .child(glyph(&icons::CHECK, ICON_SMALL - 2.0, c.sheet).icon_stroke_scale(1.4))
-    } else {
-        el().size(18.0, 18.0)
-            .radius(5.0)
-            .fill(c.sheet)
-            .border(1.5, c.line_strong)
-    };
-    row()
-        .role("checkbox")
-        .label(label.to_owned())
-        .checked(ticked)
-        .focusable(true)
-        .min_h(CONTROL_H_SMALL)
-        .px(space::XS)
-        .gap(10.0)
-        .center_y()
-        .self_start()
-        .radius(radius::CONTROL)
-        .child(mark)
-        .child(
-            text(label.to_owned())
-                .font(ty::BODY_STRONG)
-                .color(c.ink)
-                .single_line(),
-        )
-        .focus_ring(2.0, 2.0, c.accent)
-        .hover_fill(c.well)
 }
 
 // ---- Chips, rows, notices -----------------------------------------------------------------------

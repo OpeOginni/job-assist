@@ -3,12 +3,13 @@
 You need one file: the installer for your computer. Nothing else has to be installed first.
 
 This app is new and not yet "signed" (registered with Apple or Microsoft, which costs money).
-Because of that, your computer will warn you the first time. The steps below show exactly what
-to click. You only do this once.
+Because of that, your computer will warn you when you install it, and again for each new version.
+The steps below show exactly what to click.
 
 ## On a Mac
 
-Works on Intel Macs and Macs with Apple chips (M1 or newer) running macOS 13 Ventura or later.
+Works on Intel Macs and Macs with Apple chips (M1 or newer) running macOS 13 Ventura or later. An older Intel
+Mac on macOS 12 Monterey needs the installer made for it.
 
 1. Double-click the installer: `Jb Assist ... macos-arm64.dmg` for Apple chips, or
    `Jb Assist ... macos-x64.dmg` for Intel. A window opens.
@@ -44,9 +45,13 @@ so we do not ask you to.)
 
 ## Updating
 
-A new version comes as a new installer. Install it the same way: on a Mac drag it to
-Applications and choose **Replace**; on Windows run the new installer. Your profile, CV and
-job list are kept.
+A new version comes as a new installer. Do not remove the old one first. Your profile, CV, job list,
+AI account and Chrome connection are kept.
+
+- **Windows:** run the new installer. It closes the app, replaces it and offers to open it again. If
+  the blue box shows, click **More info**, then **Run anyway**.
+- **Mac:** quit the app, open the new `.dmg`, drag **J*b Assist** to **Applications** and choose
+  **Replace**. If it is blocked when you open it, follow steps 4 to 6 above again.
 
 ## Removing it
 

@@ -853,7 +853,7 @@ fn requirement(i: usize, r: &Requirement, t: &Look) -> El {
 
 // ---- Finding jobs, pinning, status by hand, folder, delete --------------------------------------
 
-/// "Find jobs": new postings from the employers the person follows and the job sites they ticked.
+/// "Find jobs": new postings from the employers the person follows and the job sites.
 fn find_button(s: &State, t: &Look) -> El {
     if s.finding {
         return look::secondary("Finding jobs", On::Canvas)

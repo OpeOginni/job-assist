@@ -31,7 +31,7 @@ The app is named **J*b Assist** (filesystem paths, folders and installer filenam
   for LinkedIn and Indeed, which replaces the brief's earlier "does not automate LinkedIn".
 - **Browser search is read-only and slow on purpose.** A separate `finder` agent may open pages,
   read them and click through results. It has no typing, filling, uploading or script tools, and
-  the gate plugin holds it to the job sites' own addresses. Per site and day: one results page per
+  the gate plugin holds it to the named sites and what they link to. Per site and search: one results page per
   role and location, at most four searches and eight postings opened.
 - **It stops at the first wall.** A sign-in page, CAPTCHA or "unusual activity" notice ends the
   search on that site for the day and is shown to the person. Nothing tries to get around it.
@@ -42,16 +42,45 @@ The app is named **J*b Assist** (filesystem paths, folders and installer filenam
 - **Titles differ by employer and country.** The CV import also suggests the other titles
   employers use for each wanted role ("Registered Nurse" for "Staff Nurse"); postings are matched
   against all of them, and the person can edit the list.
-- **The person turns each site on.** LinkedIn's terms forbid automated browsing and it can restrict
-  an account, so the Profile screen says so in one line next to the tick-box.
+- **Connecting Chrome is the only switch (changed by the owner on 2026-12-16).** Each site had a
+  tick-box on the Profile screen, off at first; people connected the extension, asked for Indeed and
+  got nothing. Indeed is now part of every search, and the person can name any other site, Google
+  included, with no list of approved ones. LinkedIn's terms forbid automated browsing and it
+  can restrict an account, so it is searched only when the person asks the Assistant for it by name,
+  never in the daily run.
+- **The finder may follow links off the named sites (changed 2026-12-16),** because postings found
+  with Google are on employers' own pages. It still only reads, in tabs it opened. It opens the named
+  sites by address and any other page only through a link that is on the page it shows, so a page
+  that tries to talk it into something cannot send the person's details out in an address.
+- **The finder reads a page's whole text with `page_text` (added 2026-12-16),** the plugin's own tool,
+  only in the tabs it may see. A snapshot leaves out text that is not in headings or paragraphs, so
+  postings were dropped for having no description. On Google it uses the ordinary results, not the Jobs
+  tab, which is empty in some countries. It turns down cookie boxes and never accepts one.
+- **What the person asks of a search in words goes to the finder as they meant it** (`instructions`):
+  sites to leave out, pay, hours.
+- **The finder's choice stands.** Its results are not filtered again by title and place in the
+  Assistant's searches: "Social Media Manager" or a remote job listed as "United States" was lost
+  that way. Each is checked against the CV anyway.
+- **A search says what it did not do.** A site that was skipped, or read without anything new that
+  fits, gets a line under the answer.
 - **Applying to a job found there uses the same apply flow and submit gate** as any other form,
   whether "Apply" leads to the employer's site or stays on the job site.
 - **Natural-language chat and flexible search (added 2026-12-07):** alongside the structured buttons,
   the person can message the assistant like a normal chat (on the Assistant screen, or by typing a
   plain request into the Jobs bar) — e.g. *"find the best 10 SQL jobs in London"* or *"look for
   remote product roles at Stripe or Monzo"*. The `ja-chat` skill turns the message into a structured
-  action (`chat-action.json`), and the app runs the real ATS feeds, enabled browser job sites, and
+  action (`chat-action.json`), and the app runs the real ATS feeds, browser job sites, and
   scoring itself — keeping every safety gate intact and never inventing postings.
+
+- **The person can stop the chat and ask again (added 2026-12-16):** Stop, or sending a new message,
+  ends the running turn with everything under it: the conversation, the browser search and the checks
+  against the CV. The next turn starts once the old one has ended, because both use the same files.
+  Jobs already found stay.
+- **The assistant can read and make documents (added 2026-12-16):** the person attaches files in the
+  chat or on Profile, and the assistant writes new ones (CSV, HTML, Markdown, text, JSON), all in
+  `Documents/`. It has no shell: web pages it reads could talk it into running something. The app
+  lists and opens only document types, never a program. A CV or letter still quotes only `cv.md` and
+  `answers.json`, so a fact from a document is saved as an answer first, where the person sees it.
 
 ## 2. Starting, talking to and stopping OpenCode
 
@@ -114,9 +143,11 @@ The app is named **J*b Assist** (filesystem paths, folders and installer filenam
      and waits for it to finish. No terminal. The key accounts sit under a quieter "Other AI accounts".
   2. "Add your CV": choose a PDF or Word file, or paste text. The assistant drafts the profile from it
      and asks about what is missing.
-- **The browser extension is asked for where it is first needed:** when a job site is ticked, and
-  when filling a form fails for want of it. "Add the extension" opens its Chrome Web Store page and
-  the app watches `browse status` until it is connected.
+- **The browser extension is asked for where it is needed:** on Jobs and Assistant until Chrome was
+  connected once, and when filling a form fails for want of it. "Connect Chrome" runs `browse
+  install --agent none`, which opens the Chrome Web Store page and then pairs the extension: added
+  from the store alone it never connects. Browse's relay runs only once a tool was called, so the
+  app starts it before it asks `browse status` (changed 2026-12-16).
 
 ## 6. Submitting
 

@@ -23,9 +23,10 @@ The folder you work in holds the person's data:
 - `profile.json` holds their targets, locations, seniority, companies and things to avoid.
 - `answers.json` holds every answer they have given the app, each with an id like `a3`.
 - `jobs/<id>/` holds one job: `job.json` and the files skills write beside it.
+- `Documents/` holds other documents they added, and ones made for them in the chat.
 
-Facts about the person come from `cv.md`, `profile.json` and `answers.json` and from nowhere else.
-State only what those files say. When a job asks for something they do not show, the gap is a gap:
+Facts about the person come from `cv.md`, `profile.json` and `answers.json` and from nowhere else,
+except in the chat, where they may also come from the documents they added. State only what those files say. When a job asks for something they do not show, the gap is a gap:
 record it, or ask the person with the question tool when the skill says to ask. A real fact stays
 the size it is: the same number, the same scope, the same verb strength.
 

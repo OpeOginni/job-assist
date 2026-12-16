@@ -45,11 +45,14 @@ const PAGES = {
       external: { tag: "a", text: "Acme careers", attrs: { href: "https://company.com/careers" } },
       script: { tag: "a", text: "More", attrs: { href: "javascript:void(0)" } },
       inner: { tag: "span", text: "Read more", anchor: { href: "https://evil.example/x" } },
+      local: { tag: "a", text: "Router", attrs: { href: "https://192.168.0.1/" } },
       plain: { tag: "a", text: "Data Analyst", attrs: { href: "http://www.linkedin.com/jobs/view/123/" } },
     },
   },
   2: { url: "https://mail.google.com/mail/u/0/#inbox", elements: { inbox: { tag: "a", text: "Inbox", attrs: { href: "#inbox" } } } },
   blank: { url: "about:blank", elements: {} },
+  // An employer's own careers page.
+  11: { url: "https://company.com/careers", elements: { role: { tag: "a", text: "Data Analyst", attrs: { href: "/careers/1" } }, apply: button("Apply now") } },
   // The same results over plain http.
   5: { url: RESULTS.replace("https:", "http:"), elements: { title: { tag: "a", text: "Data Analyst", attrs: { href: "/jobs/view/123/" } } } },
   // An application form, and the same address over plain http.
@@ -87,6 +90,15 @@ const PAGES = {
       pwlabel: { tag: "label", text: "Password", control: { tag: "input", attrs: { type: "password" }, form: "password" } },
     },
   },
+  13: {
+    url: "https://uk.indeed.com/jobs",
+    elements: {
+      reject: { tag: "button", text: "Reject all", attrs: { type: "submit" }, form: true },
+      accept: { tag: "button", text: "Accept all", attrs: { type: "submit" }, form: true },
+      mixed: { tag: "button", text: "Reject all", attrs: { type: "submit", title: "Submit application" }, form: true },
+    },
+  },
+  12: { url: "https://uk.indeed.com/viewjob?jk=1", text: "  Data   Analyst \n\n \n You will write SQL. " },
   // The application site's sign-in page on another host of the same site.
   8: { url: "https://login.acme.example/session", elements: { pw: { tag: "input", attrs: { type: "password" }, form: "password" } } },
   9: { url: "https://www.acme.example/login", elements: { pw: { tag: "input", attrs: { type: "password" }, form: "password" } } },
@@ -121,6 +133,7 @@ await gate.setup({
 })
 const SESSIONS = {
   find: { metadata: { kind: "find", hosts: ["linkedin.com", "indeed.com"] }, location: { directory: dir } },
+  find2: { metadata: { kind: "find", hosts: ["linkedin.com"] }, location: { directory: dir } },
   none: { metadata: {}, location: { directory: dir } },
   applyA: { metadata: { jobID: JOB, applyUrl: APPLY, company: "Acme · Ltd\n", role: "Data Analyst", submitAllowed: false }, location: { directory: dir } },
 }
@@ -184,11 +197,42 @@ test("navigating cannot leave the job sites", async () => {
   await refused("navigate", { tab: 1, url: "https://evil.example" })
 })
 
-test("clicks on links that leave the job sites are refused", async () => {
-  await refused("click", { tab: 1, ref: "external" }, /leads off the job sites/)
-  await refused("click", { tab: 1, ref: "script" }, /leads off/)
-  await refused("click", { tab: 1, ref: "inner" }, /evil\.example/)
+test("links can be followed to other sites, in the agent's own tabs", async () => {
+  await allowed("click", { tab: 1, ref: "external" })
+  await allowed("click", { tab: 1, ref: "inner" })
+  for (const ref of ["script", "local"]) await refused("click", { tab: 1, ref }, /cannot be opened/)
   await refused("click", { tab: 2, ref: "inbox" }, /not on a job site/)
+  // By address only when the page links there: an address made up with the person's details goes nowhere.
+  await allowed("navigate", { tab: 1, url: "https://company.com/careers" })
+  await refused("navigate", { tab: 1, url: "https://company.com/careers?cv=secret" }, /not a link on the page/)
+  await refused("navigate", { tab: 1, url: "https://localhost/x" })
+  await refused("navigate", { url: "https://company.com/careers" })
+  // Off the job sites a tab is the agent's only if it opened it.
+  await refused("snapshot", { tab: 11 }, /not on a job site/)
+  await hooks["execute.after"]({ tool: "browse_navigate", input: { url: RESULTS }, sessionID: "find", id: "x", status: "completed", result: { content: [{ type: "text", text: '{ "url": "https://company.com/careers", "tab": 11 }' }] } })
+  await allowed("snapshot", { tab: 11 })
+  await allowed("click", { tab: 11, ref: "role" })
+  await refused("click", { tab: 11, ref: "apply" })
+  assert.notEqual(await verdict("snapshot", { tab: 11 }, "find2"), true)
+})
+
+test("a page's whole text is read only in the agent's own tabs", async () => {
+  const read = async (tab, sessionID = "find") => {
+    try {
+      return (await tools.page_text.execute({ tab }, { sessionID })).content
+    } catch (e) {
+      return `refused: ${e.message}`
+    }
+  }
+  assert.equal(await read(12), "Data Analyst\nYou will write SQL.")
+  assert.match(await read(2), /refused: This tab is not on a job site/)
+  for (const sessionID of ["applyA", "none"]) assert.match(await read(12, sessionID), /refused: Pages are read this way only/)
+})
+
+test("a cookie box can be turned down, never accepted", async () => {
+  await allowed("click", { tab: 13, ref: "reject" })
+  await refused("click", { tab: 13, ref: "accept" })
+  await refused("click", { tab: 13, ref: "mixed" })
 })
 
 test("clicks that change the account are refused", async () => {
@@ -203,7 +247,7 @@ test("clicks through results still work", async () => {
 test("looking for jobs stays on https", async () => {
   await refused("snapshot", { tab: 5 }, /not on a job site/)
   await refused("click", { tab: 5, ref: "title" })
-  await refused("click", { tab: 1, ref: "plain" }, /leads off/)
+  await refused("click", { tab: 1, ref: "plain" }, /cannot be opened/)
 })
 
 test("clicks go by ref or selector only", async () => {

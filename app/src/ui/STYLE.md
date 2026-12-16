@@ -28,6 +28,7 @@ The app is a well-set document about your job search: warm paper, a few white sh
 
 - `sheet`: the one raised surface. A screen's detail, a question, a group of fields.
 - `primary`: filled ink; the one next step on a screen or sheet.
+- `stop`: white on solid red (`#CB2F26`), light and dark alike, with the filled stop square. Only for Stop, while the assistant works.
 - `secondary(On::Canvas | On::Sheet)`: white + hairline + small shadow on the canvas; the well + hairline on a sheet. Every button has a visible fill and edge at rest.
 - `choice`: an answer option. Filled and outlined at rest; picked turns cobalt with a filled ring and a check.
 - `input`, `text_area`: kit editing in our frame. Well on a sheet, white on the canvas, cobalt ring on focus.
@@ -45,7 +46,7 @@ The app is a well-set document about your job search: warm paper, a few white sh
 
 1. Two surfaces for content, canvas and sheet, plus the rail for the sidebar; the well is for controls. Never a bordered box inside a bordered box. Lists are rows with space and hairlines, never a box per item.
 2. A control's fill always differs from the fill right behind it. Nothing interactive is transparent on a tint.
-3. Cobalt only for selection, focus, links and what needs the person. Status colours only as tints on chips, the score and small icons.
+3. Cobalt only for selection, focus, links and what needs the person. Status colours only as tints on chips, the score and small icons; the one solid red is Stop.
 4. Hierarchy from size, weight and space before boxes or colour.
 5. Reading screens are one column at most 760 wide. In Jobs, the list is rows on the canvas with inset hairlines and the detail is one sheet; inside it, the header (employer, utilities, title, main actions on one row) ends in a hairline, then sections are separated by space and a title.
 6. An icon always has a label or accessible name beside it, and colour is never the only signal.

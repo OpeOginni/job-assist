@@ -2452,7 +2452,7 @@ dependencies = [
 
 [[package]]
 name = "job-search-assistant"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -2505,7 +2505,7 @@ dependencies = [
 
 [[package]]
 name = "jsa-checks"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "jsa-doc",
  "regex",
@@ -2516,14 +2516,14 @@ dependencies = [
 
 [[package]]
 name = "jsa-doc"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "jsa-feeds"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "html-escape",
  "serde",
@@ -2535,7 +2535,7 @@ dependencies = [
 
 [[package]]
 name = "jsa-render"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "fontdb",
  "jsa-doc",

@@ -8,11 +8,12 @@ use std::time::Duration;
 use rune::{AppHandle, Pixels, TextEdit, Tx};
 use serde_json::{Value, json};
 
+use crate::browse::{self, BrowseStatus};
 use crate::logins::{Login, Logins};
 use crate::opencode::{self, Client, ModelRef, Server};
 use crate::paths::Paths;
 use crate::store::{self, HistoryEntry, Job, Profile, Score, SearchHit, Status};
-use crate::{apply, chat, find, import, logo, prepare};
+use crate::{apply, chat, files, find, import, logo, prepare};
 
 pub enum Phase {
     Starting,
@@ -114,8 +115,10 @@ pub struct State {
     pub sidebar_collapsed: bool,
     /// The first-run steps fill the window until the person presses "Start finding jobs".
     pub setup_open: bool,
-    /// Whether the browser extension is connected. `None` until the app can check.
-    pub extension: Option<bool>,
+    /// Whether the browser extension is connected. `None` until something needed it.
+    pub extension: Option<BrowseStatus>,
+    /// `browse::connect` is waiting for the person to add the extension.
+    pub connecting: bool,
     pub jobs: Vec<(Job, Option<Score>)>,
     pub selected: Option<String>,
     pub url: TextEdit,
@@ -152,7 +155,7 @@ pub struct State {
     /// A CV file is being read; why the last one could not be.
     pub importing: bool,
     pub import_note: Option<String>,
-    /// The job sites ticked and the results pages saved on the Profile screen, and a page's
+    /// The results pages saved on the Profile screen, and a page's
     /// link being typed.
     pub sites: Vec<String>,
     pub site_link: TextEdit,
@@ -186,6 +189,17 @@ pub struct State {
     /// The assistant is answering or running what was asked; what it is doing now.
     pub chat_busy: bool,
     pub chat_progress: String,
+    /// The turn now running, or the last one.
+    pub chat_turn: Option<chat::Turn>,
+    /// Documents to send with the next message, by name.
+    pub chat_files: Vec<String>,
+    // ---- The person's documents (files.rs) ----
+    /// The names in `Documents/`, as last read, newest first.
+    pub documents: Vec<String>,
+    /// A document is being added.
+    pub adding_files: bool,
+    /// Why one could not be added.
+    pub files_note: Option<String>,
     /// The models there are across connected providers, (model, name), and whether the
     /// composer's model menu is open.
     pub models: Vec<(ModelRef, String)>,
@@ -256,6 +270,7 @@ impl State {
             sidebar_collapsed: false,
             setup_open: cv.trim().is_empty(),
             extension: None,
+            connecting: false,
             selected: jobs.first().map(|(job, _)| job.id.clone()),
             jobs,
             url: TextEdit::default(),
@@ -299,6 +314,11 @@ impl State {
             chat_input: TextEdit::default(),
             chat_busy: false,
             chat_progress: String::new(),
+            chat_turn: None,
+            chat_files: Vec::new(),
+            documents: files::list(&paths),
+            adding_files: false,
+            files_note: None,
             models: Vec::new(),
             model_menu: false,
             chat_stream: String::new(),
@@ -680,7 +700,7 @@ pub const WAITING: &str = "Waiting for your answer";
 fn describe_tool(name: &str) -> &'static str {
     match name {
         "webfetch" => "Reading the job posting",
-        "read" | "glob" | "grep" | "list" => "Reading your CV and profile",
+        "read" | "glob" | "grep" | "list" => "Reading your files",
         "edit" | "write" | "patch" => "Writing up the result",
         "skill" => "Getting ready",
         n if n == "execute" || n.starts_with("browse") => "Working in your browser",
@@ -887,6 +907,9 @@ pub(crate) fn score_jobs(
     progress: &dyn Fn(String),
 ) {
     for (i, chunk) in ids.chunks(SCORE_TOGETHER).enumerate() {
+        if client.stopped() {
+            return;
+        }
         let from = i * SCORE_TOGETHER + 1;
         progress(format!(
             "Checking jobs {from} to {} of {} against your CV",
@@ -939,7 +962,15 @@ pub(crate) fn score_now(
         handle.update(move |s, _| s.update_run(&id, |run| run.session = sid));
     });
     let job_id = job_id.to_owned();
-    handle.update(move |s, _| s.finish_score(&job_id, result));
+    // Stopped by the person: the job waits to be checked, as before.
+    let stopped = client.stopped() && result.is_err();
+    handle.update(move |s, _| {
+        if stopped {
+            s.per_job_mut(&job_id).run = None;
+        } else {
+            s.finish_score(&job_id, result);
+        }
+    });
 }
 
 /// Runs the scoring skill and checks what it wrote. The file is the result, so a file that does
@@ -1187,7 +1218,7 @@ pub fn reveal_data(s: &mut State) {
     reveal(s, &s.paths.data.clone());
 }
 
-fn reveal(s: &mut State, path: &Path) {
+pub(crate) fn reveal(s: &mut State, path: &Path) {
     let program = if cfg!(target_os = "macos") {
         "open"
     } else if cfg!(windows) {
@@ -1596,34 +1627,36 @@ pub(crate) fn ask<T: Send + 'static>(
     rx.recv_timeout(Duration::from_secs(30)).ok()
 }
 
-impl State {
-    /// The browser extension is missing and something needs it now: a job site is ticked, or a
-    /// form could not be filled without it. Its install help shows until it is connected.
-    pub fn needs_extension(&self) -> bool {
-        self.extension == Some(false)
-            && (!self.sites.is_empty()
-                || self
-                    .per_job
-                    .values()
-                    .any(|p| p.apply_failed.as_ref().is_some_and(|f| f.extension)))
+/// "Connect Chrome": adds the extension and pairs it, as far as the app can do that for the person.
+pub fn connect_browser(s: &mut State) {
+    let Some(handle) = s.handle.clone() else {
+        return;
+    };
+    if std::mem::replace(&mut s.connecting, true) {
+        return;
     }
+    let bin = s.paths.oc_home.join("bin");
+    std::thread::spawn(move || {
+        let status = browse::connect(&bin);
+        handle.update(move |s, _| {
+            s.connecting = false;
+            s.extension = Some(status);
+        });
+    });
 }
 
-/// Checks the browser extension once, then every few seconds while something needs it, so its
-/// install help goes away by itself. Stops once it is connected.
+/// Checks the browser extension every few seconds until it is connected, so its install help goes
+/// away by itself.
 fn watch_extension(handle: AppHandle<State>) {
     std::thread::spawn(move || {
         loop {
-            let check =
-                ask(&handle, |s| s.extension.is_none() || s.needs_extension()) == Some(true);
-            if check {
-                let connected = crate::browse::status() == crate::browse::BrowseStatus::Connected;
-                handle.update(move |s, _| s.extension = Some(connected));
-                if connected {
-                    return;
-                }
+            let status = browse::status();
+            let connected = status == BrowseStatus::Connected;
+            handle.update(move |s, _| s.extension = Some(status));
+            if connected {
+                return;
             }
-            std::thread::sleep(Duration::from_secs(if check { 3 } else { 30 }));
+            std::thread::sleep(Duration::from_secs(10));
         }
     });
 }
@@ -1651,7 +1684,7 @@ fn daily_find(handle: AppHandle<State>, paths: Paths) {
     });
 }
 
-/// "Find jobs": new postings from the employers the person follows and the job sites they ticked.
+/// "Find jobs": new postings from the employers the person follows and the job sites.
 pub fn find_jobs(s: &mut State) {
     let (Some(client), Some(handle), Some(model)) = (s.client(), s.handle.clone(), s.model.clone())
     else {
@@ -1665,13 +1698,6 @@ pub fn find_jobs(s: &mut State) {
     if profile.target_roles.is_empty() {
         s.find_notes = vec![
             "Add the roles you want on your Profile first, so we know what to look for.".into(),
-        ];
-        return;
-    }
-    if profile.companies.is_empty() && profile.sites.is_empty() {
-        s.find_notes = vec![
-            "Add companies you would like to work for on your Profile, or add a job site there."
-                .into(),
         ];
         return;
     }
@@ -1835,7 +1861,7 @@ pub fn add_employer(s: &mut State, name: &str) {
     }
 }
 
-/// Ticks or unticks a job site, saved straight away.
+/// Adds or removes a saved results page, saved straight away.
 pub fn toggle_site(s: &mut State, site: &str) {
     if let Some(at) = s.sites.iter().position(|x| x == site) {
         s.sites.remove(at);
