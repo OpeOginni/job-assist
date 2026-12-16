@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Downloads the pinned helper programs the app ships with and checks their SHA-256.
-#   scripts/fetch-sidecars.sh [aarch64-apple-darwin | x86_64-pc-windows-msvc]
+#   scripts/fetch-sidecars.sh [aarch64-apple-darwin | x86_64-apple-darwin | x86_64-pc-windows-msvc]
 # Writes sidecars/<target>/opencode[.exe] and browse[.exe], and on macOS deadbolt and deadbolt-enclave (Deadbolt has
 # no Windows build yet). Runs on macOS and in Git Bash on Windows.
 set -euo pipefail
@@ -15,9 +15,9 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 target="${1:-}"
 if [ -z "$target" ]; then
   case "$(uname -s)" in
-    Darwin) target=aarch64-apple-darwin ;;
+    Darwin) case "$(uname -m)" in arm64) target=aarch64-apple-darwin ;; x86_64) target=x86_64-apple-darwin ;; esac ;;
     MINGW*|MSYS*|CYGWIN*) target=x86_64-pc-windows-msvc ;;
-    *) echo "Pass a target: aarch64-apple-darwin or x86_64-pc-windows-msvc" >&2; exit 1 ;;
+    *) echo "Pass a supported target" >&2; exit 1 ;;
   esac
 fi
 
@@ -34,6 +34,14 @@ case "$target" in
     browse_sha=f0c1fd235248db78f601cf52c1a9d49fdd59ac5f2a80c27a2c84b98e1df02ad8
     deadbolt_sha=2ecdb65743dc33e132af271704ef1a2af448ff280d1bf584542dda3f110d29c4
     deadbolt_asset=deadbolt-$DEADBOLT_VERSION-darwin-arm64.tar.gz
+    exe= ;;
+  x86_64-apple-darwin)
+    opencode_asset=opencode-darwin-x64-baseline.zip
+    opencode_sha=c57a442a1ccc2a3e0a5c841710bbf056c2a1ded2478736a275b557cc71e29a9b
+    browse_pkg=browse-darwin-x64
+    browse_sha=c3f094d29ff6494e91f4bfcefa358e912a71bb5ff7ca61ff204d6b8a75a992dd
+    deadbolt_sha=54486240c26e103bba89b9cf95a1aa7c868416588b3e21ffac7b5c3dc1e51051
+    deadbolt_asset=deadbolt-$DEADBOLT_VERSION-darwin-x64.tar.gz
     exe= ;;
   x86_64-pc-windows-msvc)
     opencode_asset=opencode-windows-x64-baseline.zip

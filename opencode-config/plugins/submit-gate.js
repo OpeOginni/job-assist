@@ -1,7 +1,9 @@
 // Submit gate: no browser action can send a job application unless the app has recorded the person's approval.
 //
 // A second, read-only mode is for looking at job sites: a session whose metadata has `kind: "find"` and a `hosts` list
-// and no jobID may read pages on those hosts and click through results, and nothing else (DECISIONS.md, section 1a).
+// and no jobID may read pages and click through results, and nothing else (DECISIONS.md, section 1a). It starts on those
+// hosts, in tabs it opened, and leaves them only by a link that is on the page: a page that talks the agent into
+// something cannot make it open an address with the person's details in it.
 //
 // The app owns two session metadata keys, set when it creates the applying session and changed only through the
 // server API, which needs the password the app alone holds:
@@ -69,11 +71,20 @@ const INSPECT = `(el) => {
   return { tag, type, text, labels, href, submitControl, textEntry, inForm: !!form, authForm, ownPassword, url: location.href }
 }`
 
+// The page's visible text, without blank lines, cut where only a very long page goes on.
+const PAGE_TEXT = `document.body.innerText.replace(/[ \\t]+/g, ' ').replace(/\\s*\\n\\s*/g, '\\n').trim().slice(0, 40000)`
+
 // Words in the label of a control that changes the person's account on a job site, anywhere in it. A click on one
 // is refused while looking. "Saved" and "Following" are toggles: a click unsaves or unfollows.
 const ACCOUNT =
   /\b(apply|easy apply|quick apply|save[ds]?|unsave[ds]?|follow(s|ed|ing)?|unfollow|dismiss(ed)?|not interested|hide|hidden|report|block|message|connect|alerts?|subscribe[ds]?|unsubscribe|sign (in|out|up)|log (in|out)|login|logout|join|delete|remove|share)\b/i
 const changesAccount = (el) => [...(Array.isArray(el.labels) ? el.labels : []), el.text].some((l) => typeof l === "string" && ACCOUNT.test(l))
+
+// The button of a cookie box that turns down everything optional, as its whole label. It may be clicked while looking,
+// in a form or not; accepting is the person's to do.
+const DECLINE =
+  /^(reject|decline|refuse|deny)( all| optional| non-essential)?( cookies)?$|^(only |use )?(strictly )?(necessary|essential)( cookies)?( only)?$|^(alle ablehnen|ablehnen|tout refuser|refuser|rechazar todo|rechazar|rifiuta tutto|rifiuta|alles afwijzen|rejeitar tudo)$/i
+const declinesCookies = (el) => Array.isArray(el.labels) && el.labels.length > 0 && el.labels.every((l) => DECLINE.test(l))
 
 // The address is on one of the hosts or a subdomain of one. `secure`: https only.
 const onHosts = (url, hosts, secure) => {
@@ -82,6 +93,16 @@ const onHosts = (url, hosts, secure) => {
     if (secure ? u.protocol !== "https:" : !["https:", "http:"].includes(u.protocol)) return false
     const host = u.hostname.toLowerCase()
     return hosts.some((h) => typeof h === "string" && h !== "" && (host === h.toLowerCase() || host.endsWith("." + h.toLowerCase())))
+  } catch {
+    return false
+  }
+}
+
+// An https address on the open internet: not this computer, a local network or a bare IP address.
+const isPublic = (url) => {
+  try {
+    const u = new URL(url)
+    return u.protocol === "https:" && /\.[a-z][a-z0-9-]*$/i.test(u.hostname) && !/\.(local|internal|localhost|lan|home|arpa)$/i.test(u.hostname)
   } catch {
     return false
   }
@@ -176,14 +197,21 @@ export default {
     // Screenshot calls whose image goes to a file in the job folder once Browse returns it.
     const shots = new Map()
 
-    // Looking at job sites: reading and clicking through results on the session's hosts only, in tabs that show them.
-    const decideFind = async (tool, input, hosts) => {
-      const where = `Stay on ${hosts.join(" and ")}.`
-      // A tab on the hosts, or a blank one the agent opened. Any other tab is the person's own (mail, bank).
-      const ours = async (tab) => {
-        const url = await tabUrl(tab)
-        return url === "about:blank" || (url !== null && onHosts(url, hosts, true))
-      }
+    // The tabs each looking session opened, by the ids Browse returned.
+    const opened = new Map()
+
+    // Whether a looking session may read a tab: one it opened, or one on its hosts. Any other tab is the person's own
+    // (mail, bank).
+    const maySee = async (tab, hosts, sessionID) => {
+      if (opened.get(sessionID)?.has(String(tab))) return true
+      const url = await tabUrl(tab)
+      return url === "about:blank" || (url !== null && onHosts(url, hosts, true))
+    }
+
+    // Looking at job sites: reading and clicking through results, starting on the session's hosts.
+    const decideFind = async (tool, input, hosts, sessionID) => {
+      const where = `Start from ${hosts.join(" or ")}, and reach other sites by a link on the page.`
+      const ours = (tab) => maySee(tab, hosts, sessionID)
       const notOurs = `This tab is not on a job site you may use. Use the tab you opened. ${where}`
       switch (tool) {
         case "status":
@@ -208,18 +236,23 @@ export default {
         case "navigate": {
           const action = input.action ?? "goto"
           if (input.tab !== undefined && !(await ours(input.tab))) return notOurs
-          if (action === "back" || action === "forward") return `Going ${action} could leave the job sites. Open the results page by its address instead. ${where}`
+          if (action === "back" || action === "forward") return "Open the results page by its address instead."
           if (action === "reload" && input.tab !== undefined) return true
           if (action === "goto" && onHosts(input.url, hosts, true)) return true
+          if (action === "goto" && input.tab !== undefined && isPublic(input.url)) {
+            const expression = `[...document.links].some((a) => a.href === ${JSON.stringify(new URL(input.url).href)})`
+            if ((await evaluate({ tab: input.tab, expression })) === true) return true
+            return `That address is not a link on the page this tab shows. ${where}`
+          }
           return `Open only https addresses on the job sites. ${where}`
         }
         case "click": {
           if (!clickable(input)) return "Click by ref or selector only, so the target can be checked."
           const el = await inspect(input)
           if (!el) return "Could not check what this click would do."
-          if (!onHosts(el.url, hosts, true)) return `This page is not on a job site you may use. ${where}`
-          if (typeof el.href === "string" && el.href !== "" && !onHosts(el.href, hosts, true))
-            return `This link leads off the job sites (${el.href.slice(0, 100)}). ${where}`
+          if (!(await ours(input.tab)) || !isPublic(el.url)) return notOurs
+          if (typeof el.href === "string" && el.href !== "" && !isPublic(el.href)) return `This link cannot be opened (${el.href.slice(0, 100)}).`
+          if (declinesCookies(el)) return true
           if (isSend(el)) return `This click could send something ("${el.text}"). Looking for jobs only reads.`
           if (el.inForm) return "Forms stay untouched while looking for jobs. Open search results by their address."
           if (changesAccount(el)) return `This click would change the person's account ("${el.text}"). Leave it unclicked.`
@@ -232,7 +265,7 @@ export default {
     const decide = async (tool, input, session, call) => {
       const meta = session?.metadata
       const jobID = meta?.jobID
-      if (jobID === undefined && meta?.kind === "find" && Array.isArray(meta.hosts) && meta.hosts.length > 0) return decideFind(tool, input, meta.hosts)
+      if (jobID === undefined && meta?.kind === "find" && Array.isArray(meta.hosts) && meta.hosts.length > 0) return decideFind(tool, input, meta.hosts, call.sessionID)
       if (!jobIdOk(jobID) || typeof meta.applyUrl !== "string")
         return "The browser is only available in an application session started by the app."
       let site
@@ -394,6 +427,30 @@ export default {
       log({ tool: "site_password", registered: listed === null ? null : listed.some((t) => t.id === "site_password") })
     }
 
+    await ctx.tool.transform((editor) =>
+      editor.add({
+        name: "page_text",
+        description:
+          "All the visible text of the page a tab shows, in reading order, including text a snapshot leaves out. Use it to read a job posting in full.",
+        input: {
+          type: "object",
+          properties: { tab: { anyOf: [{ type: "integer" }, { type: "string" }], description: "The tab to read." } },
+          required: ["tab"],
+          additionalProperties: false,
+        },
+        options: { codemode: false, permission: "page_text" },
+        execute: async (input, context) => {
+          const meta = (await ctx.session.get({ sessionID: context.sessionID }).catch(() => null))?.metadata
+          if (meta?.jobID !== undefined || meta?.kind !== "find" || !Array.isArray(meta.hosts)) throw new Error("Pages are read this way only while looking for jobs.")
+          if (!(await maySee(input?.tab, meta.hosts, context.sessionID))) throw new Error("This tab is not on a job site you may use. Use the tab you opened.")
+          const text = await evaluate({ tab: input.tab, expression: PAGE_TEXT })
+          log({ sessionID: context.sessionID, tool: "page_text", tab: input.tab, length: text?.length ?? null })
+          if (typeof text !== "string" || text === "") throw new Error("This page shows no text yet. Wait for it to load and try again.")
+          return { content: text }
+        },
+      }),
+    )
+
     await ctx.tool.hook("execute.before", async (event) => {
       if (EDITS[event.tool] || PATCHES.has(event.tool)) {
         const input = event.input && typeof event.input === "object" ? event.input : {}
@@ -419,6 +476,12 @@ export default {
     })
 
     await ctx.tool.hook("execute.after", async (event) => {
+      // `navigate` without a tab, and `tabs` new, open one and name it in their answer.
+      if (event.status === "completed" && (event.tool === "browse_tabs" ? event.input?.action === "new" : event.tool === "browse_navigate" && event.input?.tab === undefined)) {
+        const text = (event.result?.content ?? []).map((c) => c?.text ?? "").join("\n")
+        const tab = /"tab":\s*(?:(\d+)|"([^"]+)")/.exec(text)
+        if (tab) opened.set(event.sessionID, (opened.get(event.sessionID) ?? new Set()).add(tab[1] ?? tab[2]))
+      }
       const target = shots.get(event.id)
       if (!target) return
       shots.delete(event.id)

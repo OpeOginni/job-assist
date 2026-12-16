@@ -5,6 +5,7 @@ use rune::{Pixels, TextEdit};
 use serde_json::json;
 
 use crate::apply::Shown;
+use crate::browse::BrowseStatus;
 use crate::chat::ChatMessage;
 use crate::logins::{Login, Logins};
 use crate::opencode::ModelRef;
@@ -179,7 +180,7 @@ pub const SCENES: &[Scene] = &[
         ));
         s.per_job_mut("n1").run = Some(Run {
             session: "ses1".into(),
-            status: "Reading your CV and profile".into(),
+            status: "Reading your files".into(),
         });
         s.jobs.push((
             job("n1", "", "", "", "new", "https://jobs.example.com/88"),
@@ -200,7 +201,7 @@ pub const SCENES: &[Scene] = &[
         s.find_found = Some(3);
         s.find_notes = vec![
             "We can't follow Acme Analytics yet. You can still paste links to its jobs.".into(),
-            "LinkedIn asked for a check we can't do for you: the page asked you to sign in. Open LinkedIn in your browser, then try again.".into(),
+            "LinkedIn needs you: the page asked you to sign in. Open it in Chrome and sort that out (sign in if it asks), then ask again.".into(),
         ];
         s.status_menu = Some("w1".into());
     }),
@@ -227,7 +228,6 @@ pub const SCENES: &[Scene] = &[
         s.check_companies();
         s.saved = s.profile_texts();
         s.sites = vec![
-            "indeed".into(),
             "https://www.jobs.nhs.uk/candidate/search/results?keyword=staff%20nurse&location=Leeds"
                 .into(),
         ];
@@ -260,8 +260,14 @@ pub const SCENES: &[Scene] = &[
         base(s);
         with_jobs(s);
         s.selected = Some("g1".into());
-        s.sites = vec!["linkedin".into()];
-        s.extension = Some(false);
+        s.extension = Some(BrowseStatus::NotConnected { paired: false });
+    }),
+    ("extension-connecting", |s| {
+        base(s);
+        with_jobs(s);
+        s.selected = Some("g1".into());
+        s.extension = Some(BrowseStatus::NotConnected { paired: false });
+        s.connecting = true;
     }),
     ("error-account", |s| {
         base(s);
@@ -437,6 +443,27 @@ pub const SCENES: &[Scene] = &[
             "I'll look for remote SQL roles in London on the boards you follow and on LinkedIn"
                 .into();
     }),
+    ("assistant-files", |s| {
+        with_chat(s);
+        s.chat_busy = false;
+        s.chat_messages.truncate(1);
+        s.chat_messages[0].files = vec!["Teaching certificate.pdf".into()];
+        s.chat_messages.push(ChatMessage {
+            files: vec!["Data analyst jobs compared, December 2026.csv".into(), "CV.html".into()],
+            ..ChatMessage::assistant("I put your saved jobs in a table with the pay, place and what each asks for, and made a web page of your CV.")
+        });
+        s.chat_files = vec!["Reference from Greenfield College.pdf".into()];
+        s.chat_input = TextEdit::new("Use this one too");
+    }),
+    ("profile-documents", |s| {
+        base(s);
+        s.screen = Screen::Profile;
+        s.documents = vec![
+            "Teaching certificate.pdf".into(),
+            "Jobs compared.csv".into(),
+        ];
+        s.roles = TextEdit::new("Data analyst");
+    }),
     ("assistant-chat-collapsed", |s| {
         with_chat(s);
         s.sidebar_collapsed = true;
@@ -488,7 +515,7 @@ fn with_chat(s: &mut State) {
             job_ids: vec!["g1".into(), "m1".into(), "1c818c07a6".into()],
             notes: vec![
                 "We can't search Acme Analytics's jobs yet. You can still paste links to them.".into(),
-                "LinkedIn asked for a check we can't do for you: the page asked you to sign in. Open LinkedIn in your browser, then try again.".into(),
+                "LinkedIn needs you: the page asked you to sign in. Open it in Chrome and sort that out (sign in if it asks), then ask again.".into(),
             ],
             ..ChatMessage::assistant("Here are the best 3 I found, best fit first.")
         },

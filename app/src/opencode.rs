@@ -147,6 +147,32 @@ impl Drop for Server {
     }
 }
 
+const STOPPED: &str = "It was stopped before it finished.";
+
+/// Stops what a client runs: set from the screen, seen by the thread at work. A client made with
+/// [`Client::stoppable`] starts nothing more once it is set.
+#[derive(Clone, Default)]
+pub struct Stop(std::sync::Arc<StopState>);
+
+#[derive(Default)]
+struct StopState {
+    stopped: std::sync::atomic::AtomicBool,
+    /// The sessions prompted so far. Held while a prompt is sent, so none slips past a stop.
+    sessions: std::sync::Mutex<Vec<String>>,
+}
+
+impl Stop {
+    pub fn set(&self) {
+        self.0
+            .stopped
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn is_set(&self) -> bool {
+        self.0.stopped.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
 #[derive(Clone)]
 pub struct Client {
     base: String,
@@ -158,6 +184,8 @@ pub struct Client {
     patient: ureq::Agent,
     /// Whether each model offers the reasoning variant.
     variants: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<ModelRef, bool>>>,
+    /// Set on a client whose work the person can stop.
+    stop: Option<Stop>,
 }
 
 pub fn start(paths: &Paths) -> Result<Server, String> {
@@ -252,6 +280,7 @@ pub fn start(paths: &Paths) -> Result<Server, String> {
         http,
         patient,
         variants: Default::default(),
+        stop: None,
     };
     client.warm_up()?;
     Ok(Server {
@@ -562,6 +591,29 @@ impl Client {
         self.delete(&format!("/api/session/{session}")).map(|_| ())
     }
 
+    /// This client, for work that `stop` ends.
+    pub fn stoppable(&self, stop: &Stop) -> Client {
+        Client {
+            stop: Some(stop.clone()),
+            ..self.clone()
+        }
+    }
+
+    /// Whether the person stopped this client's work.
+    pub fn stopped(&self) -> bool {
+        self.stop.as_ref().is_some_and(Stop::is_set)
+    }
+
+    /// Ends what the sessions prompted under `stop` are doing.
+    pub fn halt(&self, stop: &Stop) {
+        stop.set();
+        let sessions =
+            std::mem::take(&mut *stop.0.sessions.lock().unwrap_or_else(|e| e.into_inner()));
+        for session in &sessions {
+            let _ = self.interrupt(session);
+        }
+    }
+
     /// Stop whatever the assistant is doing in a session.
     pub fn interrupt(&self, session: &str) -> Result<(), String> {
         self.post(&format!("/api/session/{session}/interrupt"), json!({}))
@@ -575,6 +627,16 @@ impl Client {
     /// A prompt that loads several skills together.
     pub fn prompt_with(&self, session: &str, text: &str, skills: &[&str]) -> Result<(), String> {
         let skills: Vec<Value> = skills.iter().map(|id| json!({ "id": id })).collect();
+        let mut sent = self
+            .stop
+            .as_ref()
+            .map(|stop| stop.0.sessions.lock().unwrap_or_else(|e| e.into_inner()));
+        if let Some(sent) = &mut sent {
+            if self.stopped() {
+                return Err(STOPPED.into());
+            }
+            sent.push(session.to_owned());
+        }
         self.post(
             &format!("/api/session/{session}/prompt"),
             json!({ "text": text, "skills": skills }),
@@ -607,7 +669,7 @@ impl Client {
         let idle = self.last_idle(session)?;
         match idle["outcome"].as_str().unwrap_or("succeeded") {
             "succeeded" => Ok(()),
-            "interrupted" => Err("It was stopped before it finished.".into()),
+            "interrupted" => Err(STOPPED.into()),
             _ => {
                 eprintln!("Run in {session} failed: {}", idle["error"]);
                 Err(why_stopped(&idle["error"]).into())
@@ -819,6 +881,7 @@ mod tests {
                 http: http.clone(),
                 patient: http,
                 variants: Default::default(),
+                stop: None,
             },
             server,
         )
@@ -838,6 +901,20 @@ mod tests {
             serde_json::from_str(request.split("\r\n\r\n").nth(1).unwrap_or_default())
                 .unwrap_or_default();
         assert_eq!(body, json!({ "key": "sk-test" }), "{request}");
+    }
+
+    #[test]
+    fn nothing_starts_after_a_stop() {
+        let (client, server) =
+            client_answering("HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n");
+        let stop = Stop::default();
+        let turn = client.stoppable(&stop);
+        stop.set();
+        assert!(turn.stopped() && !client.stopped());
+        assert_eq!(turn.prompt("s1", "hi", "ja-chat"), Err(STOPPED.into()));
+        // The only request the server saw is this one, from work that was not stopped.
+        client.prompt("s2", "hi", "ja-chat").unwrap();
+        assert!(server.join().unwrap().contains("/session/s2/prompt"));
     }
 
     #[test]
@@ -889,6 +966,7 @@ mod tests {
             http: http.clone(),
             patient: http,
             variants: Default::default(),
+            stop: None,
         };
         client.connect_key("opencode", "sk-oc").unwrap();
         assert_eq!(

@@ -6,7 +6,7 @@ use rune::{El, Tx, col, row, text};
 use super::icons;
 use super::look::{self, Brand, Look, On, READ_W, Tone, space, ty};
 use super::notices;
-use crate::browse;
+use crate::browse::BrowseStatus;
 use crate::opencode::{self, Connect, PROVIDERS};
 use crate::paths::APP_NAME;
 use crate::state::{self, Phase, SignIn, State};
@@ -284,30 +284,65 @@ fn key_accounts(s: &State, idle: bool, saving: bool, t: &Look) -> El {
 
 /// The browser extension's install help, shown where something first needs it: a job site
 /// search, or filling a form. It goes away by itself once the extension is connected.
-pub fn extension_help(about: &str, t: &Look) -> El {
-    let add = look::primary("Add the extension")
+pub fn extension_help(s: &State, about: &str, t: &Look) -> El {
+    let closed = s.extension == Some(BrowseStatus::NotConnected { paired: true });
+    let (title, about, next) = if closed {
+        (
+            "Open Chrome",
+            "The app works in your own Chrome, and cannot reach it now. Open Chrome, and check that the OpenCode Browse extension is turned on.",
+            None,
+        )
+    } else {
+        let add = look::primary(if s.connecting {
+            "Waiting for Chrome"
+        } else {
+            "Connect Chrome"
+        })
         .icon(&icons::EXTERNAL_LINK)
         .small()
+        .disabled(s.connecting)
         .build(t)
         .key("add-extension")
-        .on_press_tx(|_: &mut State, tx: &mut Tx| {
-            let _ = tx.open_url(browse::STORE_URL);
-        });
+        .on_press(state::connect_browser);
+        let hint = if s.connecting {
+            "Press Add to Chrome on the page that opened, then come back. If you already have the extension, it connects by itself."
+        } else {
+            "Opens the Chrome Web Store to add the extension. If you already have it, this connects it."
+        };
+        (
+            "Connect the browser extension in Chrome",
+            about,
+            Some(
+                row()
+                    .w_full()
+                    .gap(space::M)
+                    .center_y()
+                    .flex_wrap()
+                    .mt(space::S)
+                    .child(add)
+                    .child(look::hint(hint, t).w_fit().shrink()),
+            ),
+        )
+    };
     row()
         .key("extension-help")
         .w_full()
         .gap(space::L)
         .items_start()
-        .child(look::tile(look::brand_mark(Brand::Chrome, look::BRAND_MARK, t), 40.0, t.c.well))
+        .child(look::tile(
+            look::brand_mark(Brand::Chrome, look::BRAND_MARK, t),
+            40.0,
+            t.c.well,
+        ))
         .child(
             col()
                 .grow(1.0)
                 .shrink()
                 .min_w(0.0)
                 .gap(6.0)
-                .child(look::line("Add the browser extension to Chrome", ty::SECTION, t.c.ink))
+                .child(look::line(title, ty::SECTION, t.c.ink))
                 .child(look::body_2(about, t))
-                .child(row().w_full().gap(space::M).center_y().flex_wrap().mt(space::S).child(add).child(look::hint("Add it from the Chrome Web Store. This goes away by itself once it is connected.", t).w_fit().shrink())),
+                .children(next),
         )
 }
 

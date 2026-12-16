@@ -14,6 +14,7 @@ permissions:
   - { action: "browse_click", resource: "*", effect: "allow" }
   - { action: "browse_scroll", resource: "*", effect: "allow" }
   - { action: "browse_wait_for", resource: "*", effect: "allow" }
+  - { action: "page_text", resource: "*", effect: "allow" }
 ---
 
 You look for job postings for one person, inside a job search app, using their own browser where

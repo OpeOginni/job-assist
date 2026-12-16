@@ -8,6 +8,7 @@ use super::jobs::{busy, employer, job_name, score_chip, standing};
 use super::look::{self, Look, On, READ_W, Tone, space, ty};
 use super::notices;
 use crate::chat::{self, ChatMessage};
+use crate::files;
 use crate::opencode;
 use crate::state::{Phase, State};
 use crate::store::Status;
@@ -87,7 +88,7 @@ fn empty(s: &State, t: &Look) -> El {
             "Connect an AI account first, then ask it anything about your search."
         }
         _ => {
-            "It looks at the employers you name and the job sites you ticked, checks each job against your CV, and brings back the best fits."
+            "It looks at the employers you name and on Indeed, checks each job against your CV, and brings back the best fits."
         }
     };
     col()
@@ -130,13 +131,16 @@ fn message(s: &State, i: usize, m: &ChatMessage, t: &Look) -> El {
             .py(8.0)
             .radius(14.0)
             .fill(t.c.well)
-            .child(
+            .gap(space::S)
+            .children((!m.text.is_empty()).then(|| {
                 text(m.text.clone())
                     .font(ty::BODY)
                     .color(t.c.ink)
+                    .selectable(true)
                     .wrap()
-                    .min_w(0.0),
-            );
+                    .min_w(0.0)
+            }))
+            .children(documents(i, &m.files, t));
     }
     let jobs: Vec<El> = m
         .job_ids
@@ -169,6 +173,7 @@ fn message(s: &State, i: usize, m: &ChatMessage, t: &Look) -> El {
         .w_full()
         .gap(space::S)
         .children((!m.text.trim().is_empty()).then(|| look::body(m.text.clone(), t)))
+        .children(documents(i, &m.files, t))
         .children(m.notes.iter().map(|n| note(n, t)))
         .children(m.notes.iter().find_map(|n| super::setup_button(n, t)))
         .children((missing > 0).then(|| {
@@ -182,6 +187,26 @@ fn message(s: &State, i: usize, m: &ChatMessage, t: &Look) -> El {
             )
         }))
         .children(card)
+}
+
+/// The documents sent with a message or made in answer to it: each opens in its own program.
+fn documents(i: usize, names: &[String], t: &Look) -> Option<El> {
+    (!names.is_empty()).then(|| {
+        row()
+            .key(format!("msg-{i}-files"))
+            .gap(space::S)
+            .flex_wrap()
+            .children(names.iter().map(|name| {
+                let open = name.clone();
+                look::secondary(look::short_name(name), On::Canvas)
+                    .icon(&icons::FILE_TEXT)
+                    .small()
+                    .build(t)
+                    .key(format!("msg-{i}-file-{name}"))
+                    .help(format!("Open {name}"))
+                    .on_press(move |s: &mut State| files::open(s, &open))
+            }))
+    })
 }
 
 /// Something the app could not do: a small warning and words that wrap, the icon centred on the
@@ -275,18 +300,44 @@ fn progress(s: &State, t: &Look) -> El {
         )))
 }
 
-/// The T3-style composer: the message on top; New chat, the model and Send underneath.
+/// The T3-style composer: the message on top; New chat, Attach, the model and Send underneath.
+/// While the assistant works there is Stop, and a new message stops what it was doing.
 fn composer(s: &State, t: &Look) -> El {
-    let can = chat::ready(s) && !s.chat_input.text.trim().is_empty();
-    let send = look::primary("Send")
+    let written = !s.chat_input.text.trim().is_empty() || !s.chat_files.is_empty();
+    let can = chat::connected(s) && written;
+    let send = (written || !s.chat_busy).then(|| {
+        let b = look::primary("Send")
+            .small()
+            .disabled(!can)
+            .build(t)
+            .key("chat-send");
+        if can {
+            b.on_press(|s: &mut State| chat::send(s, s.chat_input.text.clone()))
+        } else {
+            b
+        }
+    });
+    let stop = s.chat_busy.then(|| {
+        look::stop("Stop")
+            .icon(&icons::SQUARE)
+            .small()
+            .build(t)
+            .key("chat-stop")
+            .help("Stop what the assistant is doing, so you can ask for something else")
+            .on_press(chat::stop)
+    });
+    let attach = look::secondary("Attach", On::Sheet)
+        .icon(&icons::PAPERCLIP)
         .small()
-        .disabled(!can)
+        .busy(s.adding_files)
         .build(t)
-        .key("chat-send");
-    let send = if can {
-        send.on_press(|s: &mut State| chat::send(s, s.chat_input.text.clone()))
+        .key("chat-attach");
+    let attach = if s.adding_files {
+        attach
     } else {
-        send
+        attach
+            .help("Give the assistant a document: a certificate, a reference, a spreadsheet, a picture")
+            .on_press_tx(|_: &mut State, tx: &mut Tx| files::pick(tx, true))
     };
     let model = look::secondary(chat::model_name(s), On::Sheet)
         .icon(look::provider_icon(
@@ -303,15 +354,30 @@ fn composer(s: &State, t: &Look) -> El {
         let b = look::secondary("New chat", On::Sheet)
             .icon(&icons::PLUS)
             .small()
-            .disabled(s.chat_busy)
             .build(t)
             .key("new-chat");
-        if s.chat_busy {
-            b
-        } else {
-            b.on_press(|s: &mut State| chat::clear(s))
-        }
+        b.on_press(|s: &mut State| chat::clear(s))
     });
+    let waiting = row()
+        .key("chat-files")
+        .w_full()
+        .px(space::XS)
+        .gap(space::S)
+        .center_y()
+        .flex_wrap()
+        .children(s.chat_files.iter().map(|name| {
+            let drop = name.clone();
+            look::secondary(look::short_name(name), On::Sheet)
+                .icon(&icons::FILE_TEXT)
+                .icon_end(&icons::X)
+                .small()
+                .build(t)
+                .key(format!("chat-file-{name}"))
+                .help(format!("Leave {name} out of this message"))
+                .on_press(move |s: &mut State| s.chat_files.retain(|n| *n != drop))
+        }))
+        .children(s.files_note.as_ref().map(|e| note(e, t)));
+    let above = (!s.chat_files.is_empty() || s.files_note.is_some()).then_some(waiting);
     let field = look::composer(
         &s.chat_input,
         "Message the assistant",
@@ -319,12 +385,13 @@ fn composer(s: &State, t: &Look) -> El {
         (2, 10),
         |s: &mut State| &mut s.chat_input,
         Box::new(|s: &mut State, _: &mut Tx| {
-            if chat::ready(s) {
+            if chat::connected(s) {
                 chat::send(s, s.chat_input.text.clone());
             }
         }),
-        new_chat.into_iter().collect(),
-        vec![model, send],
+        above,
+        new_chat.into_iter().chain([attach]).collect(),
+        [model].into_iter().chain(stop).chain(send).collect(),
         t,
     );
     col().key("composer").w_full().child(field)

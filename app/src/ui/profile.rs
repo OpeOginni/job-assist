@@ -3,9 +3,10 @@
 use rune::{El, FileDialogOptions, TextEdit, Tx, col, row};
 
 use super::icons;
-use super::look::{self, Brand, IconKind, Look, On, READ_W, Tone, space, ty};
+use super::look::{self, IconKind, Look, On, READ_W, Tone, space, ty};
 use super::notices;
-use crate::find::{self, SITES};
+use crate::files;
+use crate::find;
 use crate::opencode;
 use crate::state::{self, State};
 
@@ -105,26 +106,124 @@ pub fn page(s: &State, t: &Look) -> El {
         .self_center()
         .pl(space::XL)
         .pr(space::XL)
-        .pt(space::L + space::S)
+        .pt(space::M)
         .pb(space::XL)
         .gap(space::L)
-        .child(look::page_header("Profile", "What the assistant knows about you. It uses this to judge jobs and, later, to write your applications.", Some(save_bar(s, t)), t).mb(space::S))
         .children(notices(s, t))
-        .children(s.profile_note.as_ref().map(|e| look::notice(&icons::CIRCLE_ALERT, Tone::Bad, e, None, None, t)))
         .child(cv)
+        .child(documents(s, t))
         .child(targets)
         .child(employers(s, t))
         .child(sites(s, t))
         .children(logins(s, t))
         .child(super::answers::sheet(s, t))
         .child(accounts(s, t))
-        .child(row().w_full().child(look::secondary("Open my folder", On::Canvas).icon(&icons::FOLDER_OPEN).small().build(t).on_press(|s: &mut State| state::reveal_data(s))));
+        .child(
+            row().w_full().child(
+                look::secondary("Open my folder", On::Canvas)
+                    .icon(&icons::FOLDER_OPEN)
+                    .small()
+                    .build(t)
+                    .on_press(|s: &mut State| state::reveal_data(s)),
+            ),
+        );
+    // Stays in place while the rest scrolls, so Save is always in reach.
+    let top = col()
+        .key("profile-top")
+        .w_full()
+        .max_w(READ_W)
+        .self_center()
+        .px(space::XL)
+        .pt(space::L + space::S)
+        .pb(space::M)
+        .gap(space::M)
+        .child(look::page_header("Profile", "What the assistant knows about you. It uses this to judge jobs and, later, to write your applications.", Some(save_bar(s, t)), t))
+        .children(s.profile_note.as_ref().map(|e| look::notice(&icons::CIRCLE_ALERT, Tone::Bad, e, None, None, t)));
     col()
         .key("profile-page")
         .w_full()
         .h_full()
         .min_h(0.0)
+        .child(top)
+        .child(look::rule(t))
         .child(look::scroll_area("profile-scroll", content, t))
+}
+
+/// The other documents the assistant can use, and the ones it made.
+fn documents(s: &State, t: &Look) -> El {
+    let mut rows = col()
+        .key("document-list")
+        .role("list")
+        .label("Your documents")
+        .w_full();
+    for (i, name) in s.documents.iter().enumerate() {
+        if i > 0 {
+            rows = rows.child(look::rule(t));
+        }
+        let (open, delete) = (name.clone(), name.clone());
+        rows = rows.child(
+            row()
+                .key(format!("document-{name}"))
+                .role("listitem")
+                .w_full()
+                .py(space::S)
+                .gap(space::S)
+                .center_y()
+                .child(look::glyph(&icons::FILE_TEXT, look::ICON_SMALL, t.c.hint))
+                .child(look::line(name.clone(), ty::BODY, t.c.ink).grow(1.0))
+                .child(
+                    look::icon_button(
+                        &icons::EXTERNAL_LINK,
+                        format!("Open {name}"),
+                        IconKind::Plain,
+                        t,
+                    )
+                    .on_press(move |s: &mut State| files::open(s, &open)),
+                )
+                .child(
+                    look::icon_button(
+                        &icons::TRASH_2,
+                        format!("Delete {name}"),
+                        IconKind::Danger,
+                        t,
+                    )
+                    .on_press(move |s: &mut State| files::remove(s, &delete)),
+                ),
+        );
+    }
+    let add = look::secondary("Add a document", On::Sheet)
+        .icon(&icons::UPLOAD)
+        .busy(s.adding_files)
+        .build(t);
+    let add = if s.adding_files {
+        add
+    } else {
+        add.on_press_tx(|_: &mut State, tx: &mut Tx| files::pick(tx, false))
+    };
+    look::sheet(t).key("documents").child(look::section(
+        "documents-section",
+        "Your other documents",
+        Some("Certificates, references, an older CV, a spreadsheet. The assistant can read these when you ask about them, and what it makes for you is kept here too."),
+        col()
+            .w_full()
+            .gap(space::M)
+            .children((!s.documents.is_empty()).then_some(rows))
+            .child(
+                row()
+                    .w_full()
+                    .gap(space::M)
+                    .center_y()
+                    .flex_wrap()
+                    .child(add)
+                    .child(match &s.files_note {
+                        Some(e) => look::status(Tone::Bad, false, &icons::CIRCLE_ALERT, e, t),
+                        None => look::hint("PDF, Word, text, CSV, HTML or a picture.", t)
+                            .w_fit()
+                            .shrink(),
+                    }),
+            ),
+        t,
+    ))
 }
 
 /// "Choose a file": a PDF, Word or text file, read into the CV box. Also used by the first-run step.
@@ -279,35 +378,11 @@ fn employers(s: &State, t: &Look) -> El {
     ))
 }
 
-/// The job sites searched in the person's own browser, each a tick-box, then the results pages
-/// the person saved from any other job site.
+/// The results pages the person saved from job sites other than Indeed, which is always searched.
 fn sites(s: &State, t: &Look) -> El {
-    let boxes = col().w_full().gap(space::M).children(SITES.iter().map(|(id, name, _)| {
-        let id = *id;
-        let ticked = s.sites.iter().any(|x| x == id);
-        let brand = Brand::job_site(name);
-        col()
-            .key(format!("site-{id}"))
-            .w_full()
-            .gap(4.0)
-            .child(
-                row()
-                    .gap(space::S)
-                    .center_y()
-                    .child(look::tick_box(name, ticked, t).on_press(move |s: &mut State| state::toggle_site(s, id)))
-                    .children(brand.map(|b| look::brand_mark(b, look::ICON, t))),
-            )
-            .children((id == "linkedin").then(|| {
-                look::meta("LinkedIn does not allow automated browsing and can restrict accounts that use it. We look once a day, slowly. Tick it only if you are fine with that.", t).pl(32.0)
-            }))
-    }));
     let mut pages = col().w_full();
-    for (i, link) in s
-        .sites
-        .iter()
-        .filter(|x| !SITES.iter().any(|(id, _, _)| id == x))
-        .enumerate()
-    {
+    let saved = || s.sites.iter().filter(|x| find::page_host(x).is_some());
+    for (i, link) in saved().enumerate() {
         if i > 0 {
             pages = pages.child(look::rule(t));
         }
@@ -381,9 +456,9 @@ fn sites(s: &State, t: &Look) -> El {
         .children((!typed.is_empty() && find::page_host(typed).is_none()).then(|| look::status(Tone::Caution, false, &icons::CIRCLE_ALERT, "Paste the whole link, starting with https://", t)));
     look::sheet(t).key("sites").child(look::section(
         "sites-section",
-        "Also look on job sites, using your browser",
-        Some("Find jobs opens these sites in your browser, where you are signed in, and only reads. It never applies, saves or messages anyone."),
-        col().w_full().gap(space::L).child(boxes).children((s.sites.iter().any(|x| !SITES.iter().any(|(id, _, _)| id == x))).then_some(pages)).child(paste),
+        "Job sites",
+        Some("Once Chrome is connected, Find jobs looks on Indeed there every day, where you are signed in. It only reads; it never applies, saves or messages anyone. LinkedIn can restrict accounts for this kind of browsing, so it is searched only when you ask the Assistant for it."),
+        col().w_full().gap(space::L).children((saved().next().is_some()).then_some(pages)).child(paste),
         t,
     ))
 }

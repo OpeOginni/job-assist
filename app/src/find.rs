@@ -29,12 +29,31 @@ const FETCH_TOGETHER: usize = 4;
 /// One browser session at a time: searches and single reads wait for each other.
 static BROWSER: Mutex<()> = Mutex::new(());
 
-/// The job sites the app can search by role and place, as the profile names them: (id, name,
-/// host). The profile's sites may also hold the links of results pages the person saved.
+/// Job sites the app knows by name: (id, name, host). Any other site is named by its host. The
+/// profile's `sites` are the links of results pages the person saved.
 pub const SITES: &[(&str, &str, &str)] = &[
     ("linkedin", "LinkedIn", "linkedin.com"),
     ("indeed", "Indeed", "indeed.com"),
+    ("google", "Google", "google.com"),
 ];
+
+/// A site as `ja-chat` names it ("indeed", "Glassdoor", "www.reed.co.uk", a link): its id in
+/// [`SITES`], else its host.
+pub fn site_named(site: &str) -> Option<String> {
+    let site = site.trim().to_ascii_lowercase();
+    if site.is_empty() {
+        return None;
+    }
+    let link = match (site.contains("://"), site.contains('.')) {
+        (true, _) => site,
+        (false, true) => format!("https://{site}"),
+        (false, false) => format!("https://{}.com", site.replace(' ', "")),
+    };
+    match site_of(&link) {
+        Some((id, _, _)) => Some((*id).to_owned()),
+        None => page_host(&link).filter(|h| h.contains('.')),
+    }
+}
 
 /// The site of a saved results page: the link's host without `www.`, when it is an https link.
 pub fn page_host(link: &str) -> Option<String> {
@@ -76,6 +95,10 @@ fn ats_name(ats: &str) -> &str {
 /// newest few. `extra` is added to the job-site prompt (tests use it to keep searches small).
 pub fn run(handle: AppHandle<State>, client: Client, model: ModelRef, paths: Paths, extra: String) {
     let profile = paths.load_profile();
+    let profile = Profile {
+        sites: usual_sites(&profile),
+        ..profile
+    };
     let progress = |words: String| handle.update(move |s, _| s.find_progress = words);
     let mut known = Known::load(&paths);
 
@@ -94,14 +117,12 @@ pub fn run(handle: AppHandle<State>, client: Client, model: ModelRef, paths: Pat
         s.reload_found();
     });
 
-    if !profile.sites.is_empty() {
-        let (more, site_notes, sites_ran) = from_sites(
-            &client, &model, &paths, &profile, &mut known, &extra, None, &progress,
-        );
-        added.extend(more);
-        notes.extend(site_notes);
-        ran |= sites_ran;
-    }
+    let (more, site_notes, sites_ran) = from_sites(
+        &client, &model, &paths, &profile, &mut known, &extra, None, &progress,
+    );
+    added.extend(more);
+    notes.extend(site_notes);
+    ran |= sites_ran;
     record_run(&paths, ran);
     let count = added.len();
     handle.update(move |s, _| {
@@ -119,6 +140,16 @@ pub fn run(handle: AppHandle<State>, client: Client, model: ModelRef, paths: Pat
     handle.update(|s, _| s.finding = false);
 }
 
+/// Where every search looks unless the person names a site: Indeed, and the results pages they
+/// saved. LinkedIn only when named: it can restrict an account for automated browsing, so it is
+/// never part of the daily run (DECISIONS.md, section 1a).
+fn usual_sites(profile: &Profile) -> Vec<String> {
+    let pages = profile.sites.iter().filter(|s| page_host(s).is_some());
+    std::iter::once("indeed".to_owned())
+        .chain(pages.cloned())
+        .collect()
+}
+
 /// "Find jobs" as a search: every posting at the followed employers that fits the roles, places,
 /// level and things to avoid.
 fn profile_query(profile: &Profile) -> SearchQuery {
@@ -130,7 +161,9 @@ fn profile_query(profile: &Profile) -> SearchQuery {
         companies: profile.companies.clone(),
         seniority: profile.seniority.clone(),
         avoid: profile.avoid.clone(),
+        instructions: String::new(),
         use_sites: false,
+        sites: Vec::new(),
     }
 }
 
@@ -152,9 +185,7 @@ pub fn due(paths: &Paths) -> bool {
         .ok()
         .and_then(|v| v["last"].as_str().map(str::to_owned))
         .unwrap_or_default();
-    last < store::today()
-        && !profile.target_roles.is_empty()
-        && (!profile.companies.is_empty() || !profile.sites.is_empty())
+    last < store::today() && !profile.target_roles.is_empty()
 }
 
 /// What a run must not add again, read once per run and kept up to date as it goes: the dedupe
@@ -282,16 +313,19 @@ fn browser_missing(status: &BrowseStatus) -> Option<&'static str> {
         BrowseStatus::Missing => {
             Some("We skipped the job sites: the browser helper is missing from this install.")
         }
-        BrowseStatus::NotConnected { .. } => Some(
-            "We skipped the job sites: the browser extension is not connected. Add it with the button above, then try again.",
+        BrowseStatus::NotConnected { paired: true } => Some(
+            "We skipped the job sites: Chrome is closed, or its extension is turned off. Open Chrome, then try again.",
+        ),
+        BrowseStatus::NotConnected { paired: false } => Some(
+            "We skipped the job sites: the browser extension is not connected. Press Connect Chrome above, then try again.",
         ),
     }
 }
 
-/// Searches the ticked job sites and reads the saved results pages through the person's browser
+/// Searches the profile's job sites and reads the saved results pages through the person's browser
 /// with the `finder` agent, and saves what it found as `found` jobs. Returns the jobs, one line
-/// per site that stopped the search, and whether the search ran. With `query`, only postings that
-/// fit it are saved; without, the profile's level decides.
+/// per site that stopped the search, and whether the search ran. With `query`, this is the
+/// Assistant's search; without, the daily run.
 #[allow(clippy::too_many_arguments)]
 pub fn from_sites(
     client: &Client,
@@ -310,6 +344,8 @@ pub fn from_sites(
             sites.push(((*name).to_owned(), (*host).to_owned(), None));
         } else if let Some(host) = page_host(entry) {
             sites.push((host.clone(), host, Some(entry.trim().to_owned())));
+        } else {
+            sites.push((entry.clone(), entry.clone(), None));
         }
     }
     if sites.is_empty() {
@@ -367,16 +403,30 @@ pub fn from_sites(
         .iter()
         .map(|b| {
             let name = site_name(&b.site);
-            format!("{name} asked for a check we can't do for you: {}. Open {name} in your browser, then try again.", b.reason.trim().trim_end_matches('.'))
+            format!("{name} needs you: {}. Open it in Chrome and sort that out (sign in if it asks), then ask again.", b.reason.trim().trim_end_matches('.'))
         })
         .collect();
+    let read = found.postings.len();
     let (added, more) = save_site_postings(paths, profile, known, found.postings, query);
     notes.extend(more);
+    if added.is_empty() && notes.is_empty() {
+        notes.push(match read {
+            0 => format!(
+                "We looked on {names} in your browser and saw no jobs like that from the last month."
+            ),
+            1 => format!("We read 1 job on {names}, and you have it already."),
+            n => {
+                format!("We read {n} jobs on {names}, and you have them already.")
+            }
+        });
+    }
     (added, notes, true)
 }
 
-/// Saves what a job-site search brought back, leaving out the jobs the person has, postings seen
-/// before, and those that do not fit the query (or, without one, the profile's level).
+/// Saves what a job-site search brought back, leaving out the jobs the person has and postings
+/// seen before. The `finder` read each posting with the search in hand, so its choice stands: a
+/// title in other words, or a remote job that says "United States", is no reason to drop it. The
+/// daily run also keeps to the profile's level.
 fn save_site_postings(
     paths: &Paths,
     profile: &Profile,
@@ -389,10 +439,7 @@ fn save_site_postings(
         if p.url.trim().is_empty() || p.title.trim().is_empty() {
             continue;
         }
-        let fits = match query {
-            Some(q) => query_fits(&site_as_posting(&p), q),
-            None => jsa_feeds::seniority_fits(&p.title, &profile.seniority),
-        };
+        let fits = query.is_some() || jsa_feeds::seniority_fits(&p.title, &profile.seniority);
         if !fits || !known.new_posting(&p.url) || !known.new_job(&p.title, &p.company) {
             continue;
         }
@@ -412,22 +459,6 @@ fn save_site_postings(
         });
     }
     save_found(paths, jobs)
-}
-
-fn site_as_posting(p: &SitePosting) -> jsa_feeds::Posting {
-    jsa_feeds::Posting {
-        ats: String::new(),
-        board: String::new(),
-        id: String::new(),
-        url: p.url.clone(),
-        apply_url: String::new(),
-        company: p.company.clone(),
-        title: p.title.clone(),
-        location: p.location.clone(),
-        remote: None,
-        description: p.description.clone(),
-        posted: None,
-    }
 }
 
 /// The same job seen elsewhere: the same title, and one company name holding the other as whole
@@ -599,6 +630,10 @@ pub struct SearchQuery {
     pub seniority: String,
     pub avoid: Vec<String>,
     pub use_sites: bool,
+    /// The [`SITES`] the person named in the message: searched instead of the usual ones.
+    pub sites: Vec<String>,
+    /// Anything else the person asked of the search, in words: sites to leave out, pay, hours.
+    pub instructions: String,
 }
 
 /// What a search came back with: the best scored jobs, best first, and lines for the person.
@@ -608,6 +643,8 @@ pub struct QueryOutcome {
     pub notes: Vec<String>,
     /// New postings found and checked in this search.
     pub found: usize,
+    /// Whether any board or job site could be read.
+    pub looked: bool,
 }
 
 /// How many postings without text are read in full to look for a keyword, per search, shared
@@ -993,7 +1030,18 @@ fn rank(
         .collect()
 }
 
-/// The Assistant's search: the named companies' boards, the ticked job sites when asked, and the
+/// The job sites an Assistant search looks at: the ones the person named, else the usual ones.
+fn sites_for(q: &SearchQuery, profile: &Profile) -> Vec<String> {
+    if !q.use_sites {
+        Vec::new()
+    } else if q.sites.is_empty() {
+        usual_sites(profile)
+    } else {
+        q.sites.clone()
+    }
+}
+
+/// The Assistant's search: the named companies' boards, the job sites of [`sites_for`], and the
 /// saved jobs that already fit. New ones are checked against the CV, up to `limit`, then the best
 /// scored jobs come back, highest first. Blocks; shows progress in `chat_progress`.
 pub fn run_query(
@@ -1003,29 +1051,48 @@ pub fn run_query(
     paths: &Paths,
     q: &SearchQuery,
 ) -> QueryOutcome {
-    let progress = |words: String| handle.update(move |s, _| s.chat_progress = words);
+    let progress = |words: String| {
+        let client = client.clone();
+        handle.update(move |s, _| {
+            if !client.stopped() {
+                s.chat_progress = words;
+            }
+        })
+    };
     let mut q = q.clone();
     let mut notes: Vec<String> = cap_companies(&mut q).into_iter().collect();
     let q = &q;
     let mut known = Known::load(paths);
-    let (from_boards, board_notes, _) = query_boards(
+    let (from_boards, board_notes, mut looked) = query_boards(
         paths,
         q,
         &mut known,
-        &|c| jsa_feeds::find_boards(c),
-        &jsa_feeds::fetch_board,
+        &|c| match client.stopped() {
+            true => Vec::new(),
+            false => jsa_feeds::find_boards(c),
+        },
+        &|board| match client.stopped() {
+            true => Err("stopped".into()),
+            false => jsa_feeds::fetch_board(board),
+        },
         &full_posting,
         &progress,
     );
-    notes.extend(board_notes);
+    // With job sites in the search, the employers are the assistant's own guesses, and one whose
+    // board is gone says nothing to the person.
+    if !q.use_sites {
+        notes.extend(board_notes);
+    }
 
-    // The job sites search for this query's level, not the profile's.
+    // The job sites search for this query's level and sites, not the profile's.
+    let profile = paths.load_profile();
     let profile = Profile {
         seniority: q.seniority.clone(),
-        ..paths.load_profile()
+        sites: sites_for(q, &profile),
+        ..profile
     };
     let mut from_web = Vec::new();
-    if q.use_sites && !profile.sites.is_empty() {
+    if !profile.sites.is_empty() && !client.stopped() {
         let mut ask = Vec::new();
         if !q.roles.is_empty() {
             ask.push(format!("roles: {}", q.roles.join(", ")));
@@ -1043,7 +1110,7 @@ pub fn run_query(
             ask.push(format!("leave out: {}", q.avoid.join(", ")));
         }
         let extra = format!(
-            "This time search for {}. Keep at most {} postings.",
+            "This time search for {}. {} postings are wanted.",
             if ask.is_empty() {
                 "what the profile asks for".to_owned()
             } else {
@@ -1051,7 +1118,11 @@ pub fn run_query(
             },
             q.limit
         );
-        let (more, site_notes, _) = from_sites(
+        let extra = match q.instructions.trim() {
+            "" => extra,
+            said => format!("{extra} The person also asked: {said}"),
+        };
+        let (more, site_notes, sites_ran) = from_sites(
             client,
             model,
             paths,
@@ -1062,6 +1133,7 @@ pub fn run_query(
             &progress,
         );
         from_web = more;
+        looked |= sites_ran;
         notes.extend(site_notes);
     }
     let new = interleave(from_boards, from_web);
@@ -1097,6 +1169,7 @@ pub fn run_query(
         job_ids,
         notes,
         found: new.len(),
+        looked,
     }
 }
 
@@ -1151,13 +1224,6 @@ mod tests {
     }
 
     #[test]
-    fn job_sites_are_opt_in() {
-        assert!(Profile::default().sites.is_empty());
-        let paths = temp_paths();
-        assert!(paths.load_profile().sites.is_empty());
-    }
-
-    #[test]
     fn profile_finds_by_every_title() {
         let profile = Profile {
             target_roles: vec!["Staff Nurse".into()],
@@ -1180,17 +1246,15 @@ mod tests {
     }
 
     #[test]
-    fn daily_run_for_sites_only() {
+    fn daily_run_needs_only_a_role() {
         let paths = temp_paths();
-        let mut profile = Profile {
+        assert!(!due(&paths), "nothing to look for");
+        let profile = Profile {
             target_roles: vec!["Data Analyst".into()],
             ..Profile::default()
         };
         paths.save_profile(&profile).unwrap();
-        assert!(!due(&paths), "nothing to look at");
-        profile.sites = vec!["indeed".into()];
-        paths.save_profile(&profile).unwrap();
-        assert!(due(&paths), "a job site alone is enough");
+        assert!(due(&paths));
         record_run(&paths, false);
         assert!(due(&paths), "a run that reached nothing is tried again");
         assert!(!paths.app_file("found.json").exists());
@@ -1380,7 +1444,7 @@ mod tests {
             companies: vec!["Monzo".into(), "Stripe".into(), "Nowhere Ltd".into()],
             seniority: "junior".into(),
             avoid: vec!["sales".into()],
-            use_sites: false,
+            ..SearchQuery::default()
         };
         let (jobs, notes, _) = search(&q);
         // Not the senior one, the engineer, the one in Cardiff, the sales one, or the one without SQL;
@@ -1549,71 +1613,85 @@ mod tests {
         assert_eq!(interleave(Vec::<i32>::new(), vec![10]), vec![10]);
     }
 
+    /// "Find 5 roles on Indeed" used to skip Indeed, and say nothing, until it was ticked on the
+    /// Profile.
     #[test]
-    fn site_results_fit_the_query_before_they_are_saved() {
+    fn every_search_looks_on_indeed() {
+        let page = "https://www.reed.co.uk/jobs/nurse-jobs";
+        // "linkedin" is a tick from before the tick-boxes went.
+        let profile = Profile {
+            sites: vec!["linkedin".into(), page.into()],
+            ..Profile::default()
+        };
+        let ask = |named: &[&str], profile: &Profile| {
+            let q = SearchQuery {
+                use_sites: true,
+                sites: named.iter().map(|s| (*s).to_owned()).collect(),
+                ..SearchQuery::default()
+            };
+            sites_for(&q, profile)
+        };
+        assert_eq!(ask(&[], &Profile::default()), ["indeed"]);
+        assert_eq!(ask(&["indeed"], &profile), ["indeed"], "only the one named");
+        assert_eq!(ask(&["linkedin"], &Profile::default()), ["linkedin"]);
+        assert_eq!(ask(&[], &profile), ["indeed", page]);
+        assert!(sites_for(&SearchQuery::default(), &profile).is_empty());
+    }
+
+    /// The finder's choice stands in an Assistant search: these were all dropped for their words.
+    #[test]
+    fn site_results_are_kept_once() {
         let paths = temp_paths();
-        let p = |url: &str, title: &str, company: &str, location: &str| SitePosting {
+        let p = |key: &str, title: &str, location: &str| SitePosting {
             site: "indeed".into(),
-            url: url.into(),
-            company: company.into(),
+            url: format!("https://www.indeed.com/viewjob?jk={key}"),
+            company: "Acme".into(),
             title: title.into(),
             location: location.into(),
-            description: "SQL every day.".into(),
+            description: "Campaigns.".into(),
             logo_url: None,
         };
         let q = SearchQuery {
             limit: 5,
-            roles: vec!["Data Analyst".into()],
-            seniority: "junior".into(),
-            avoid: vec!["sales".into()],
-            locations: vec!["London".into()],
+            roles: vec!["Marketing Manager".into()],
+            locations: vec!["Remote".into()],
             ..SearchQuery::default()
         };
-        let postings = vec![
-            p(
-                "https://uk.indeed.com/viewjob?jk=1",
-                "Data Analyst",
-                "Monzo",
-                "London",
-            ),
-            p(
-                "https://uk.indeed.com/viewjob?jk=2",
-                "Senior Data Analyst",
-                "Wise",
-                "London",
-            ),
-            p(
-                "https://uk.indeed.com/viewjob?jk=3",
-                "Sales Data Analyst",
-                "Wise",
-                "London",
-            ),
-            p(
-                "https://uk.indeed.com/viewjob?jk=4",
-                "Data Analyst",
-                "Wise",
-                "Paris",
-            ),
-        ];
-        // The profile's level would let the senior one in; the query's does not.
-        let profile = Profile {
-            seniority: "senior".into(),
-            ..Profile::default()
+        let found = || {
+            vec![
+                p("1", "Social Media Manager, Global Brand", "United States"),
+                p("2", "Head of Communications", "Remote"),
+                p("2", "Head of Communications", "Remote"),
+            ]
         };
-        let (jobs, _) = save_site_postings(
-            &paths,
-            &profile,
-            &mut Known::load(&paths),
-            postings,
-            Some(&q),
-        );
-        assert_eq!(titles(&jobs), vec!["Monzo Data Analyst"]);
+        let save = |query| {
+            let profile = Profile::default();
+            let known = &mut Known::load(&paths);
+            save_site_postings(&paths, &profile, known, found(), query).0
+        };
         assert_eq!(
-            paths.load_seen(),
-            ["https://uk.indeed.com/viewjob?jk=1"],
-            "only what was saved is seen"
+            titles(&save(Some(&q))),
+            [
+                "Acme Head of Communications",
+                "Acme Social Media Manager, Global Brand"
+            ]
         );
-        assert_eq!(paths.load_jobs().len(), 1);
+        assert!(save(Some(&q)).is_empty(), "already there");
+    }
+
+    #[test]
+    fn any_site_can_be_named() {
+        for (said, site) in [
+            ("Indeed", "indeed"),
+            ("https://uk.indeed.com/jobs", "indeed"),
+            ("google.com", "google"),
+            ("Glassdoor", "glassdoor.com"),
+            ("www.reed.co.uk", "reed.co.uk"),
+            ("We Work Remotely", "weworkremotely.com"),
+        ] {
+            assert_eq!(site_named(said).as_deref(), Some(site), "{said}");
+        }
+        assert_eq!(site_named(""), None);
     }
 
     #[test]

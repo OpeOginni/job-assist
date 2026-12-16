@@ -78,7 +78,8 @@ the form. Use the person's email from `profile.json` as the username.
   and a site that says the email already has an account (they sign in themselves). Say exactly
   what to do, such as "Open the email from Acme, click its link, then click Continue here."
   When it returns, take a snapshot and carry on.
-- Any other site's sign-in (Google, LinkedIn, Microsoft) is the person's: hand it over.
+- The sign-in of a job board (Indeed, LinkedIn, Glassdoor) or of Google or Microsoft is the person's:
+  hand it over at once with "Sign in to Indeed here, then click Continue and I will fill in the form."
 - An account you make is listed for the person under **Job site logins** in the app; it is not
   something left for them.
 

@@ -7,57 +7,102 @@
 //! helper is given the person's own folders back. It then finds the relay and pairing the person's
 //! browser extension already uses.
 //!
-//! Nothing of Browse's is left running by the app on quit. `browse status` is a short command, and
+//! The app leaves only Browse's relay running on quit. `browse status` is a short command, and
 //! `browse mcp` is OpenCode's child on a pipe: it ends when OpenCode is stopped (`opencode::Server`
 //! is dropped) and its stdin closes. The relay it talks to is the person's own, shared with any
 //! other agent they set Browse up for, so the app never stops it; Browse has no command that stops
 //! the relay short of uninstalling. The extension's native host belongs to Chrome.
 
-use std::path::PathBuf;
-use std::process::Command;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 
 use serde_json::{Map, Value, json};
 
 use crate::paths::sidecar;
 
-pub const STORE_URL: &str =
-    "https://chromewebstore.google.com/detail/mfnicocicmmlkpjnaffgihfjhdgjkdjg";
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BrowseStatus {
     /// The helper is not in this install.
     Missing,
-    /// The helper runs but no browser is connected. Open `store_url` to add the extension.
+    /// The helper runs but no browser is connected. `paired`: one was before, so it is closed or
+    /// its extension is off; otherwise [`connect`] sets the extension up.
     NotConnected {
-        store_url: &'static str,
-        next_step: Option<String>,
+        paired: bool,
     },
     Connected,
 }
 
+/// Whether the person's browser is connected, for something that needs it now. Browse's relay only
+/// runs once a tool was called, and the extension can only connect to a running relay, so it is
+/// started here first. A browser paired before gets a moment to come back (Browse says for how
+/// long: at most 35 seconds after the relay started).
 pub fn status() -> BrowseStatus {
-    let Some(bin) = sidecar("browse") else {
+    let Some(mut v) = read_status() else {
         return BrowseStatus::Missing;
     };
-    let mut cmd = Command::new(bin);
-    cmd.args(["status", "--json"]).envs(environment());
+    if v["relay"]["running"] == false {
+        run_quietly(&["tabs"]);
+        v = read_status().unwrap_or(Value::Null);
+    }
+    while v["extension"]["reconnecting"] == true {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        v = read_status().unwrap_or(Value::Null);
+    }
+    if v["connected"] == true {
+        BrowseStatus::Connected
+    } else {
+        BrowseStatus::NotConnected {
+            paired: v["pairingState"] == "paired-offline",
+        }
+    }
+}
+
+/// Connects the person's browser: opens the extension's Chrome Web Store page when no browser has
+/// it, and pairs it once it is there. The extension alone is not enough: a browser pairs with
+/// Browse once, through a link only Browse can open. Waits up to three minutes for the person.
+/// `bin` is where Browse puts the copy of itself it makes; the person's own agents, PATH and
+/// `~/.local/bin` stay as they are.
+pub fn connect(bin: &Path) -> BrowseStatus {
+    let Some(mut cmd) = command() else {
+        return BrowseStatus::Missing;
+    };
+    cmd.args(["install", "--agent", "none", "--yes", "--no-modify-path"])
+        .args(["--wait-seconds", "180"])
+        .env("XDG_BIN_HOME", bin);
+    quiet(&mut cmd);
+    status()
+}
+
+fn command() -> Option<Command> {
+    let mut cmd = Command::new(sidecar("browse")?);
+    cmd.envs(environment());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
-    let Ok(out) = cmd.output() else {
-        return BrowseStatus::Missing;
-    };
-    let v: Value = serde_json::from_slice(&out.stdout).unwrap_or(Value::Null);
-    if v["connected"] == true {
-        BrowseStatus::Connected
-    } else {
-        BrowseStatus::NotConnected {
-            store_url: STORE_URL,
-            next_step: v["nextStep"].as_str().map(str::to_owned),
-        }
+    Some(cmd)
+}
+
+fn read_status() -> Option<Value> {
+    let out = command()?.args(["status", "--json"]).output().ok()?;
+    Some(serde_json::from_slice(&out.stdout).unwrap_or(Value::Null))
+}
+
+fn run_quietly(args: &[&str]) {
+    if let Some(mut cmd) = command() {
+        quiet(cmd.args(args));
     }
+}
+
+/// Runs a command that may start the relay. No pipes: the relay outlives the command and could
+/// hold them open, and the app would wait for them forever.
+fn quiet(cmd: &mut Command) {
+    let _ = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
 }
 
 /// The `mcp.servers.browse` entry for OpenCode's config, or `None` when the helper is missing.

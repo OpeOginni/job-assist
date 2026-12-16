@@ -6,8 +6,9 @@ use rune::{AppHandle, TextEdit};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::files;
 use crate::find::{self, SearchQuery};
-use crate::opencode::{Client, ModelRef};
+use crate::opencode::{Client, ModelRef, Stop};
 use crate::paths::Paths;
 use crate::prepare;
 use crate::state::{self, State};
@@ -24,6 +25,8 @@ pub struct ChatMessage {
     pub job_ids: Vec<String>,
     /// Lines about what could not be done.
     pub notes: Vec<String>,
+    /// Documents sent with it, or made in answer to it, by name.
+    pub files: Vec<String>,
 }
 
 impl ChatMessage {
@@ -218,6 +221,8 @@ fn text_of(v: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// How many job sites one search visits.
+const MAX_SITES: usize = 5;
 /// How many links one message can add.
 const MAX_URLS: usize = 10;
 
@@ -276,16 +281,31 @@ fn is_local(url: &str) -> bool {
 impl Action {
     fn from_value(a: &Value) -> Action {
         match a["kind"].as_str().unwrap_or_default() {
-            "search" => Action::Search(SearchQuery {
-                limit: a["limit"].as_u64().map_or(10, |n| n.clamp(1, 20) as usize),
-                roles: strings(&a["roles"]),
-                keywords: strings(&a["keywords"]),
-                locations: strings(&a["locations"]),
-                companies: strings(&a["companies"]),
-                seniority: text_of(&a["seniority"]).unwrap_or_default(),
-                avoid: strings(&a["avoid"]),
-                use_sites: a["use_sites"].as_bool().unwrap_or(true),
-            }),
+            "search" => {
+                let mut sites: Vec<String> = Vec::new();
+                for site in strings(&a["sites"])
+                    .iter()
+                    .filter_map(|s| find::site_named(s))
+                {
+                    if !sites.contains(&site) && !is_local(&format!("https://{site}")) {
+                        sites.push(site);
+                    }
+                }
+                sites.truncate(MAX_SITES);
+                Action::Search(SearchQuery {
+                    limit: a["limit"].as_u64().map_or(10, |n| n.clamp(1, 20) as usize),
+                    roles: strings(&a["roles"]),
+                    keywords: strings(&a["keywords"]),
+                    locations: strings(&a["locations"]),
+                    companies: strings(&a["companies"]),
+                    seniority: text_of(&a["seniority"]).unwrap_or_default(),
+                    avoid: strings(&a["avoid"]),
+                    instructions: text_of(&a["instructions"]).unwrap_or_default(),
+                    // A named site is always searched.
+                    use_sites: !sites.is_empty() || a["use_sites"].as_bool().unwrap_or(true),
+                    sites,
+                })
+            }
             "check_urls" => Action::CheckUrls(check_list(strings(&a["urls"]))),
             "prepare" => match text_of(&a["job_id"]) {
                 Some(job_id) => Action::Prepare {
@@ -351,9 +371,13 @@ fn write_context(paths: &Paths) -> Result<(), String> {
             })
         })
         .collect();
+    let documents: Vec<Value> = files::list(paths)
+        .iter()
+        .map(|name| json!({ "name": name, "read_at": files::readable(paths, name) }))
+        .collect();
     write_json(
         &paths.app_file("chat-context.json"),
-        &json!({ "jobs": jobs }),
+        &json!({ "jobs": jobs, "documents": documents }),
     )
 }
 
@@ -394,14 +418,36 @@ impl State {
     }
 }
 
-/// The person sent a message.
+/// A turn of the chat: what stops it, and the thread it runs on.
+pub struct Turn {
+    stop: Stop,
+    thread: std::thread::JoinHandle<()>,
+}
+
+/// Changes the app for a turn, unless the person stopped it meanwhile.
+fn tell(handle: &AppHandle<State>, client: &Client, f: impl FnOnce(&mut State) + Send + 'static) {
+    let client = client.clone();
+    handle.update(move |s, _| {
+        if !client.stopped() {
+            f(s)
+        }
+    });
+}
+
+/// The person sent a message. One still being answered is stopped first.
 pub fn send(s: &mut State, text: String) {
     let text = text.trim().to_owned();
-    if text.is_empty() || s.chat_busy {
+    if text.is_empty() && s.chat_files.is_empty() {
         return;
     }
+    stop(s);
     s.chat_input = TextEdit::default();
-    s.chat_say(ChatMessage::user(&text));
+    s.files_note = None;
+    let attached = std::mem::take(&mut s.chat_files);
+    s.chat_say(ChatMessage {
+        files: attached.clone(),
+        ..ChatMessage::user(&text)
+    });
     let (Some(client), Some(handle), Some(model)) = (s.client(), s.handle.clone(), s.model.clone())
     else {
         s.chat_say(ChatMessage::assistant(
@@ -409,43 +455,99 @@ pub fn send(s: &mut State, text: String) {
         ));
         return;
     };
-    if let Err(e) = write_context(&s.paths) {
-        eprintln!("Could not write chat-context.json: {e}");
-    }
     s.chat_busy = true;
     s.chat_progress = "Thinking…".into();
     s.chat_stream.clear();
     let (paths, session) = (s.paths.clone(), s.chat_session.clone());
-    std::thread::spawn(move || {
+    let last = s.chat_turn.take();
+    let stop = Stop::default();
+    let client = client.stoppable(&stop);
+    let thread = std::thread::spawn(move || {
+        // A stopped turn ends first: both use the same conversation and the same files.
+        if let Some(last) = last {
+            let _ = last.thread.join();
+        }
+        if let Err(e) = write_context(&paths) {
+            eprintln!("Could not write chat-context.json: {e}");
+        }
+        let before = files::snapshot(&paths);
+        let text = with_attached(&paths, &text, &attached);
         // Known at once, so the reply can show as it is written.
         let on_session = |id: &str| {
             let id = id.to_owned();
-            handle.update(move |s, _| s.chat_session = Some(id));
+            tell(&handle, &client, move |s| s.chat_session = Some(id));
         };
         let result = converse(&client, &model, &paths, session, &text, on_session);
         match result {
-            Err(e) => handle.update(move |s, _| {
+            Err(e) => tell(&handle, &client, move |s| {
                 s.chat_say(ChatMessage {
                     notes: vec![e],
                     ..ChatMessage::assistant("I could not finish that. Please try again.")
                 });
+                s.documents = files::list(&s.paths);
                 finish(s);
             }),
-            Ok((session, reply, action)) => {
-                handle.update(move |s, _| {
-                    s.chat_session = Some(session);
+            Ok(turn) => {
+                let made = files::changed(&paths, &before);
+                tell(&handle, &client, move |s| {
+                    s.chat_session = Some(turn.session);
                     // The reply replaces what streamed in while it was written.
                     s.chat_stream.clear();
-                    if !reply.is_empty() {
-                        s.chat_say(ChatMessage::assistant(reply));
-                    } else {
+                    for (question, answer) in &turn.remember {
+                        if let Err(e) = s.paths.add_answer(question, answer, None) {
+                            s.error = Some(e);
+                        }
+                    }
+                    s.answers = s.paths.load_answers();
+                    s.documents = files::list(&s.paths);
+                    if turn.reply.is_empty() && made.is_empty() {
                         s.save_chat();
+                    } else {
+                        s.chat_say(ChatMessage {
+                            files: made,
+                            ..ChatMessage::assistant(turn.reply)
+                        });
                     }
                 });
-                act(&handle, &client, &model, &paths, action);
+                act(&handle, &client, &model, &paths, turn.action);
             }
         }
     });
+    s.chat_turn = Some(Turn { stop, thread });
+}
+
+/// The message as the assistant gets it: with where to read what the person attached.
+fn with_attached(paths: &Paths, text: &str, attached: &[String]) -> String {
+    let mut out = text.to_owned();
+    for name in attached {
+        out.push_str(&format!(
+            "\n\n[The person attached \"{name}\". Read it at \"{}\".]",
+            files::readable(paths, name)
+        ));
+    }
+    out.trim().to_owned()
+}
+
+/// "Stop": ends what the assistant is doing, its searches and checks too, so the person can ask
+/// for something else. What it already found or wrote stays.
+pub fn stop(s: &mut State) {
+    if !s.chat_busy {
+        return;
+    }
+    if let (Some(turn), Some(client)) = (s.chat_turn.take(), s.client()) {
+        turn.stop.set();
+        let stop = turn.stop.clone();
+        let thread = std::thread::spawn(move || {
+            client.halt(&turn.stop);
+            let _ = turn.thread.join();
+        });
+        s.chat_turn = Some(Turn { stop, thread });
+    }
+    let session = s.chat_session.clone();
+    s.questions.retain(|q| Some(&q.session) != session.as_ref());
+    s.chat_say(ChatMessage::assistant("Stopped."));
+    s.documents = files::list(&s.paths);
+    finish(s);
 }
 
 fn finish(s: &mut State) {
@@ -454,8 +556,16 @@ fn finish(s: &mut State) {
     s.chat_stream.clear();
 }
 
-/// One turn with `ja-chat`: the session it ran in, the reply, and the action. `on_session`
-/// hears the session before the turn starts.
+/// What a turn with `ja-chat` came to.
+struct Answered {
+    session: String,
+    reply: String,
+    action: Action,
+    /// Facts to keep with the person's answers: (what it is about, the fact).
+    remember: Vec<(String, String)>,
+}
+
+/// One turn with `ja-chat`. `on_session` hears the session before the turn starts.
 fn converse(
     client: &Client,
     model: &ModelRef,
@@ -463,7 +573,7 @@ fn converse(
     session: Option<String>,
     text: &str,
     on_session: impl Fn(&str),
-) -> Result<(String, String, Action), String> {
+) -> Result<Answered, String> {
     let out = paths.app_file("chat-action.json");
     let _ = std::fs::remove_file(&out);
     let mut session = match session {
@@ -490,7 +600,25 @@ fn converse(
         last_reply(client, &session)
     };
     let (reply, action) = parse_action(file.as_deref(), &said);
-    Ok((session, reply, action))
+    Ok(Answered {
+        session,
+        reply,
+        action,
+        remember: to_remember(file.as_deref()),
+    })
+}
+
+/// The facts `chat-action.json` asks to keep.
+fn to_remember(file: Option<&str>) -> Vec<(String, String)> {
+    let v: Value = file
+        .and_then(|f| serde_json::from_str(f).ok())
+        .unwrap_or_default();
+    v["remember"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|r| Some((text_of(&r["question"])?, text_of(&r["answer"])?)))
+        .collect()
 }
 
 /// Whether `chat-action.json` parses and says something: a reply or an action.
@@ -548,9 +676,9 @@ fn act(
     match action {
         Action::Search(q) => {
             let q = with_profile(q, &paths.load_profile());
-            if q.companies.is_empty() && !(q.use_sites && !paths.load_profile().sites.is_empty()) {
-                handle.update(|s, _| {
-                    s.chat_say(ChatMessage::assistant("Name a few companies, or add a job site on your Profile, so I know where to look."));
+            if q.companies.is_empty() && !q.use_sites {
+                tell(handle, client, |s| {
+                    s.chat_say(ChatMessage::assistant("Name a few companies, or ask me to look on Indeed, so I know where to look."));
                     finish(s);
                 });
                 return;
@@ -558,7 +686,7 @@ fn act(
             // One search at a time: "Find jobs" running too would add the same postings twice.
             let claimed = state::ask(handle, |s| !std::mem::replace(&mut s.finding, true));
             if claimed != Some(true) {
-                handle.update(|s, _| {
+                tell(handle, client, |s| {
                     s.chat_say(ChatMessage::assistant(
                         "I am already looking for jobs. Ask again once that search has finished.",
                     ));
@@ -567,24 +695,29 @@ fn act(
                 return;
             }
             let outcome = find::run_query(handle, client, model, paths, &q);
+            let client = client.clone();
             handle.update(move |s, _| {
                 s.finding = false;
+                s.reload_found();
+                if client.stopped() {
+                    return;
+                }
                 let text = match (outcome.job_ids.len(), outcome.found) {
+                    (0, 0) if !outcome.looked => "I could not look for new jobs this time, and none of your saved jobs match.".to_owned(),
                     (0, 0) => "I found no new jobs that fit, and none of your saved jobs match.".to_owned(),
                     (0, _) => "I found some jobs, but none could be checked against your CV. Try again in a moment.".to_owned(),
                     (1, _) => "Here is the best fit I found.".to_owned(),
                     (n, _) => format!("Here are the best {n} I found, best fit first."),
                 };
                 s.chat_say(ChatMessage { job_ids: outcome.job_ids, notes: outcome.notes, ..ChatMessage::assistant(text) });
-                s.reload_found();
                 finish(s);
             });
         }
-        Action::CheckUrls(urls) => handle.update(move |s, _| {
+        Action::CheckUrls(urls) => tell(handle, client, move |s| {
             check_urls(s, &urls);
             finish(s);
         }),
-        Action::Prepare { job_id, direction } => handle.update(move |s, _| {
+        Action::Prepare { job_id, direction } => tell(handle, client, move |s| {
             run_prepare(s, &job_id, direction);
             finish(s);
         }),
@@ -594,7 +727,7 @@ fn act(
             companies,
             avoid,
             seniority,
-        } => handle.update(move |s, _| {
+        } => tell(handle, client, move |s| {
             if let Err(e) = update_profile(
                 s,
                 &roles,
@@ -610,7 +743,7 @@ fn act(
             }
             finish(s);
         }),
-        Action::None => handle.update(|s, _| finish(s)),
+        Action::None => tell(handle, client, finish),
     }
 }
 
@@ -619,7 +752,8 @@ fn with_profile(mut q: SearchQuery, profile: &store::Profile) -> SearchQuery {
     if q.roles.is_empty() && q.keywords.is_empty() {
         q.roles = profile.all_titles();
     }
-    if q.companies.is_empty() {
+    // A named job site is the place to look: the followed employers are not added to it.
+    if q.companies.is_empty() && q.sites.is_empty() {
         q.companies = profile.companies.clone();
     }
     if q.seniority.is_empty() {
@@ -796,17 +930,17 @@ pub fn update_profile(
 
 /// "New chat": forgets the conversation and deletes its session.
 pub fn clear(s: &mut State) {
-    if s.chat_busy {
-        return;
-    }
+    stop(s);
     if let (Some(session), Some(client)) = (s.chat_session.take(), s.client()) {
         std::thread::spawn(move || {
+            let _ = client.interrupt(&session);
             let _ = client.delete_session(&session);
         });
     }
     s.chat_session = None;
     s.chat_messages.clear();
     s.chat_input = TextEdit::default();
+    s.chat_files.clear();
     let _ = std::fs::remove_file(chat_path(&s.paths));
     let _ = std::fs::remove_file(s.paths.app_file("chat-action.json"));
 }
@@ -835,7 +969,12 @@ pub fn bar_route(text: &str) -> BarRoute {
 /// Whether the assistant can take a message now: the engine is up, the person is signed in, and
 /// it is not answering another.
 pub fn ready(s: &State) -> bool {
-    matches!(s.phase, state::Phase::Ready) && s.signed_in() && !s.chat_busy
+    connected(s) && !s.chat_busy
+}
+
+/// Whether the assistant can take a message, if only by stopping the one it is on.
+pub fn connected(s: &State) -> bool {
+    matches!(s.phase, state::Phase::Ready) && s.signed_in()
 }
 
 /// The Jobs bar: a link is checked as before; anything else goes to the Assistant. When the
@@ -888,7 +1027,7 @@ mod tests {
 
     #[test]
     fn parses_search() {
-        let file = r#"{"reply":"Looking now.","action":{"kind":"search","limit":50,"keywords":["SQL"],"roles":["Data Analyst"],"locations":["London"],"companies":["Monzo","Wise"],"seniority":"junior","avoid":["sales"],"use_sites":false}}"#;
+        let file = r#"{"reply":"Looking now.","action":{"kind":"search","limit":50,"keywords":["SQL"],"roles":["Data Analyst"],"locations":["London"],"companies":["Monzo","Wise"],"seniority":"junior","avoid":["sales"],"instructions":"Full time only.","use_sites":false}}"#;
         let (reply, action) = parse_action(Some(file), "");
         assert_eq!(reply, "Looking now.");
         assert_eq!(
@@ -901,7 +1040,9 @@ mod tests {
                 companies: vec!["Monzo".into(), "Wise".into()],
                 seniority: "junior".into(),
                 avoid: vec!["sales".into()],
+                instructions: "Full time only.".into(),
                 use_sites: false,
+                sites: Vec::new(),
             })
         );
         let (_, action) = parse_action(
@@ -910,6 +1051,15 @@ mod tests {
         );
         let Action::Search(q) = action else { panic!() };
         assert_eq!((q.limit, q.use_sites), (1, true));
+        let (_, action) = parse_action(
+            Some(
+                r#"{"reply":"x","action":{"kind":"search","sites":["Indeed","glassdoor.com","127.0.0.1"],"use_sites":false}}"#,
+            ),
+            "",
+        );
+        let Action::Search(q) = action else { panic!() };
+        assert_eq!(q.sites, ["indeed", "glassdoor.com"]);
+        assert!(q.use_sites);
         let (_, action) = parse_action(Some(r#"{"reply":"x","action":{"kind":"search"}}"#), "");
         let Action::Search(q) = action else { panic!() };
         assert_eq!(q.limit, 10);
@@ -1465,8 +1615,12 @@ mod real_chat {
         let model = client.model().unwrap();
         let ask = std::env::var("JSA_ASK")
             .unwrap_or_else(|_| "Find the best 3 data analyst jobs at Stripe or Monzo".into());
-        let (session, reply, action) =
-            converse(&client, &model, &paths, None, &ask, |_| {}).unwrap();
+        let Answered {
+            session,
+            reply,
+            action,
+            ..
+        } = converse(&client, &model, &paths, None, &ask, |_| {}).unwrap();
         println!("session {session}\nreply: {reply}\naction: {action:?}");
         println!("last words: {}", last_reply(&client, &session));
         let Action::Search(q) = action else {

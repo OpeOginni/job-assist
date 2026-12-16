@@ -1,6 +1,6 @@
 # Checks a built installer on a throwaway Windows machine (CI): silent install, the app's
-# --self-test, a normal start with a screenshot, then a silent uninstall.
-#   packaging\windows\test-installer.ps1 -Installer 'dist\Jb Assist Setup 0.1.0 windows-x64.exe' -Screenshot shot.png
+# --self-test, a normal start with a screenshot, an update over the running app, then a silent uninstall.
+#   packaging\windows\test-installer.ps1 -Installer 'dist\Jb Assist Setup 0.1.1 windows-x64.exe' -Screenshot shot.png
 param(
     [Parameter(Mandatory)] [string]$Installer,
     [Parameter(Mandatory)] [string]$Screenshot
@@ -58,6 +58,23 @@ if (-not $run.WaitForExit(15000)) { Write-Output 'the window did not close; stop
 Start-Sleep -Seconds 3
 Check ($null -eq (Get-Process opencode, browse -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$app\*" })) 'no helper keeps running after the app closes'
 
+# An update: the installer run again over the app while it is open. The person's files are kept, then and
+# after the uninstall.
+$kept = foreach ($dir in (Join-Path $env:USERPROFILE 'Jb Assist'), (Join-Path $env:APPDATA 'JobSearchAssistant')) {
+    $null = New-Item -ItemType Directory -Force $dir
+    $file = Join-Path $dir 'kept.txt'
+    Set-Content $file 'kept'
+    $file
+}
+$run = Start-Process $exe -PassThru
+Start-Sleep -Seconds 10
+Check (-not $run.HasExited) 'the app is open before the update'
+Check ((Silent $Installer 'update.log') -eq 0) 'installing over the open app exits 0'
+Check ($run.WaitForExit(5000)) 'the update closed the app'
+Remove-Item $report
+Check ((Run $exe '--self-test') -eq 0 -and (Get-Content $report -Raw).Trim() -eq 'ok') 'the updated app passes its self-test'
+foreach ($file in $kept) { Check (Test-Path $file) "the update kept $file" }
+
 $uninstaller = Join-Path $app 'unins000.exe'
 Check ((Silent $uninstaller 'uninstall.log') -eq 0) 'silent uninstall exits 0'
 # The uninstaller finishes from a temporary copy of itself.
@@ -65,3 +82,4 @@ $deadline = (Get-Date).AddSeconds(60)
 while ((Test-Path $app) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 500 }
 Check (-not (Test-Path $app)) 'the install folder is gone'
 Check (-not (Test-Path $shortcut)) 'the Start menu shortcut is gone'
+foreach ($file in $kept) { Check (Test-Path $file) "the uninstall kept $file" }
