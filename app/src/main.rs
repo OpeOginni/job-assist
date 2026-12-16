@@ -20,6 +20,8 @@ mod state;
 mod store;
 mod ui;
 
+use std::time::Duration;
+
 use rune::{App, AppSpec};
 use state::State;
 
@@ -55,12 +57,25 @@ fn main() {
                 state::boot(handle.clone());
             }
         })
+        // On a Mac, Cmd+Q ends the process without coming back from `try_run`.
+        .on_quit_cleanup(Duration::from_secs(10), |_, cleanup, _| {
+            std::thread::spawn(move || {
+                stop_helpers();
+                cleanup.finish();
+            });
+        })
         .try_run();
-    stop_logins();
+    stop_helpers();
     if let Err(e) = result {
         eprintln!("{} could not start: {e}", paths::APP_NAME);
         std::process::exit(1);
     }
+}
+
+/// Ends the helpers that would outlive the app. Safe to call twice.
+fn stop_helpers() {
+    browse::stop_relay();
+    stop_logins();
 }
 
 /// The app's Deadbolt daemon, started with OpenCode, would otherwise outlive it (it locks itself

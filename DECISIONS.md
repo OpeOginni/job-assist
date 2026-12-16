@@ -147,7 +147,8 @@ The app is named **J*b Assist** (filesystem paths, folders and installer filenam
   connected once, and when filling a form fails for want of it. "Connect Chrome" runs `browse
   install --agent none`, which opens the Chrome Web Store page and then pairs the extension: added
   from the store alone it never connects. Browse's relay runs only once a tool was called, so the
-  app starts it before it asks `browse status` (changed 2026-12-16).
+  app starts it before it asks `browse status` (changed 2026-12-16). It stops that relay when it
+  quits, but leaves one that was already running: other agents may be using it.
 
 ## 6. Submitting
 

@@ -7,14 +7,14 @@
 //! helper is given the person's own folders back. It then finds the relay and pairing the person's
 //! browser extension already uses.
 //!
-//! The app leaves only Browse's relay running on quit. `browse status` is a short command, and
-//! `browse mcp` is OpenCode's child on a pipe: it ends when OpenCode is stopped (`opencode::Server`
-//! is dropped) and its stdin closes. The relay it talks to is the person's own, shared with any
-//! other agent they set Browse up for, so the app never stops it; Browse has no command that stops
-//! the relay short of uninstalling. The extension's native host belongs to Chrome.
+//! The relay belongs to the person and may be shared with any other agent they set Browse up for, so
+//! on quit the app stops it ([`stop_relay`]) only when the app started it. `browse mcp` is OpenCode's
+//! child on a pipe: it ends when OpenCode is stopped (`opencode::Server` is dropped) and its stdin
+//! closes. The extension's native host belongs to Chrome.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Mutex;
 
 use serde_json::{Map, Value, json};
 
@@ -32,6 +32,9 @@ pub enum BrowseStatus {
     Connected,
 }
 
+/// The relay's process, when this app started it.
+static STARTED: Mutex<Option<u64>> = Mutex::new(None);
+
 /// Whether the person's browser is connected, for something that needs it now. Browse's relay only
 /// runs once a tool was called, and the extension can only connect to a running relay, so it is
 /// started here first. A browser paired before gets a moment to come back (Browse says for how
@@ -41,8 +44,10 @@ pub fn status() -> BrowseStatus {
         return BrowseStatus::Missing;
     };
     if v["relay"]["running"] == false {
+        let mut started = STARTED.lock().unwrap_or_else(|e| e.into_inner());
         run_quietly(&["tabs"]);
         v = read_status().unwrap_or(Value::Null);
+        *started = v["relay"]["pid"].as_u64();
     }
     while v["extension"]["reconnecting"] == true {
         std::thread::sleep(std::time::Duration::from_secs(1));
@@ -54,6 +59,22 @@ pub fn status() -> BrowseStatus {
         BrowseStatus::NotConnected {
             paired: v["pairingState"] == "paired-offline",
         }
+    }
+}
+
+/// Stops the relay if this app started it and it is still the one running, so nothing of the app's
+/// stays behind when it closes.
+pub fn stop_relay() {
+    let started = STARTED.lock().unwrap_or_else(|e| e.into_inner()).take();
+    let Some(pid) = started else { return };
+    if read_status().and_then(|v| v["relay"]["pid"].as_u64()) != Some(pid) {
+        return;
+    }
+    let pid = pid.to_string();
+    if cfg!(windows) {
+        quiet(hidden(&mut Command::new("taskkill")).args(["/F", "/PID", &pid]));
+    } else {
+        quiet(Command::new("kill").arg(&pid));
     }
 }
 
@@ -75,13 +96,18 @@ pub fn connect(bin: &Path) -> BrowseStatus {
 
 fn command() -> Option<Command> {
     let mut cmd = Command::new(sidecar("browse")?);
-    cmd.envs(environment());
+    hidden(cmd.envs(environment()));
+    Some(cmd)
+}
+
+/// Opens no console window on Windows.
+fn hidden(cmd: &mut Command) -> &mut Command {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
-    Some(cmd)
+    cmd
 }
 
 fn read_status() -> Option<Value> {
