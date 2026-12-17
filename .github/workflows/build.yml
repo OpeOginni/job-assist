@@ -8,9 +8,9 @@ on:
   workflow_dispatch:
     inputs:
       platform:
-        description: Which installers to build
+        description: Which installers to build (all = Windows, Mac with Apple chip, Intel Mac on macOS 12 or later)
         type: choice
-        options: [windows, macos, macos-intel, macos-intel-monterey, both]
+        options: [all, windows, macos, macos-intel, macos-intel-monterey, both]
         default: windows
 
 # A newer run replaces an older one of the same kind; manual runs for different platforms go side by side.
@@ -20,7 +20,7 @@ concurrency:
 
 jobs:
   windows:
-    if: github.event_name != 'workflow_dispatch' || inputs.platform == 'windows' || inputs.platform == 'both'
+    if: github.event_name != 'workflow_dispatch' || inputs.platform == 'windows' || inputs.platform == 'both' || inputs.platform == 'all'
     runs-on: windows-latest
     timeout-minutes: 90
     steps:
@@ -66,7 +66,7 @@ jobs:
           if-no-files-found: ignore
 
   macos:
-    if: startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && (inputs.platform == 'macos' || inputs.platform == 'both'))
+    if: startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && (inputs.platform == 'macos' || inputs.platform == 'both' || inputs.platform == 'all'))
     runs-on: macos-15
     timeout-minutes: 60
     steps:
@@ -97,11 +97,11 @@ jobs:
           if-no-files-found: error
 
   macos-intel:
-    if: startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && (inputs.platform == 'macos-intel' || inputs.platform == 'macos-intel-monterey' || inputs.platform == 'both'))
+    if: startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && (inputs.platform == 'macos-intel' || inputs.platform == 'macos-intel-monterey' || inputs.platform == 'both' || inputs.platform == 'all'))
     runs-on: macos-15-intel
     timeout-minutes: 90
     env:
-      MACOS_MIN: ${{ inputs.platform == 'macos-intel-monterey' && '12.0' || '13.0' }}
+      MACOS_MIN: ${{ (inputs.platform == 'macos-intel-monterey' || inputs.platform == 'all') && '12.0' || '13.0' }}
     steps:
       - uses: actions/checkout@v7.0.1
         with: { persist-credentials: false }
