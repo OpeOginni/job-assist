@@ -87,3 +87,6 @@ target/debug/job-search-assistant --scene documents --snap out.png --size 1000x7
 ```
 
 Installers are built by `packaging/macos/build-app.sh` and `packaging/windows/build-installer.ps1`.
+To release, raise `version` in `Cargo.toml` and push a matching tag (`v0.2.0`): the Build
+workflow makes the Windows, Apple chip Mac and Intel Mac (macOS 12 or later) installers and
+publishes them as a GitHub release.

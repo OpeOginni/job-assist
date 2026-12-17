@@ -1,5 +1,6 @@
 name: Build
 
+# A version tag (v1.2.3) builds all three installers and publishes them as a GitHub release.
 # Runs on version tags and by hand only: a Windows run takes about 20 minutes, and the repository
 # is private, so Windows minutes count double and macOS minutes ten times.
 on:
@@ -101,7 +102,7 @@ jobs:
     runs-on: macos-15-intel
     timeout-minutes: 90
     env:
-      MACOS_MIN: ${{ (inputs.platform == 'macos-intel-monterey' || inputs.platform == 'all') && '12.0' || '13.0' }}
+      MACOS_MIN: ${{ (startsWith(github.ref, 'refs/tags/') || inputs.platform == 'macos-intel-monterey' || inputs.platform == 'all') && '12.0' || '13.0' }}
     steps:
       - uses: actions/checkout@v7.0.1
         with: { persist-credentials: false }
@@ -128,3 +129,25 @@ jobs:
           name: macos-intel-dmg
           path: dist/*macos-x64.dmg
           if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: [windows, macos, macos-intel]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8.0.2
+        with: { name: windows-installer, path: dist }
+      - uses: actions/download-artifact@v8.0.2
+        with: { name: macos-dmg, path: dist }
+      - uses: actions/download-artifact@v8.0.2
+        with: { name: macos-intel-dmg, path: dist }
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          ls -l dist
+          gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME" --generate-notes --verify-tag
