@@ -20,6 +20,7 @@ use url::Url;
 
 pub use directory::find_boards;
 pub use matching::{dedupe_key, matches, seniority_fits};
+pub use text::html_to_text;
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize, PartialEq)]
 pub struct Board {

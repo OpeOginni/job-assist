@@ -2,7 +2,7 @@
 //! through `AppHandle::update`, because Rune draws and handles input on one thread.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use rune::{AppHandle, Pixels, TextEdit, Tx};
@@ -200,6 +200,10 @@ pub struct State {
     pub adding_files: bool,
     /// Why one could not be added.
     pub files_note: Option<String>,
+    /// The document open in the chat's quick preview.
+    pub doc_preview: Option<files::Preview>,
+    /// Documents saved to the Downloads folder, and where each went.
+    pub downloaded: std::collections::HashMap<String, PathBuf>,
     /// The models there are across connected providers, (model, name), and whether the
     /// composer's model menu is open.
     pub models: Vec<(ModelRef, String)>,
@@ -319,6 +323,8 @@ impl State {
             documents: files::list(&paths),
             adding_files: false,
             files_note: None,
+            doc_preview: None,
+            downloaded: std::collections::HashMap::new(),
             models: Vec::new(),
             model_menu: false,
             chat_stream: String::new(),

@@ -46,7 +46,10 @@ fn main() {
     {
         spec.scenes = ui::scenes::SCENES;
     }
-    let app = App::new(spec);
+    let app = App::new(spec).chrome(rune::Chrome {
+        traffic_lights: Some(ui::TRAFFIC_LIGHTS),
+        ..rune::Chrome::DEFAULT
+    });
     let handle = app.handle();
     let for_state = handle.clone();
     let mut started = false;

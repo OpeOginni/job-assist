@@ -242,6 +242,12 @@ impl Look {
         kit.c.border_focus = c.accent;
         kit.c.border_base = c.line;
         kit.c.border_weak = c.line;
+        // Dialogs (the document preview) are sheets.
+        kit.c.layer_01 = c.sheet;
+        kit.metrics.dialog = Some(rune_kit::DialogMetrics {
+            radius: radius::SHEET,
+            ..rune_kit::DialogMetrics::kit(&kit)
+        });
         Look { dark, c, kit }
     }
 }
@@ -1441,6 +1447,57 @@ pub fn brand_mark(b: Brand, size: f32, t: &Look) -> El {
         other => return letter_mark(other.name().chars().next().unwrap_or('?'), size, t),
     };
     glyph(mark, size, hex(if t.dark { dark } else { light }))
+}
+
+// ---- Documents ------------------------------------------------------------------------------------
+
+/// What a document is, from its name: its Lucide icon, a word for it, and its colour in light and
+/// dark (the colours people know these files by: PDF red, Word blue, spreadsheets green).
+pub fn file_kind(name: &str) -> (&'static Icon, &'static str, &'static str, &'static str) {
+    let ext = name
+        .rsplit_once('.')
+        .map_or(String::new(), |(_, e)| e.to_lowercase());
+    match ext.as_str() {
+        "pdf" => (&icons::FILE_TEXT, "PDF", "#D93025", "#FF8A80"),
+        "docx" => (&icons::FILE_TEXT, "Word", "#2B579A", "#8AB4F8"),
+        "csv" | "tsv" => (
+            &icons::FILE_SPREADSHEET,
+            "Spreadsheet",
+            "#1E7E45",
+            "#5DD39E",
+        ),
+        "html" | "htm" => (&icons::FILE_CODE, "Web page", "#C2571A", "#F5A26B"),
+        "json" => (&icons::FILE_BRACES, "JSON", "#6B5BB5", "#B3A8F0"),
+        "png" | "jpg" | "jpeg" | "webp" => (&icons::FILE_IMAGE, "Picture", "#A2367F", "#F09AD3"),
+        "md" => (&icons::FILE_TYPE, "Markdown", "#5E5B54", "#AAA69D"),
+        _ => (&icons::FILE_TEXT, "Text", "#5E5B54", "#AAA69D"),
+    }
+}
+
+/// A document as a card on the canvas: white with a hairline and a small lift, like a secondary
+/// button, so it reads as something to press.
+pub fn file_card(t: &Look) -> El {
+    lift(
+        row()
+            .radius(radius::CONTROL)
+            .fill(t.c.sheet)
+            .border(1.0, t.c.line),
+        t,
+        0.8,
+    )
+}
+
+/// A document's icon on a soft tint of its colour, in a rounded square `size` across.
+pub fn file_tile(name: &str, size: f32, t: &Look) -> El {
+    let (icon, _, light, dark) = file_kind(name);
+    let color = hex(if t.dark { dark } else { light });
+    row()
+        .size(size, size)
+        .center()
+        .radius(radius::CONTROL)
+        .fill(color.alpha(if t.dark { 0.16 } else { 0.10 }))
+        .child(glyph(icon, (size * 0.5).round(), color))
+        .a11y_hidden()
 }
 
 // ---- The app's mark -----------------------------------------------------------------------------

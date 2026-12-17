@@ -217,7 +217,13 @@ pub(crate) fn job_questions(s: &State, job_id: &str, t: &Look) -> Vec<El> {
 // ---- Sidebar ------------------------------------------------------------------------------------
 
 const SIDEBAR_W: f32 = 252.0;
-const SIDEBAR_W_COLLAPSED: f32 = 64.0;
+/// On a Mac the window's own buttons sit at the rail's top left, at this spot on every macOS
+/// version (AppKit's own spot moves between versions), in a band above the app's name.
+pub const TRAFFIC_LIGHTS: (f32, f32) = (14.0, 16.0);
+const MAC: bool = cfg!(target_os = "macos");
+/// Collapsed, the rail is as wide as the Mac's three buttons with their margin either side.
+const SIDEBAR_W_COLLAPSED: f32 = if MAC { 88.0 } else { 64.0 };
+const RAIL_TOP: f32 = if MAC { 46.0 } else { space::L };
 
 fn sidebar(s: &State, t: &Look) -> El {
     let collapsed = s.sidebar_collapsed;
@@ -295,7 +301,7 @@ fn sidebar(s: &State, t: &Look) -> El {
     } else {
         row()
             .w_full()
-            .pl(space::XS)
+            .pl(TRAFFIC_LIGHTS.0 - space::M)
             .gap(space::S)
             .center_y()
             .child(look::app_mark(28.0))
@@ -312,7 +318,7 @@ fn sidebar(s: &State, t: &Look) -> El {
             SIDEBAR_W
         })
         .px(if collapsed { space::S } else { space::M })
-        .pt(space::L)
+        .pt(RAIL_TOP)
         .pb(space::M)
         .gap(if collapsed { space::L } else { space::XL })
         .child(header)
@@ -611,6 +617,47 @@ mod tests {
         });
         rt.frame(0.016);
         clipboard.text().map(|t| t.to_string()).unwrap_or_default()
+    }
+
+    /// Clicking a document in the chat opens its quick preview.
+    #[test]
+    fn clicking_a_file_card_opens_its_preview() {
+        let root = std::env::temp_dir().join(format!("jsa-ui-{}", uuid::Uuid::new_v4().simple()));
+        let paths = crate::paths::Paths::under(root.join("data"), root.clone());
+        paths.ensure().unwrap();
+        let dir = paths.data.join(crate::files::DIR);
+        std::fs::create_dir_all(&dir).unwrap();
+        let name = "Cover letter for Moniepoint.html";
+        std::fs::write(dir.join(name), "<p>Dear team</p>").unwrap();
+        let mut s = State::open(paths, None);
+        let scene = scenes::SCENES
+            .iter()
+            .find(|(n, _)| *n == "assistant-file-cards");
+        scene.unwrap().1(&mut s);
+        let mut rt = Runtime::new(s, view, (1000.0, 700.0), Env::new(false, 2.0));
+        rt.frame(1.0);
+        let find = |rt: &Runtime<State>, key: &str| {
+            rt.elements()
+                .into_iter()
+                .find(|e| e.key.as_deref() == Some(key))
+                .map(|e| e.rect)
+        };
+        let card = find(&rt, &format!("msg-1-file-{name}")).expect("card");
+        let (x, y) = (card[0] + 40.0, card[1] + card[3] / 2.0);
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.016);
+        rt.frame(0.016);
+        assert_eq!(
+            rt.state.doc_preview.as_ref().map(|p| p.name.as_str()),
+            Some(name)
+        );
+        assert!(
+            find(&rt, "doc-preview-save").is_some(),
+            "the preview's Save to Downloads"
+        );
+        let _ = std::fs::remove_dir_all(root);
     }
 
     /// Dragging across a question and its answer highlights both, and the copy shortcut takes them.

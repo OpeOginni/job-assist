@@ -452,6 +452,31 @@ pub const SCENES: &[Scene] = &[
         ));
         s.model_menu = true;
     }),
+    ("assistant-file-cards", with_files),
+    ("assistant-preview-table", |s| {
+        with_files(s);
+        s.doc_preview = Some(crate::files::Preview {
+            name: "Data analyst jobs in Lagos.csv".into(),
+            body: crate::files::PreviewBody::Table(
+                [
+                    ["Company", "Role", "Location", "Fit"],
+                    ["Moniepoint", "Reporting Analyst", "Lagos, hybrid", "8.1"],
+                    ["Paystack", "Data Analyst", "Lagos", "7.4"],
+                    ["Kuda", "Junior Data Analyst", "Remote, Nigeria", "6.9"],
+                ]
+                .iter()
+                .map(|r| r.iter().map(|c| c.to_string()).collect())
+                .collect(),
+            ),
+        });
+    }),
+    ("assistant-preview-text", |s| {
+        with_files(s);
+        s.doc_preview = Some(crate::files::Preview {
+            name: "First aid certificate.pdf".into(),
+            body: crate::files::PreviewBody::Text("Certificate of Completion\n\nAmara Okafor has completed Emergency First Aid at Work (Level 3), awarded by St John Ambulance on 14 March 2026.\n\nValid for three years.".into()),
+        });
+    }),
     ("assistant-streaming", |s| {
         with_chat(s);
         s.chat_progress = "Looking at Wise's jobs".into();
@@ -540,6 +565,40 @@ fn with_chat(s: &mut State) {
     s.chat_busy = true;
     s.chat_progress = "Checking 2 of 5 jobs against your CV".into();
     with_models(s);
+}
+
+/// A chat where the person sent a certificate and the assistant made three documents, one of
+/// them already saved to Downloads.
+fn with_files(s: &mut State) {
+    with_chat(s);
+    let made = [
+        "Data analyst jobs in Lagos.csv",
+        "Cover letter for Moniepoint.html",
+        "Interview practice.md",
+    ];
+    s.chat_messages = vec![
+        ChatMessage {
+            files: vec!["First aid certificate.pdf".into()],
+            ..ChatMessage::user(
+                "Here is my certificate. Make me a spreadsheet of the jobs you found, a cover letter for Moniepoint, and some interview questions.",
+            )
+        },
+        ChatMessage {
+            files: made.iter().map(|n| n.to_string()).collect(),
+            ..ChatMessage::assistant(
+                "I saved your first aid certificate to your answers. The spreadsheet lists the 3 jobs with their fit, the letter is ready to print, and the practice sheet has 10 questions with notes.",
+            )
+        },
+    ];
+    s.documents = std::iter::once("First aid certificate.pdf")
+        .chain(made)
+        .map(str::to_owned)
+        .collect();
+    s.downloaded.insert(
+        made[0].into(),
+        "/Users/amara/Downloads/Data analyst jobs in Lagos.csv".into(),
+    );
+    s.chat_busy = false;
 }
 
 /// The models the composer offers, the first one picked.

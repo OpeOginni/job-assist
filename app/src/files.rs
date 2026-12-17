@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use rune::{FileDialogOptions, Tx};
+use rune::{FileDialogOptions, Pixels, Tx};
 
 use crate::import;
 use crate::paths::Paths;
@@ -91,11 +91,7 @@ pub fn add(paths: &Paths, path: &Path) -> Result<String, String> {
     };
     let dir = paths.data.join(DIR);
     std::fs::create_dir_all(&dir).map_err(failed)?;
-    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
-    let name = std::iter::once(given.clone())
-        .chain((2..).map(|n| format!("{stem} {n}.{ext}")))
-        .find(|name| !dir.join(name).exists())
-        .unwrap_or_else(|| given.clone());
+    let name = free_name(&dir, &given);
     if let Some(text) = text {
         let to = text_path(paths, &name);
         std::fs::create_dir_all(to.parent().unwrap_or(&dir)).map_err(failed)?;
@@ -103,6 +99,20 @@ pub fn add(paths: &Paths, path: &Path) -> Result<String, String> {
     }
     std::fs::copy(path, dir.join(&name)).map_err(failed)?;
     Ok(name)
+}
+
+/// `name` in `dir`, or "name 2", "name 3"... when it is taken: nothing is ever overwritten.
+fn free_name(dir: &Path, given: &str) -> String {
+    let path = Path::new(given);
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let ext = path
+        .extension()
+        .map(|e| format!(".{}", e.to_string_lossy()))
+        .unwrap_or_default();
+    std::iter::once(given.to_owned())
+        .chain((2..).map(|n| format!("{stem} {n}{ext}")))
+        .find(|name| !dir.join(name).exists())
+        .unwrap_or_else(|| given.to_owned())
 }
 
 /// Where the assistant reads a document, from the data folder.
@@ -165,6 +175,160 @@ pub fn open(s: &mut State, name: &str) {
     }
 }
 
+/// What a document is and how big, for the person: "PDF · 84 KB", or just "PDF" when its size
+/// can't be read.
+pub fn about(paths: &Paths, name: &str) -> String {
+    let (_, kind, _, _) = crate::ui::look::file_kind(name);
+    match std::fs::metadata(paths.data.join(DIR).join(name)) {
+        Ok(m) => format!("{kind} · {}", size(m.len())),
+        Err(_) => kind.to_owned(),
+    }
+}
+
+/// "84 KB", "1.2 MB".
+fn size(bytes: u64) -> String {
+    match bytes {
+        b if b < 1024 => format!("{b} bytes"),
+        b if b < 1024 * 1024 => format!("{} KB", b.div_ceil(1024)),
+        b => format!("{:.1} MB", b as f64 / (1024.0 * 1024.0)),
+    }
+}
+
+/// A document open in the chat's quick preview.
+pub struct Preview {
+    pub name: String,
+    pub body: PreviewBody,
+}
+
+pub enum PreviewBody {
+    Loading,
+    Text(String),
+    Markdown(String),
+    /// A CSV or TSV file: its first rows, each a list of cells.
+    Table(Vec<Vec<String>>),
+    Image(Pixels, u32, u32),
+    Failed(String),
+}
+
+/// The most text a preview shows, and the most rows of a table.
+const PREVIEW_CHARS: usize = 60_000;
+const PREVIEW_ROWS: usize = 200;
+
+/// Opens the quick preview of a document. PDF and Word text, and pictures, are read off the UI
+/// thread.
+pub fn preview(s: &mut State, name: &str) {
+    if !list(&s.paths).iter().any(|n| n == name) {
+        s.error = Some(format!("{name} is no longer in your documents."));
+        return;
+    }
+    s.doc_preview = Some(Preview {
+        name: name.to_owned(),
+        body: PreviewBody::Loading,
+    });
+    let Some(handle) = s.handle.clone() else {
+        return;
+    };
+    let path = s.paths.data.join(DIR).join(name);
+    let name = name.to_owned();
+    std::thread::spawn(move || {
+        let body = load_preview(&path);
+        handle.update(move |s, _| {
+            if let Some(p) = s.doc_preview.as_mut().filter(|p| p.name == name) {
+                p.body = body;
+            }
+        });
+    });
+}
+
+fn load_preview(path: &Path) -> PreviewBody {
+    let ext = kind(path).unwrap_or_default();
+    let cut = |mut text: String| {
+        if text.chars().count() > PREVIEW_CHARS {
+            text = text.chars().take(PREVIEW_CHARS).collect();
+            text.push_str("\n\n… Open the file to see the rest.");
+        }
+        text
+    };
+    let read = || std::fs::read_to_string(path).map_err(|e| e.to_string());
+    let body = match ext.as_str() {
+        "png" | "jpg" | "jpeg" | "webp" => {
+            image::open(path).map_err(|e| e.to_string()).map(|img| {
+                // Big photos are shrunk: the preview is at most a window wide.
+                let img = if img.width().max(img.height()) > 2400 {
+                    img.thumbnail(2400, 2400)
+                } else {
+                    img
+                };
+                let rgba = img.into_rgba8();
+                let (w, h) = rgba.dimensions();
+                PreviewBody::Image(Pixels::from_rgba(w, h, rgba.into_raw()), w, h)
+            })
+        }
+        "csv" | "tsv" => {
+            read().map(|t| PreviewBody::Table(table(&t, if ext == "tsv" { '\t' } else { ',' })))
+        }
+        "md" => read().map(|t| PreviewBody::Markdown(cut(t))),
+        "html" | "htm" => read().map(|t| PreviewBody::Text(cut(jsa_feeds::html_to_text(&t)))),
+        "pdf" | "docx" => import::extract(path)
+            .map(|t| PreviewBody::Text(cut(t)))
+            .map_err(|_| "No text could be read from this file.".to_owned()),
+        _ => read().map(|t| PreviewBody::Text(cut(t))),
+    };
+    body.unwrap_or_else(|e| {
+        eprintln!("Preview of {} failed: {e}", path.display());
+        PreviewBody::Failed("This file can't be previewed here. Open it to see it.".into())
+    })
+}
+
+/// The first rows of a CSV or TSV file. Quoted cells may hold the separator, quotes ("") and
+/// line breaks.
+fn table(text: &str, sep: char) -> Vec<Vec<String>> {
+    let (mut rows, mut row, mut cell) = (Vec::new(), Vec::new(), String::new());
+    let (mut quoted, mut chars) = (false, text.chars().peekable());
+    while let Some(c) = chars.next() {
+        match c {
+            '"' if quoted && chars.peek() == Some(&'"') => {
+                cell.push('"');
+                chars.next();
+            }
+            '"' => quoted = !quoted,
+            c if c == sep && !quoted => row.push(std::mem::take(&mut cell)),
+            '\r' if !quoted => {}
+            '\n' if !quoted => {
+                row.push(std::mem::take(&mut cell));
+                rows.push(std::mem::take(&mut row));
+                if rows.len() == PREVIEW_ROWS {
+                    return rows;
+                }
+            }
+            c => cell.push(c),
+        }
+    }
+    if !cell.is_empty() || !row.is_empty() {
+        row.push(cell);
+        rows.push(row);
+    }
+    rows
+}
+
+/// Puts a copy of a document in the Downloads folder, under a free name. The app keeps its own
+/// copy, so the chat's card and the assistant can still use it.
+pub fn save_to_downloads(s: &mut State, name: &str) {
+    let from = s.paths.data.join(DIR).join(name);
+    let Some(dir) = dirs::download_dir().or_else(|| dirs::home_dir().map(|h| h.join("Downloads")))
+    else {
+        s.error = Some("Your Downloads folder could not be found.".into());
+        return;
+    };
+    let to = dir.join(free_name(&dir, name));
+    match std::fs::create_dir_all(&dir).and_then(|_| std::fs::copy(&from, &to)) {
+        Ok(_) => {
+            s.downloaded.insert(name.to_owned(), to);
+        }
+        Err(e) => s.error = Some(format!("{name} could not be saved to Downloads: {e}")),
+    }
+}
+
 pub fn remove(s: &mut State, name: &str) {
     if !list(&s.paths).iter().any(|n| n == name) {
         return;
@@ -181,6 +345,53 @@ pub fn remove(s: &mut State, name: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spreadsheets_preview_as_rows_with_quoted_cells() {
+        let rows = table(
+            "Company,Note\r\n\"Acme, Inc\",\"Says \"\"hi\"\"\nthen bye\"\nKuda,",
+            ',',
+        );
+        assert_eq!(
+            rows,
+            vec![
+                vec!["Company", "Note"],
+                vec!["Acme, Inc", "Says \"hi\"\nthen bye"],
+                vec!["Kuda", ""],
+            ]
+        );
+        assert_eq!(table("a\tb\n", '\t'), vec![vec!["a", "b"]]);
+    }
+
+    #[test]
+    fn previews_read_each_kind() {
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures");
+        assert!(
+            matches!(load_preview(&fixtures.join("cv.pdf")), PreviewBody::Text(t) if t.contains("Amara"))
+        );
+        let root =
+            std::env::temp_dir().join(format!("jsa-preview-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(
+            root.join("page.html"),
+            "<style>p{}</style><h1>Hello</h1><p>there</p>",
+        )
+        .unwrap();
+        assert!(
+            matches!(load_preview(&root.join("page.html")), PreviewBody::Text(t) if t.contains("Hello") && !t.contains("p{}"))
+        );
+        std::fs::write(root.join("notes.md"), "# Notes").unwrap();
+        assert!(matches!(
+            load_preview(&root.join("notes.md")),
+            PreviewBody::Markdown(_)
+        ));
+        std::fs::write(root.join("broken.png"), "not a picture").unwrap();
+        assert!(matches!(
+            load_preview(&root.join("broken.png")),
+            PreviewBody::Failed(_)
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn documents_are_kept_apart_and_readable() {

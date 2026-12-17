@@ -140,7 +140,7 @@ fn message(s: &State, i: usize, m: &ChatMessage, t: &Look) -> El {
                     .wrap()
                     .min_w(0.0)
             }))
-            .children(documents(i, &m.files, t));
+            .children(documents(s, i, &m.files, t));
     }
     let jobs: Vec<El> = m
         .job_ids
@@ -173,7 +173,7 @@ fn message(s: &State, i: usize, m: &ChatMessage, t: &Look) -> El {
         .w_full()
         .gap(space::S)
         .children((!m.text.trim().is_empty()).then(|| look::body(m.text.clone(), t)))
-        .children(documents(i, &m.files, t))
+        .children(documents(s, i, &m.files, t))
         .children(m.notes.iter().map(|n| note(n, t)))
         .children(m.notes.iter().find_map(|n| super::setup_button(n, t)))
         .children((missing > 0).then(|| {
@@ -189,24 +189,82 @@ fn message(s: &State, i: usize, m: &ChatMessage, t: &Look) -> El {
         .children(card)
 }
 
-/// The documents sent with a message or made in answer to it: each opens in its own program.
-fn documents(i: usize, names: &[String], t: &Look) -> Option<El> {
+/// The documents sent with a message or made in answer to it, as cards: a click previews one,
+/// and its button puts a copy in the Downloads folder.
+fn documents(s: &State, i: usize, names: &[String], t: &Look) -> Option<El> {
     (!names.is_empty()).then(|| {
         row()
             .key(format!("msg-{i}-files"))
             .gap(space::S)
             .flex_wrap()
-            .children(names.iter().map(|name| {
-                let open = name.clone();
-                look::secondary(look::short_name(name), On::Canvas)
-                    .icon(&icons::FILE_TEXT)
-                    .small()
-                    .build(t)
-                    .key(format!("msg-{i}-file-{name}"))
-                    .help(format!("Open {name}"))
-                    .on_press(move |s: &mut State| files::open(s, &open))
-            }))
+            .children(names.iter().map(|name| file_card(s, i, name, t)))
     })
+}
+
+fn file_card(s: &State, i: usize, name: &str, t: &Look) -> El {
+    let here = s.documents.iter().any(|d| d == name);
+    let about = if here {
+        files::about(&s.paths, name)
+    } else {
+        "No longer in your documents".into()
+    };
+    let open = name.to_owned();
+    let face = row()
+        .key(format!("msg-{i}-file-{name}"))
+        .role("button")
+        .label(format!("Preview {name}"))
+        .focusable(true)
+        .focus_ring(2.0, 2.0, t.c.accent)
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .padding(space::XS)
+        .gap(space::S)
+        .center_y()
+        .radius(look::radius::CONTROL)
+        .hover_fill(t.c.well)
+        .child(look::file_tile(name, 36.0, t))
+        .child(
+            col()
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .gap(2.0)
+                .child(look::line(name, ty::LABEL, t.c.ink))
+                .child(look::line(about, ty::META, t.c.ink_2)),
+        );
+    let face = if here {
+        face.on_press(move |s: &mut State| files::preview(s, &open))
+    } else {
+        face
+    };
+    let saved = s.downloaded.contains_key(name);
+    let save = name.to_owned();
+    let download = here.then(|| {
+        look::icon_button(
+            if saved {
+                &icons::CHECK
+            } else {
+                &icons::DOWNLOAD
+            },
+            if saved {
+                "Saved to Downloads"
+            } else {
+                "Save to Downloads"
+            },
+            look::IconKind::Plain,
+            t,
+        )
+        .key(format!("msg-{i}-save-{name}"))
+        .on_press(move |s: &mut State| files::save_to_downloads(s, &save))
+    });
+    look::file_card(t)
+        .w(300.0)
+        .pr(space::XS)
+        .gap(space::XS)
+        .center_y()
+        .child(face)
+        .children(download)
 }
 
 /// Something the app could not do: a small warning and words that wrap, the icon centred on the
@@ -397,9 +455,140 @@ fn composer(s: &State, t: &Look) -> El {
     col().key("composer").w_full().child(field)
 }
 
-/// What floats above the screen: the model menu while it is open.
+/// What floats above the screen: the model menu while it is open, and a document's preview.
 pub fn overlays(s: &State, t: &Look) -> Vec<El> {
-    s.model_menu.then(|| model_menu(s, t)).into_iter().collect()
+    let mut layer: Vec<El> = s.model_menu.then(|| model_menu(s, t)).into_iter().collect();
+    if let Some(p) = &s.doc_preview {
+        preview(s, p, t, &mut layer);
+    }
+    layer
+}
+
+/// A quick look at a document: pictures as they are, spreadsheets as a table, Markdown laid out,
+/// and the text of everything else. "Open" shows it in its own program; "Save to Downloads" puts
+/// a copy there.
+fn preview(s: &State, p: &files::Preview, t: &Look, layer: &mut Vec<El>) {
+    use files::PreviewBody;
+    let body: El = match &p.body {
+        PreviewBody::Loading => {
+            look::status(Tone::Quiet, true, &icons::CLOCK, "Reading the file", t)
+        }
+        PreviewBody::Failed(why) => look::status(Tone::Quiet, false, &icons::CIRCLE_ALERT, why, t),
+        PreviewBody::Image(px, w, h) => {
+            // Fitted to the panel, never enlarged.
+            let scale = (712.0 / *w as f32).min(1.0);
+            look::scroll_area(
+                "doc-preview-scroll",
+                col().w_full().items_center().child(
+                    rune::el()
+                        .size(*w as f32 * scale, *h as f32 * scale)
+                        .pixels(px)
+                        .role("img")
+                        .label(p.name.clone()),
+                ),
+                t,
+            )
+        }
+        PreviewBody::Text(words) => look::scroll_area(
+            "doc-preview-scroll",
+            text(words.clone())
+                .font(ty::BODY)
+                .color(t.c.ink)
+                .selectable(true)
+                .wrap()
+                .w_full(),
+            t,
+        ),
+        PreviewBody::Markdown(src) => look::scroll_area(
+            "doc-preview-scroll",
+            rune_kit::Markdown::new(src.clone())
+                .selectable(true)
+                .build(&t.kit),
+            t,
+        ),
+        PreviewBody::Table(rows) => look::scroll_area("doc-preview-scroll", table(rows, t), t),
+    };
+    let name = p.name.clone();
+    let saved = s.downloaded.get(&p.name);
+    let open = name.clone();
+    let save = name.clone();
+    let footer = row()
+        .w_full()
+        .gap(space::S)
+        .center_y()
+        .child(col().grow(1.0).shrink().min_w(0.0).child(match saved {
+            Some(to) => look::line(
+                format!(
+                        "Saved to Downloads as {}",
+                        to.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()
+                    ),
+                ty::META,
+                t.c.ink_2,
+            ),
+            None => look::line(files::about(&s.paths, &p.name), ty::META, t.c.ink_2),
+        }))
+        .child(
+            look::secondary("Open", On::Sheet)
+                .icon(&icons::EXTERNAL_LINK)
+                .build(t)
+                .key("doc-preview-open")
+                .on_press(move |s: &mut State| files::open(s, &open)),
+        )
+        .child(match saved {
+            Some(to) => {
+                let to = to.clone();
+                look::secondary("Show in Downloads", On::Sheet)
+                    .icon(&icons::FOLDER_OPEN)
+                    .build(t)
+                    .key("doc-preview-show")
+                    .on_press(move |s: &mut State| {
+                        crate::state::reveal(s, to.parent().unwrap_or(&to))
+                    })
+            }
+            None => look::primary("Save to Downloads")
+                .icon(&icons::DOWNLOAD)
+                .build(t)
+                .key("doc-preview-save")
+                .on_press(move |s: &mut State| files::save_to_downloads(s, &save)),
+        });
+    rune_kit::Dialog::new("doc-preview", name)
+        .open(true)
+        .width(760.0)
+        .height(620.0)
+        .child(
+            col()
+                .w_full()
+                .grow(1.0)
+                .shrink()
+                .min_h(0.0)
+                .px(space::M)
+                .child(body),
+        )
+        .footer(footer)
+        .on_close(|s: &mut State| s.doc_preview = None)
+        .build(&t.kit, layer);
+}
+
+/// A spreadsheet's first rows: the first row as headings, each column as wide as the panel
+/// allows, long cells cut off.
+fn table(rows: &[Vec<String>], t: &Look) -> El {
+    let cols = rows.iter().map(Vec::len).max().unwrap_or(0).clamp(1, 12);
+    let w = (712.0 / cols as f32).max(110.0);
+    let mut grid = col().gap(0.0);
+    for (n, r) in rows.iter().enumerate() {
+        let style = if n == 0 { ty::LABEL_STRONG } else { ty::META };
+        if n > 0 {
+            grid = grid.child(look::rule(t));
+        }
+        grid = grid.child(row().py(6.0).children((0..cols).map(|c| {
+            col().w(w).px(6.0).child(look::line(
+                r.get(c).cloned().unwrap_or_default(),
+                style,
+                t.c.ink,
+            ))
+        })));
+    }
+    grid
 }
 
 /// The tallest the model menu's list grows before it scrolls.
