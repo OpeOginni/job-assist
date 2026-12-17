@@ -375,9 +375,11 @@ fn write_context(paths: &Paths) -> Result<(), String> {
         .iter()
         .map(|name| json!({ "name": name, "read_at": files::readable(paths, name) }))
         .collect();
+    // Without Deadbolt (Windows, for now) there are no saved job site logins to sign in with.
+    let site_accounts = crate::logins::Logins::new(paths).is_some();
     write_json(
         &paths.app_file("chat-context.json"),
-        &json!({ "jobs": jobs, "documents": documents }),
+        &json!({ "jobs": jobs, "documents": documents, "site_accounts": site_accounts }),
     )
 }
 
