@@ -422,8 +422,11 @@ pub const SCENES: &[Scene] = &[
         ];
         s.models.extend(
             [
-                ("openrouter/deepseek/deepseek-v4-pro", "DeepSeek V4 Pro"),
-                ("openrouter/deepseek/deepseek-v4-flash", "DeepSeek V4 Flash"),
+                (
+                    "openrouter/~deepseek/deepseek-flash-latest",
+                    "DeepSeek Flash Latest",
+                ),
+                ("openrouter/~openai/gpt-terra-latest", "GPT Terra Latest"),
                 (
                     "opencode/deepseek-v4.1-flash-free",
                     "DeepSeek V4.1 Flash Free",
@@ -433,7 +436,10 @@ pub const SCENES: &[Scene] = &[
             ]
             .map(|(id, name)| (ModelRef::parse(id), name.to_owned())),
         );
-        s.model = Some(ModelRef::new("openrouter", "deepseek/deepseek-v4-pro"));
+        s.model = Some(ModelRef::new(
+            "openrouter",
+            "~deepseek/deepseek-flash-latest",
+        ));
         s.model_menu = true;
     }),
     ("assistant-streaming", |s| {

@@ -226,8 +226,11 @@ The app is named **J*b Assist** (filesystem paths, folders and installer filenam
 - **Models.** A model is a provider plus an id (`opencode::ModelRef`). The composer's model menu
   lists the enabled models of every connected provider, grouped by provider when there is more
   than one. Only ChatGPT's list is trimmed to the newest version of each model. OpenRouter lists
-  hundreds of models, so the app offers only its DeepSeek ones (`deepseek/...`, without the
-  `:tee`-style copies). The pick is kept
+  hundreds of models, so the app offers two: `~deepseek/deepseek-flash-latest`, which OpenRouter moves
+  to each new DeepSeek Flash release (V4.1 Flash today; a plain id like `deepseek/deepseek-v4-flash`
+  stays on one dated release, and `~deepseek/deepseek-v4-flash-latest` was left behind on V4 Flash
+  0731), and `~openai/gpt-terra-latest`, the newest GPT Terra (6.1 today), good and cheap. A saved pick that is no longer offered falls
+  back to the default. The pick is kept
   in `settings.json` as `{"provider", "model"}`. An older file that holds only `model` is read as
   ChatGPT. `JSA_MODEL` takes `provider/id`, or a bare id for ChatGPT.
 - **Reasoning variant.** `medium` (or `JSA_VARIANT`) is sent only when the model lists that

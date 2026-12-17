@@ -452,6 +452,7 @@ impl Client {
         let default = self.get("/api/model/default")?;
         if let (Some(provider), Some(id)) = (default["providerID"].as_str(), default["id"].as_str())
             && connected.iter().any(|p| p == provider)
+            && offered(provider, id)
         {
             return Ok(ModelRef::new(provider, id));
         }
@@ -804,10 +805,16 @@ fn connected(list: &Value) -> Vec<String> {
         .collect()
 }
 
-/// Models the app offers from OpenRouter: its DeepSeek ones, out of the hundreds it lists, and
-/// not the dated or special-hosting copies (`...:tee`, `~deepseek/...-latest`).
+/// The only OpenRouter models the app offers, out of the hundreds it lists. OpenRouter moves a
+/// `~...-latest` id to each new release in that family (V4.1 Flash 1214 and GPT-6.1 Terra today), while a plain id
+/// such as `deepseek/deepseek-v4-flash` stays on one dated release.
+const OPENROUTER_MODELS: &[&str] = &[
+    "~deepseek/deepseek-flash-latest",
+    "~openai/gpt-terra-latest",
+];
+
 fn offered(provider: &str, id: &str) -> bool {
-    provider != "openrouter" || (id.starts_with("deepseek/") && !id.contains(':'))
+    provider != "openrouter" || OPENROUTER_MODELS.contains(&id)
 }
 
 /// The enabled models in an `/api/model` reply from the providers in [`PROVIDERS`].
@@ -1066,6 +1073,11 @@ mod tests {
             { "providerID": "openrouter", "id": "deepseek/deepseek-v4-pro", "name": "DeepSeek V4 Pro", "variants": [{ "id": "high" }] },
             { "providerID": "openrouter", "id": "deepseek/deepseek-v4-pro:tee", "name": "DeepSeek V4 Pro (TEE)" },
             { "providerID": "openrouter", "id": "~deepseek/deepseek-pro-latest", "name": "DeepSeek Pro Latest" },
+            { "providerID": "openrouter", "id": "~deepseek/deepseek-flash-latest", "name": "DeepSeek Flash Latest" },
+            { "providerID": "openrouter", "id": "deepseek/deepseek-v4-flash", "name": "DeepSeek V4 Flash" },
+            { "providerID": "openrouter", "id": "openai/gpt-6.1-terra", "name": "GPT-6.1 Terra" },
+            { "providerID": "openrouter", "id": "~openai/gpt-terra-latest", "name": "GPT Terra Latest" },
+            { "providerID": "openrouter", "id": "openai/gpt-6.2-sol", "name": "GPT-6.2 Sol" },
             { "providerID": "openrouter", "id": "qwen/qwen-4", "name": "Qwen 4" },
             { "providerID": "openrouter", "id": "deepseek/deepseek-old", "enabled": false },
             { "providerID": "302ai", "id": "other" },
@@ -1078,8 +1090,10 @@ mod tests {
             names,
             vec![
                 "openai/gpt-6.2-sol GPT 6.2 Sol",
-                "openrouter/deepseek/deepseek-v4-pro DeepSeek V4 Pro"
-            ]
+                "openrouter/~deepseek/deepseek-flash-latest DeepSeek Flash Latest",
+                "openrouter/~openai/gpt-terra-latest GPT Terra Latest"
+            ],
+            "from OpenRouter, only the newest DeepSeek Flash and GPT Terra"
         );
         assert!(offers_variant(
             &models,
