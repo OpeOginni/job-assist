@@ -8,8 +8,8 @@ A desktop app that helps you look for work, whatever the job. Give it your CV on
   answers, so nothing is made up;
 - fills in the application form in your own Chrome, and sends it only when you say so.
 
-It runs on an AI account you already have: a paid ChatGPT plan (Plus or Pro), or an OpenCode
-or OpenRouter key.
+It runs on an AI account you already have: a paid ChatGPT plan (Plus or Pro), a paid Claude plan
+(Pro or Max, through the Claude Code app on the same computer), or an OpenCode or OpenRouter key.
 
 ## Install
 
@@ -18,8 +18,9 @@ what to click on a Mac and on Windows.
 
 ## First steps
 
-1. **Connect your AI account.** Click "Sign in with ChatGPT", or open "Other AI accounts" to
-   paste a key.
+1. **Connect your AI account.** Click "Sign in with ChatGPT" or "Sign in with Claude", or open
+   "Other AI accounts" to paste a key. Claude needs [Claude Code](https://code.claude.com/docs/en/setup)
+   installed; the app signs it in for you if it is not.
 2. **Add your CV.** Choose a PDF or Word file, or paste the text.
 3. **Find jobs.** On the Jobs screen, paste a job link, or click "Find jobs". You can also ask
    the Assistant in plain words, such as "Find jobs near where I live".
@@ -52,7 +53,7 @@ Delete a job's folder and it is gone from the app. Profile > "Open my folder" op
 
 - Your files stay on your computer. There is no J*b Assist account or server.
 - To do its work, the assistant sends your CV, profile, answers, the job posting and any
-  document you ask it about to the AI account you connected (OpenAI, OpenCode or OpenRouter), under
+  document you ask it about to the AI account you connected (OpenAI, Anthropic, OpenCode or OpenRouter), under
   that account's terms.
 - The Chrome extension works in your own browser, where you are signed in. Searching job sites
   only reads pages.

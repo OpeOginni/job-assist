@@ -101,7 +101,7 @@ fn command() -> Option<Command> {
 }
 
 /// Opens no console window on Windows.
-fn hidden(cmd: &mut Command) -> &mut Command {
+pub(crate) fn hidden(cmd: &mut Command) -> &mut Command {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

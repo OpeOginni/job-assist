@@ -56,6 +56,8 @@ pub enum Connect {
     },
     /// Paste an API key.
     Key,
+    /// The person's own Claude Code and its sign-in (OpenCode's Claude Agent): see `claude_code`.
+    ClaudeCode,
 }
 
 pub struct Provider {
@@ -73,6 +75,11 @@ pub const PROVIDERS: &[Provider] = &[
             method: "chatgpt-token-sharing",
             server: None,
         },
+    },
+    Provider {
+        id: "claude-agent",
+        name: "Claude",
+        connect: Connect::ClaudeCode,
     },
     Provider {
         id: "openrouter",
@@ -101,6 +108,9 @@ pub fn connected_accounts(connected: &[String]) -> Vec<(&'static str, &'static s
     let has = |id: &str| connected.iter().any(|c| c == id);
     if has("openai") {
         out.push(("openai", "ChatGPT"));
+    }
+    if has("claude-agent") {
+        out.push(("claude-agent", "Claude"));
     }
     if has("openrouter") {
         out.push(("openrouter", "OpenRouter"));
@@ -212,6 +222,7 @@ pub fn start(paths: &Paths) -> Result<Server, String> {
         .env("OPENCODE_DISABLE_CLAUDE_CODE", "1")
         .env("OPENCODE_DISABLE_FREE_MODELS", "1")
         .env("OPENCODE_CLIENT", "job-search-assistant")
+        .env("PATH", crate::claude_code::path_env())
         .env("XDG_CONFIG_HOME", paths.oc_home.join("config"))
         .env("XDG_STATE_HOME", paths.oc_home.join("state"))
         .env("XDG_CACHE_HOME", paths.oc_home.join("cache"))
@@ -428,6 +439,21 @@ impl Client {
     }
 
     /// The providers from [`PROVIDERS`] the person has connected in the app's own OpenCode.
+    /// Waits, up to `limit`, until a provider's models are listed. Claude's come a few seconds
+    /// after it connects or OpenCode starts, once OpenCode has asked Claude Code for them.
+    pub fn wait_for_models(&self, provider: &str, limit: Duration) {
+        let started = std::time::Instant::now();
+        while started.elapsed() < limit {
+            if self
+                .models()
+                .is_ok_and(|m| m.iter().any(|(m, _)| m.provider == provider))
+            {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        }
+    }
+
     pub fn connected_providers(&self) -> Result<Vec<String>, String> {
         // The integration list loads late, so an early failure means "ask again".
         let mut last = String::new();
@@ -513,6 +539,22 @@ impl Client {
             )?;
         }
         Ok(())
+    }
+
+    /// Connect an account that signs in outside OpenCode (Claude: the person's Claude Code). Right
+    /// after OpenCode starts it may not know the account yet, so this tries for a few seconds.
+    pub fn connect_external(&self, provider: &str, method: &str) -> Result<(), String> {
+        let path = format!("/api/integration/{provider}/connect/external");
+        let body = json!({ "methodID": method });
+        let mut last = Ok(Value::Null);
+        for _ in 0..5 {
+            last = self.post(&path, body.clone());
+            if last.is_ok() {
+                break;
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        last.map(|_| ())
     }
 
     pub fn create_session(
@@ -813,8 +855,16 @@ const OPENROUTER_MODELS: &[&str] = &[
     "~openai/gpt-terra-latest",
 ];
 
+/// Claude's names that always mean the newest model of each kind, out of the dated ones Claude
+/// Code also lists.
+const CLAUDE_MODELS: &[&str] = &["opus", "sonnet", "haiku", "fable"];
+
 fn offered(provider: &str, id: &str) -> bool {
-    provider != "openrouter" || OPENROUTER_MODELS.contains(&id)
+    match provider {
+        "openrouter" => OPENROUTER_MODELS.contains(&id),
+        "claude-agent" => CLAUDE_MODELS.contains(&id),
+        _ => true,
+    }
 }
 
 /// The enabled models in an `/api/model` reply from the providers in [`PROVIDERS`].
@@ -1079,6 +1129,8 @@ mod tests {
             { "providerID": "openrouter", "id": "~openai/gpt-terra-latest", "name": "GPT Terra Latest" },
             { "providerID": "openrouter", "id": "openai/gpt-6.2-sol", "name": "GPT-6.2 Sol" },
             { "providerID": "openrouter", "id": "qwen/qwen-4", "name": "Qwen 4" },
+            { "providerID": "claude-agent", "id": "sonnet", "name": "Sonnet 5.5" },
+            { "providerID": "claude-agent", "id": "claude-sonnet-5", "name": "Sonnet 5" },
             { "providerID": "openrouter", "id": "deepseek/deepseek-old", "enabled": false },
             { "providerID": "302ai", "id": "other" },
         ]);
@@ -1091,9 +1143,10 @@ mod tests {
             vec![
                 "openai/gpt-6.2-sol GPT 6.2 Sol",
                 "openrouter/~deepseek/deepseek-flash-latest DeepSeek Flash Latest",
-                "openrouter/~openai/gpt-terra-latest GPT Terra Latest"
+                "openrouter/~openai/gpt-terra-latest GPT Terra Latest",
+                "claude-agent/sonnet Sonnet 5.5"
             ],
-            "from OpenRouter, only the newest DeepSeek Flash and GPT Terra"
+            "from OpenRouter, only the newest DeepSeek Flash and GPT Terra; from Claude, only the names for the newest"
         );
         assert!(offers_variant(
             &models,

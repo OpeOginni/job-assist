@@ -213,10 +213,18 @@ The app is named **J*b Assist** (filesystem paths, folders and installer filenam
 
 ## 10. Models and providers (built on 2026-12-07)
 
-- **Three AI accounts, all through OpenCode's own `/api/integration` endpoints.** The app keeps no
+- **Four AI accounts, all through OpenCode's own `/api/integration` endpoints.** The app keeps no
   tokens or keys and runs no sign-in server of its own. They are listed once, in
   `opencode::PROVIDERS`:
   - ChatGPT (`openai`): sign in in the browser (`chatgpt-token-sharing`).
+  - Claude (`claude-agent`, added 2026-12-17): OpenCode's Claude Agent runs the person's own Claude
+    Code with its sign-in (method `claude-login`, `connect/external`). "Sign in with Claude" finds
+    Claude Code (PATH plus its installers' folders, since an app opened from the Finder or Start
+    menu has a short PATH), opens its install page when it is missing, runs `claude auth login
+    --claudeai` when `claude auth status` says it is signed out, then connects. OpenCode gets the
+    same folders on its PATH. Claude's models appear seconds after connecting or starting, so the
+    app waits for them before showing the list, and offers only `opus`, `sonnet`, `haiku` and
+    `fable`, which always mean the newest of each.
   - OpenRouter (`openrouter`): paste an API key.
   - OpenCode (`opencode` for Zen + `opencode-go` for Go): paste one OpenCode API key, which connects
     both Zen and Go in OpenCode. The field clears as soon as the key is sent and the key is never

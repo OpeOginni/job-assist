@@ -1278,11 +1278,12 @@ pub fn letter_mark(letter: char, size: f32, t: &Look) -> El {
 }
 
 /// An AI provider's Simple Icons mark (OpenCode Go is OpenCode's). Drawn in one colour, so it
-/// takes the text colour beside it.
+/// takes the text colour beside it; Claude's keeps its own terracotta.
 pub fn provider_icon(provider: &str) -> &'static Icon {
     match provider {
         "opencode" | "opencode-go" => &icons::brand::OPENCODE,
         "openrouter" => &icons::brand::OPENROUTER,
+        "claude-agent" => &icons::brand::CLAUDE,
         _ => &icons::brand::OPENAI,
     }
 }

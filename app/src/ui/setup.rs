@@ -144,7 +144,7 @@ pub fn connect(s: &State, t: &Look) -> El {
     let browser_signin = |id: &str| {
         matches!(
             opencode::provider(id).map(|p| p.connect),
-            Some(Connect::OAuth { .. })
+            Some(Connect::OAuth { .. } | Connect::ClaudeCode)
         )
     };
 
@@ -165,14 +165,18 @@ pub fn connect(s: &State, t: &Look) -> El {
             let button = button.busy(busy).disabled(waiting.is_some() && !busy).build(t).key(format!("connect-{id}"));
             r = r.child(if waiting.is_some() { button } else { button.on_press(move |s: &mut State| state::connect_oauth(s, id)) });
         }
-        col().w_full().gap(space::S).child(r).child(look::meta("Works with a paid ChatGPT plan, such as Plus or Pro. The assistant uses your plan, so there is nothing extra to pay.", t))
+        col().w_full().gap(space::S).child(r).child(look::meta("Works with a paid ChatGPT or Claude plan, such as Plus, Pro or Max. The assistant uses your plan, so there is nothing extra to pay. Claude also needs the Claude Code app on this computer.", t))
     });
-    let browser = waiting.filter(|(p, _)| browser_signin(p)).map(|(_, code)| {
+    let browser = waiting.filter(|(p, _)| browser_signin(p)).map(|(p, code)| {
         col()
             .w_full()
             .gap(space::XS)
             .child(look::hint(
-                "Finish signing in in the browser, then come back.",
+                if p == "claude-agent" {
+                    "Connecting to Claude Code. If your browser opens, sign in to Claude there, then come back."
+                } else {
+                    "Finish signing in in the browser, then come back."
+                },
                 t,
             ))
             .children(code.map(|code| {

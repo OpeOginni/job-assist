@@ -31,6 +31,16 @@ pub const SCENES: &[Scene] = &[
         set_cv(s, CV, false);
         s.setup_open = true;
     }),
+    ("first-run-claude", |s| {
+        base(s);
+        s.connected.clear();
+        s.sign_in = SignIn::Waiting {
+            provider: "claude-agent",
+            code: None,
+        };
+        set_cv(s, "", true);
+        s.setup_open = true;
+    }),
     ("first-run-connected", |s| {
         base(s);
         s.connected = vec!["openai".into(), "openrouter".into()];

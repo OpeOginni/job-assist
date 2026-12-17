@@ -13,7 +13,7 @@ use crate::logins::{Login, Logins};
 use crate::opencode::{self, Client, ModelRef, Server};
 use crate::paths::Paths;
 use crate::store::{self, HistoryEntry, Job, Profile, Score, SearchHit, Status};
-use crate::{apply, chat, files, find, import, logo, prepare};
+use crate::{apply, chat, claude_code, files, find, import, logo, prepare};
 
 pub enum Phase {
     Starting,
@@ -546,6 +546,9 @@ pub fn boot(handle: AppHandle<State>) {
 
 fn refresh_sign_in(client: &Client, handle: &AppHandle<State>, paths: &Paths) {
     let connected = client.connected_providers();
+    if matches!(&connected, Ok(c) if c.iter().any(|p| p == "claude-agent")) {
+        client.wait_for_models("claude-agent", Duration::from_secs(30));
+    }
     let model = if matches!(&connected, Ok(c) if !c.is_empty()) {
         client.model().ok()
     } else {
@@ -716,12 +719,13 @@ pub(crate) fn not_ready(s: &State) -> String {
     }
 }
 
-/// Connect a provider that signs in in the browser (`opencode::Connect::OAuth`).
+/// Connect a provider that signs in in the browser (`opencode::Connect::OAuth`, or Claude's
+/// `opencode::Connect::ClaudeCode`).
 pub fn connect_oauth(s: &mut State, provider: &'static str) {
-    let Some(opencode::Connect::OAuth { method, server }) =
-        opencode::provider(provider).map(|p| p.connect)
-    else {
-        return;
+    let (method, server) = match opencode::provider(provider).map(|p| p.connect) {
+        Some(opencode::Connect::OAuth { method, server }) => (method, server),
+        Some(opencode::Connect::ClaudeCode) => return connect_claude(s, provider),
+        _ => return,
     };
     let (Some(client), Some(handle)) = (s.client(), s.handle.clone()) else {
         return;
@@ -752,6 +756,49 @@ pub fn connect_oauth(s: &mut State, provider: &'static str) {
                 }
             }
             Err("The sign-in page timed out. Please try again.".into())
+        })();
+        finish_connect(&client, &handle, &paths, outcome);
+    });
+}
+
+/// Claude runs on the person's own Claude Code: find it (or open its install page), sign it in
+/// with Claude's own sign-in when it is not, then connect OpenCode's Claude Agent to it.
+fn connect_claude(s: &mut State, provider: &'static str) {
+    let (Some(client), Some(handle)) = (s.client(), s.handle.clone()) else {
+        return;
+    };
+    s.sign_in = SignIn::Waiting {
+        provider,
+        code: None,
+    };
+    let paths = s.paths.clone();
+    std::thread::spawn(move || {
+        let outcome = (|| -> Result<(), String> {
+            let Some(bin) = claude_code::find() else {
+                handle.update(|_, tx: &mut Tx| {
+                    let _ = tx.open_url(claude_code::INSTALL_PAGE);
+                });
+                return Err("Claude works through the Claude Code app, which is not on this computer yet. Its install page is open in your browser: install it, then sign in with Claude again.".into());
+            };
+            if !claude_code::signed_in(&bin) {
+                let mut sign_in = claude_code::start_sign_in(&bin)
+                    .map_err(|e| format!("Claude Code could not start its sign-in: {e}"))?;
+                // Claude's sign-in page waits in the browser; give it ten minutes.
+                let mut done = false;
+                for _ in 0..300 {
+                    std::thread::sleep(Duration::from_secs(2));
+                    done = claude_code::signed_in(&bin);
+                    if done || !matches!(sign_in.try_wait(), Ok(None)) {
+                        break;
+                    }
+                }
+                let _ = sign_in.kill();
+                let _ = sign_in.wait();
+                if !done && !claude_code::signed_in(&bin) {
+                    return Err("The Claude sign-in did not finish. Please try again.".into());
+                }
+            }
+            client.connect_external(provider, "claude-login")
         })();
         finish_connect(&client, &handle, &paths, outcome);
     });

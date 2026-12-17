@@ -7,6 +7,7 @@
 mod apply;
 mod browse;
 mod chat;
+mod claude_code;
 mod files;
 mod find;
 mod import;
