@@ -1,7 +1,7 @@
 //! Jobs: paste a link to have a job checked, see every job with its score, and read why it
 //! scored that way.
 
-use rune::{El, Icon, Tx, col, row, text};
+use rune::{Anim, Curve, Easing, El, Icon, Transition, Tx, col, row, text};
 
 use super::icons;
 use super::look::{self, Brand, IconKind, Look, On, Tone, WIDE_W, space, ty};
@@ -21,6 +21,7 @@ pub fn page(s: &State, t: &Look) -> El {
         .children(find_lines(s, t))
         .children(notices(s, t));
 
+    // With no job open the list has the page to itself, a row a line; an open job takes the right.
     let body = if s.jobs.is_empty() {
         look::scroll_area("jobs-empty", empty(s, t), t)
     } else {
@@ -31,7 +32,7 @@ pub fn page(s: &State, t: &Look) -> El {
             .min_h(0.0)
             .gap(space::L)
             .child(list(s, t))
-            .child(
+            .children(s.selected_job().is_some().then(|| {
                 col()
                     .key("detail-col")
                     .grow(1.0)
@@ -40,13 +41,22 @@ pub fn page(s: &State, t: &Look) -> El {
                     .h_full()
                     .min_h(0.0)
                     .children(s.selected_job().map(|(job, score)| {
+                        // Another job replaces this one whole: the old one goes at once and the
+                        // new one rises into place, so the two never show on top of each other.
                         look::scroll_area(
                             &format!("detail-{}", job.id),
                             detail(s, job, score.as_ref(), t).mb(space::L),
                             t,
                         )
-                    })),
-            )
+                        .transition(Transition::asymmetric(
+                            Transition::offset(0.0, 6.0).combined(Transition::opacity()),
+                            Transition::none(),
+                        ))
+                        .transition_motion(Curve::tween(0.2, Easing::EASE_OUT), Anim::INSTANT)
+                        // Opening from the whole list is an instant change; this still rises in.
+                        .enter_in_instant()
+                    }))
+            }))
     };
 
     col()
@@ -62,6 +72,30 @@ pub fn page(s: &State, t: &Look) -> El {
         .gap(space::L)
         .child(top)
         .child(body)
+        // Escape closes the open job, back to the whole list.
+        .on_key(|s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx| {
+            let close = matches!(ev.key, rune::Key::Escape) && s.selected.is_some();
+            if close {
+                close_job(s, tx);
+            }
+            close
+        })
+}
+
+/// Back to the whole list. The list widens at once: an open job fading out over rows that grow
+/// under it reads as a mess.
+fn close_job(s: &mut State, tx: &mut Tx) {
+    tx.instant();
+    s.select(None);
+}
+
+/// Opens a job. From the whole list the list narrows at once and only the job rises in; from
+/// another open job the switch animates.
+fn open_job(s: &mut State, tx: &mut Tx, id: &str) {
+    if s.selected.is_none() {
+        tx.instant();
+    }
+    s.open_job(id);
 }
 
 /// The main action: paste a link, press the button.
@@ -197,11 +231,13 @@ fn list(s: &State, t: &Look) -> El {
         .key("job-sort")
         .help("Change the order")
         .on_press(move |s: &mut State| s.job_sort = next);
-    col()
-        .key("job-list-panel")
-        .w_frac(0.33)
-        .max_w(LIST_W)
-        .min_w(212.0)
+    let panel = col().key("job-list-panel");
+    let panel = if s.selected.is_some() {
+        panel.w_frac(0.33).max_w(LIST_W).min_w(212.0)
+    } else {
+        panel.w_full()
+    };
+    panel
         .h_full()
         .min_h(0.0)
         .gap(space::S)
@@ -370,33 +406,54 @@ fn list_row(s: &State, job: &Job, score: Option<&Score>, t: &Look) -> El {
     };
     let meta =
         Some(look::dotted([job.company.clone(), job.location.clone()])).filter(|m| !m.is_empty());
-    look::list_row(selected, t)
+    // With no job open the list is wide: where it stands goes on the right, beside the title.
+    // Beside an open job the list is narrow, so its rows are set a size smaller and tighter.
+    let wide = s.selected.is_none();
+    let words = col()
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .gap(2.0)
+        .child(
+            text(job_name(job))
+                .font(if wide {
+                    ty::BODY_STRONG
+                } else {
+                    ty::LABEL_STRONG
+                })
+                .color(t.c.ink)
+                .max_lines(2)
+                .w_full()
+                .min_w(0.0),
+        )
+        .children(meta.map(|m| look::line(m, ty::META, t.c.ink_2).w_full()));
+    let row = look::list_row(selected, t)
         .key(format!("job-{}", job.id))
         .role("listitem")
         .label(job_name(job))
         .px(space::M)
-        .py(space::M)
-        .gap(space::M)
-        .items_start()
-        .child(look::employer_logo(&employer(job), s.logo(&job.id), 28.0, t).mt(2.0))
-        .child(
-            col()
-                .grow(1.0)
-                .shrink()
-                .min_w(0.0)
-                .gap(2.0)
-                .child(
-                    text(job_name(job))
-                        .font(ty::BODY_STRONG)
-                        .color(t.c.ink)
-                        .max_lines(2)
-                        .w_full()
-                        .min_w(0.0),
-                )
-                .children(meta.map(|m| look::line(m, ty::META, t.c.ink_2).w_full()))
-                .child(foot.mt(space::S)),
-        )
-        .on_press(move |s: &mut State| s.open_job(&id))
+        .py(if wide { space::M } else { 10.0 })
+        .gap(if wide { space::M } else { 10.0 });
+    let row = if wide {
+        row.center_y()
+            .child(look::employer_logo(
+                &employer(job),
+                s.logo(&job.id),
+                28.0,
+                t,
+            ))
+            .child(words)
+            .child(foot.w_fit().shrink().min_w(0.0).max_w(280.0))
+    } else {
+        row.items_start()
+            .child(look::employer_logo(&employer(job), s.logo(&job.id), 24.0, t).mt(1.0))
+            .child(words.child(foot.mt(6.0)))
+    };
+    // The open job's row closes it again.
+    row.on_press_tx(move |s: &mut State, tx: &mut Tx| match selected {
+        true => close_job(s, tx),
+        false => open_job(s, tx, &id),
+    })
 }
 
 // ---- Detail -------------------------------------------------------------------------------------
@@ -959,6 +1016,11 @@ fn utilities(s: &State, job: &Job, score: Option<&Score>, t: &Look) -> Vec<El> {
         )
         .key("delete")
         .on_press(move |s: &mut State| s.confirm_delete = Some(delete.clone())),
+    );
+    out.push(
+        look::icon_button(&icons::X, "Close, back to all jobs", IconKind::Plain, t)
+            .key("close-job")
+            .on_press_tx(|s: &mut State, tx: &mut Tx| close_job(s, tx)),
     );
     out
 }

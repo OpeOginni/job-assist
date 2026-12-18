@@ -593,49 +593,124 @@ fn table(rows: &[Vec<String>], t: &Look) -> El {
 
 /// The tallest the model menu's list grows before it scrolls.
 const MENU_MAX: f32 = 400.0;
+/// From this many models the menu has a search field and a "Recent" group.
+const MENU_SEARCH_FROM: usize = 8;
 
-/// The models there are, in a small menu that pops up from the model button, grouped by
-/// provider when more than one is connected. A click outside it or Escape closes it.
+/// The models there are, in a small menu that pops up from the model button: the ones picked
+/// lately first, then each provider's under its mark and name, with its accounts to switch
+/// between when there are several. A long list gets a search field. A click outside it or Escape
+/// closes it.
 fn model_menu(s: &State, t: &Look) -> El {
+    let long = s.models.len() >= MENU_SEARCH_FROM;
+    let query = s.model_search.text.trim().to_lowercase();
+    let shown = |m: &opencode::ModelRef, name: &str| {
+        query.is_empty()
+            || name.to_lowercase().contains(&query)
+            || opencode::provider_name(&m.provider)
+                .to_lowercase()
+                .contains(&query)
+    };
+    let item = |m: &opencode::ModelRef, name: &str, mark: bool| {
+        let pick = m.clone();
+        look::menu_item(
+            mark.then(|| look::provider_mark(&m.provider, look::ICON_SMALL, t)),
+            name,
+            s.model.as_ref() == Some(m),
+            t,
+        )
+        .on_press(move |s: &mut State| chat::set_model(s, &pick))
+    };
+
     let mut providers: Vec<&str> = Vec::new();
     for (m, _) in &s.models {
         if !providers.contains(&m.provider.as_str()) {
             providers.push(&m.provider);
         }
     }
-    let grouped = providers.len() > 1;
-    // Rows are 30 high and headings about 24, with 2 between: past MENU_MAX it scrolls.
-    let tall =
-        s.models.len() as f32 * (look::CONTROL_H_SMALL + 2.0) + providers.len() as f32 * 26.0;
+    // Rows are 30 high, headings about 24 and account chips 32, with 2 between: past MENU_MAX
+    // the list scrolls.
+    let mut tall = 0.0;
     let mut list = col().w_full().gap(2.0);
-    for provider in &providers {
-        list = list.child(look::menu_heading(
-            if grouped {
-                opencode::provider_name(provider)
-            } else {
-                "Model"
-            },
-            t,
-        ));
-        for (m, name) in s.models.iter().filter(|(m, _)| m.provider == *provider) {
-            let pick = m.clone();
-            let item = look::menu_item(
-                Some(look::provider_mark(provider, look::ICON_SMALL, t)),
-                name,
-                s.model.as_ref() == Some(m),
-                t,
-            )
-            .key(format!("model-{}/{}", m.provider, m.id))
-            .on_press(move |s: &mut State| chat::set_model(s, &pick));
-            list = list.child(item);
+
+    let recent: Vec<&(opencode::ModelRef, String)> = s
+        .recent_models
+        .iter()
+        .filter_map(|r| s.models.iter().find(|(m, _)| m == r))
+        .collect();
+    if long && query.is_empty() && !recent.is_empty() {
+        list = list.child(look::menu_heading("Recent", t));
+        tall += 26.0;
+        for (m, name) in recent {
+            list = list.child(item(m, name, true).key(format!("recent-{}/{}", m.provider, m.id)));
+            tall += look::CONTROL_H_SMALL + 2.0;
         }
     }
-    look::menu(256.0, t)
+    let mut any = false;
+    for provider in &providers {
+        let models: Vec<_> = s
+            .models
+            .iter()
+            .filter(|(m, name)| m.provider == *provider && shown(m, name))
+            .collect();
+        if models.is_empty() {
+            continue;
+        }
+        any = true;
+        list = list.child(provider_heading(provider, t));
+        tall += 26.0;
+        let accounts: Vec<_> = s
+            .accounts
+            .iter()
+            .filter(|a| a.provider == *provider)
+            .collect();
+        if accounts.len() > 1 {
+            list = list.child(
+                row()
+                    .key(format!("accounts-{provider}"))
+                    .w_full()
+                    .px(space::S)
+                    .pb(space::XS)
+                    .gap(space::XS)
+                    .flex_wrap()
+                    .children(accounts.iter().enumerate().map(|(i, a)| {
+                        let id = a.id.clone();
+                        account_chip(&format!("Account {}", i + 1), a.active, t)
+                            .key(format!("account-{}", a.id))
+                            .on_press(move |s: &mut State| chat::use_account(s, &id))
+                    })),
+            );
+            tall += 32.0;
+        }
+        for (m, name) in models {
+            list = list.child(item(m, name, false).key(format!("model-{}/{}", m.provider, m.id)));
+            tall += look::CONTROL_H_SMALL + 2.0;
+        }
+    }
+    if !any {
+        list = list.child(
+            look::meta("No model by that name.", t)
+                .px(space::S)
+                .py(space::S),
+        );
+    }
+
+    let search = long.then(|| {
+        col().key("model-search").w_full().pb(space::XS).child(
+            look::input(&s.model_search, "Search models", "Search models", On::Sheet)
+                .leading(&icons::SEARCH)
+                .build(|s: &mut State| &mut s.model_search, None, t),
+        )
+    });
+    look::menu(272.0, t)
         .key("model-menu")
         .role("menu")
         .label("Model")
         .anchored("model-picker", rune::Side::Top, rune::Align::End, 6.0)
-        .modal(true, |s: &mut State| s.model_menu = false)
+        .modal(true, |s: &mut State| {
+            s.model_menu = false;
+            s.model_search = rune::TextEdit::default();
+        })
+        .children(search)
         .child(if tall > MENU_MAX {
             col()
                 .w_full()
@@ -644,4 +719,43 @@ fn model_menu(s: &State, t: &Look) -> El {
         } else {
             list
         })
+}
+
+/// A provider's group in the model menu: its mark and name.
+fn provider_heading(provider: &str, t: &Look) -> El {
+    row()
+        .role("heading")
+        .label(opencode::provider_name(provider).to_owned())
+        .px(space::S)
+        .pt(space::XS)
+        .pb(2.0)
+        .gap(6.0)
+        .center_y()
+        .child(look::provider_mark(provider, look::ICON_SMALL, t))
+        .child(look::line(
+            opencode::provider_name(provider).to_owned(),
+            ty::META_STRONG,
+            t.c.hint,
+        ))
+}
+
+/// One of a provider's accounts in the model menu: the one in use is cobalt.
+fn account_chip(label: &str, active: bool, t: &Look) -> El {
+    let c = &t.c;
+    row()
+        .role("radio")
+        .label(label.to_owned())
+        .checked(active)
+        .focusable(true)
+        .h(look::CHIP_H)
+        .px(10.0)
+        .center_y()
+        .radius(look::CHIP_H / 2.0)
+        .fill(if active { c.accent_tint } else { c.well })
+        .hover_fill(if active { c.accent_tint } else { c.well_hover })
+        .child(
+            text(label.to_owned())
+                .font(ty::META_STRONG)
+                .color(if active { c.accent } else { c.ink_2 }),
+        )
 }

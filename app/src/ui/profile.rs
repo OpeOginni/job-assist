@@ -5,6 +5,7 @@ use rune::{El, FileDialogOptions, TextEdit, Tx, col, row};
 use super::icons;
 use super::look::{self, IconKind, Look, On, READ_W, Tone, space, ty};
 use super::notices;
+use crate::chat;
 use crate::files;
 use crate::find;
 use crate::opencode;
@@ -635,29 +636,103 @@ fn logins(s: &State, t: &Look) -> Option<El> {
     )))
 }
 
-/// The AI accounts the assistant runs on, and a way to connect another.
+/// The AI accounts the assistant runs on, several per provider when the person added more, with
+/// the one in use marked and a way to switch, add another ChatGPT account, or connect another.
 fn accounts(s: &State, t: &Look) -> El {
-    let connected = opencode::connected_accounts(&s.connected);
+    let idle = matches!(s.sign_in, state::SignIn::Idle | state::SignIn::Failed(_));
     let mut rows = col().w_full();
-    for (i, (id, name)) in connected.iter().enumerate() {
-        if i > 0 {
-            rows = rows.child(look::rule(t));
+    let mut first = true;
+    for p in opencode::PROVIDERS
+        .iter()
+        .filter(|p| s.connected.iter().any(|c| c == p.id))
+    {
+        let mine: Vec<&opencode::Account> =
+            s.accounts.iter().filter(|a| a.provider == p.id).collect();
+        let several = mine.len() > 1;
+        // (key, name, in use, account id to switch to)
+        let entries: Vec<(String, String, bool, Option<String>)> = if mine.is_empty() {
+            vec![(p.id.to_owned(), p.name.to_owned(), true, None)]
+        } else {
+            mine.iter()
+                .enumerate()
+                .map(|(i, a)| {
+                    let name = match several {
+                        true => format!("{} · Account {}", p.name, i + 1),
+                        false => p.name.to_owned(),
+                    };
+                    (a.id.clone(), name, a.active, Some(a.id.clone()))
+                })
+                .collect()
+        };
+        for (key, name, active, id) in entries {
+            if !first {
+                rows = rows.child(look::rule(t));
+            }
+            first = false;
+            let end = match (several, active, id) {
+                (true, false, Some(id)) => {
+                    let gone = id.clone();
+                    row()
+                        .gap(space::S)
+                        .center_y()
+                        .child(
+                            look::secondary("Use this one", On::Sheet)
+                                .small()
+                                .build(t)
+                                .key(format!("use-{key}"))
+                                .on_press(move |s: &mut State| chat::use_account(s, &id)),
+                        )
+                        .child(
+                            look::icon_button(
+                                &icons::TRASH_2,
+                                "Remove this account",
+                                IconKind::Danger,
+                                t,
+                            )
+                            .key(format!("remove-{key}"))
+                            .on_press(move |s: &mut State| chat::remove_account(s, &gone)),
+                        )
+                }
+                (true, true, _) => look::chip("In use", Tone::Good, Some(&icons::CHECK), t),
+                _ => look::chip("Connected", Tone::Good, Some(&icons::CHECK), t),
+            };
+            rows = rows.child(
+                row()
+                    .key(format!("account-{key}"))
+                    .w_full()
+                    .py(space::S)
+                    .gap(space::M)
+                    .center_y()
+                    .child(look::tile(
+                        look::provider_mark(p.id, look::ICON, t),
+                        32.0,
+                        t.c.well,
+                    ))
+                    .child(look::line(name, ty::BODY_STRONG, t.c.ink).grow(1.0))
+                    .child(end),
+            );
         }
-        rows = rows.child(
-            row()
-                .key(format!("account-{id}"))
-                .w_full()
-                .py(space::S)
-                .gap(space::M)
-                .center_y()
-                .child(look::tile(
-                    look::provider_mark(id, look::ICON, t),
-                    32.0,
-                    t.c.well,
-                ))
-                .child(look::line((*name).to_owned(), ty::BODY_STRONG, t.c.ink).grow(1.0))
-                .child(look::chip("Connected", Tone::Good, Some(&icons::CHECK), t)),
-        );
+        // Another ChatGPT plan, say a work one: signed in to in the browser like the first.
+        if matches!(p.connect, opencode::Connect::OAuth { .. }) {
+            let id = p.id;
+            let add = look::secondary(format!("Add another {} account", p.name), On::Sheet)
+                .icon(&icons::PLUS)
+                .small()
+                .disabled(!idle)
+                .build(t)
+                .key(format!("add-{id}"));
+            rows = rows.child(
+                row()
+                    .w_full()
+                    .pb(space::S)
+                    .pl(32.0 + space::M)
+                    .child(if idle {
+                        add.on_press(move |s: &mut State| state::connect_oauth(s, id))
+                    } else {
+                        add
+                    }),
+            );
+        }
     }
     let connect = match &s.phase {
         state::Phase::Ready => super::setup::connect(s, t),
@@ -680,7 +755,7 @@ fn accounts(s: &State, t: &Look) -> El {
         "accounts-section",
         "AI accounts",
         Some("The assistant runs on these. Connect another any time; its models show in the Assistant's model menu."),
-        col().w_full().gap(space::L).children((!connected.is_empty()).then_some(rows)).child(connect),
+        col().w_full().gap(space::L).children((!s.connected.is_empty()).then_some(rows)).child(connect),
         t,
     ))
 }

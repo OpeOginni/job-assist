@@ -134,6 +134,30 @@ A search on a job site the person named:
 }
 ```
 
+A search planned as missions:
+
+```json
+{
+  "reply": "Looking three ways at once: We Work Remotely and Indeed for remote backend roles open to people abroad, and US tech companies that hire internationally, straight from their careers pages.",
+  "action": {
+    "kind": "search",
+    "limit": 10,
+    "keywords": ["Go", "Postgres"],
+    "roles": ["Backend Engineer", "Software Engineer"],
+    "locations": ["Remote"],
+    "companies": [],
+    "seniority": "mid",
+    "avoid": [],
+    "use_sites": true,
+    "missions": [
+      { "brief": "Remote backend roles at US companies that say they hire worldwide or outside the US.", "sites": ["weworkremotely.com"] },
+      { "brief": "Remote backend roles in the United States that are open to people abroad or offer visa sponsorship.", "sites": ["indeed.com"] },
+      { "brief": "Find US tech companies known to hire engineers internationally or sponsor visas, open their careers pages and read the backend roles there.", "sites": ["google.com"] }
+    ]
+  }
+}
+```
+
 ### Supported `action.kind` values
 
 1. **`"search"`** — Find and rank real jobs automatically.
@@ -161,6 +185,21 @@ A search on a job site the person named:
      - They said nothing about sites: leave it empty. The app then looks on Indeed and their saved search pages.
      - `linkedin.com` only when they asked for it: it can restrict accounts for this.
      - When the last search found little, look somewhere new or use wider role names instead of repeating it.
+   - `missions` (optional): how to look in the browser, as up to 5 searches that run side by side, 3 at
+     a time. Plan them when one way of looking would miss jobs: job sites plus finding employers
+     directly, or a request like "US companies that hire tech people internationally". Each has:
+     - `brief`: what this search should find, in plain words, as a goal and not a recipe: "Find US
+       tech companies that hire engineers from abroad or sponsor visas, open their careers pages and
+       read the backend roles there." The searcher chooses how: web search, Google, job sites, lists
+       of companies, careers pages. Put in the brief anything it must know that the other fields do
+       not hold.
+     - `sites`: where it starts, by host, like `sites` above: `"google.com"` for a search that starts
+       from search results or finds employers, a job site's host for a search on that site. It may
+       follow links from there.
+     Give each mission a different start, so two do not search the same site. The same rules hold as
+     for `sites`: `linkedin.com` only when they asked for it, and a site they ruled out is in no
+     mission. With `missions`, `sites` is not used for the browser. Leave `missions` out for a plain
+     search: the app then searches each site in `sites`, or Indeed and their saved pages.
 
 2. **`"check_urls"`** — The person pasted one or more job URLs (`https://...`).
    ```json

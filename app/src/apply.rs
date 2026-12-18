@@ -1144,6 +1144,7 @@ mod tests {
             })
             .unwrap();
         let mut s = State::open(paths, None);
+        s.select(Some("A".into()));
         s.application = Some(Shown {
             job_id: "A".into(),
             app: Application::default(),

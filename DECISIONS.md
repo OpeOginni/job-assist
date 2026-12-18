@@ -29,10 +29,24 @@ The app is named **J*b Assist** (filesystem paths, folders and installer filenam
   SmartRecruiters, Recruitee) for the employers the person follows, job sites searched through the
   person's own browser (LinkedIn and Indeed first), and pasted links from anywhere. The owner asked
   for LinkedIn and Indeed, which replaces the brief's earlier "does not automate LinkedIn".
-- **Browser search is read-only and slow on purpose.** A separate `finder` agent may open pages,
-  read them and click through results. It has no typing, filling, uploading or script tools, and
-  the gate plugin holds it to the named sites and what they link to. Per site and search: one results page per
-  role and location, at most four searches and eight postings opened.
+- **Browser search is read-only.** A separate `finder` agent may open pages, read them and click
+  through results. It has no typing, filling, uploading or script tools, and the gate plugin holds it
+  to the sites it starts from and what they link to.
+- **A search is up to 5 missions, 3 at a time (changed by the owner on 2026-12-18).** One recipe per
+  site (fixed addresses, four searches, eight postings, the first results page) missed jobs that are
+  found another way, such as US companies that hire people abroad, listed on their own careers pages.
+  `ja-chat` now plans a search as missions: each a goal in words and the sites it starts from, for
+  example one on a remote job board, one on Indeed, and one that finds fitting employers from Google
+  or web search and reads their careers pages. The `finder` chooses how to carry each out, within
+  about 40 pages; the addresses in `ja-browse-jobs` are tips. The app runs each mission in its own
+  `finder` session, with its own tab and file (`browse-found-<n>.json`), 3 at once in the person's
+  Chrome and never two on the same site, since Google and LinkedIn show checks to a burst of
+  searches. A search without missions runs one per site, as before. The daily run is one mission per
+  usual site plus one that looks for employers hiring for the profile's roles. Missions use the
+  composer's model. Searches still wait for each other.
+- **The finder has web search (added 2026-12-18)** and decides when to use it over Google in the
+  browser. It may open the addresses its own web search answered with, as it may a link on a page.
+  An address it puts together itself is still refused.
 - **It stops at the first wall.** A sign-in page, CAPTCHA or "unusual activity" notice ends the
   search on that site for the day and is shown to the person. Nothing tries to get around it.
 - **Any job site, by its results page (added 2026-12-07).** Most work is advertised on sites the
@@ -50,8 +64,9 @@ The app is named **J*b Assist** (filesystem paths, folders and installer filenam
   never in the daily run.
 - **The finder may follow links off the named sites (changed 2026-12-16),** because postings found
   with Google are on employers' own pages. It still only reads, in tabs it opened. It opens the named
-  sites by address and any other page only through a link that is on the page it shows, so a page
-  that tries to talk it into something cannot send the person's details out in an address.
+  sites by address and any other page only through a link that is on the page it shows (or, since
+  2026-12-18, in its web search results), so a page that tries to talk it into something cannot send
+  the person's details out in an address. It opens LinkedIn only when a mission starts there.
 - **The finder reads a page's whole text with `page_text` (added 2026-12-16),** the plugin's own tool,
   only in the tabs it may see. A snapshot leaves out text that is not in headings or paragraphs, so
   postings were dropped for having no description. On Google it uses the ordinary results, not the Jobs
@@ -245,7 +260,19 @@ The app is named **J*b Assist** (filesystem paths, folders and installer filenam
   variant: OpenCode fails a run on a model that does not offer it.
 - **Marks.** ChatGPT, OpenCode (also for OpenCode Go) and OpenRouter use their Simple Icons
   marks, in ink.
-- **Not built:** disconnecting an account from inside the app.
+- **Several accounts per provider (added by the owner on 2026-12-18).** OpenCode keeps any number
+  of sign-ins per provider (`/api/credential`) and runs on the active one; signing in or pasting a
+  key again adds one and makes it active. Profile lists each account ("ChatGPT · Account 2"),
+  marks the one in use, switches with "Use this one" (`/activate`), adds another ChatGPT account
+  through the same browser sign-in, and removes an account that is not in use (re-signing in after
+  an expiry also adds one). The model menu shows a provider's accounts as chips under its heading.
+  The app reads only each account's provider and whether it is active, never its secret. The
+  app's OpenCode keeps its own sign-ins, apart from any OpenCode the person uses: since OpenCode
+  2.4.5 those live in its database, not `auth.json`, and ChatGPT's token sharing gives each app its
+  own tokens, so copying another install's sign-in would sign one of them out.
+- **The model menu (changed 2026-12-18):** each provider's mark and name head its group, a search
+  field and a "Recent" group (the last three picked, kept in `settings.json`) show from 8 models.
+- **Not built:** removing the account in use (the person signs out of a provider entirely).
 
 ## 11. Job site logins (added 2026-12-13)
 

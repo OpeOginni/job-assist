@@ -208,6 +208,12 @@ pub struct State {
     /// composer's model menu is open.
     pub models: Vec<(ModelRef, String)>,
     pub model_menu: bool,
+    /// What is typed into the model menu's search.
+    pub model_search: TextEdit,
+    /// Models picked before the current one, the latest first.
+    pub recent_models: Vec<ModelRef>,
+    /// Every account connected, several per provider when the person added more.
+    pub accounts: Vec<opencode::Account>,
     /// The reply the assistant is writing right now, as it comes in.
     pub chat_stream: String,
     // ---- Screens ----
@@ -275,7 +281,8 @@ impl State {
             setup_open: cv.trim().is_empty(),
             extension: None,
             connecting: false,
-            selected: jobs.first().map(|(job, _)| job.id.clone()),
+            // The Jobs screen opens on the whole list; a job opens when the person picks it.
+            selected: None,
             jobs,
             url: TextEdit::default(),
             cv: TextEdit::new(&cv),
@@ -327,6 +334,9 @@ impl State {
             downloaded: std::collections::HashMap::new(),
             models: Vec::new(),
             model_menu: false,
+            model_search: TextEdit::default(),
+            recent_models: Vec::new(),
+            accounts: Vec::new(),
             chat_stream: String::new(),
             other_accounts: false,
             job_sort: JobSort::default(),
@@ -550,7 +560,7 @@ pub fn boot(handle: AppHandle<State>) {
     });
 }
 
-fn refresh_sign_in(client: &Client, handle: &AppHandle<State>, paths: &Paths) {
+pub(crate) fn refresh_sign_in(client: &Client, handle: &AppHandle<State>, paths: &Paths) {
     let connected = client.connected_providers();
     if matches!(&connected, Ok(c) if c.iter().any(|p| p == "claude-agent")) {
         client.wait_for_models("claude-agent", Duration::from_secs(30));
@@ -561,6 +571,8 @@ fn refresh_sign_in(client: &Client, handle: &AppHandle<State>, paths: &Paths) {
         None
     };
     let (model, models) = chat::chosen_model(client, paths, model);
+    let recent = chat::recent_models(paths);
+    let accounts = client.accounts().unwrap_or_default();
     handle.update(move |s, _| match connected {
         Ok(connected) => {
             // Signed out: the first-run steps show again, with the sign-in step to do.
@@ -568,6 +580,8 @@ fn refresh_sign_in(client: &Client, handle: &AppHandle<State>, paths: &Paths) {
             s.connected = connected;
             s.model = model;
             s.models = models;
+            s.recent_models = recent;
+            s.accounts = accounts;
         }
         Err(e) => s.error = Some(e),
     });
@@ -1661,10 +1675,6 @@ impl State {
     /// The jobs as the folder holds them now, for work that saved new ones.
     pub fn reload_found(&mut self) {
         self.reload_jobs();
-        if self.selected.is_none() {
-            let first = self.jobs.first().map(|(job, _)| job.id.clone());
-            self.select(first);
-        }
     }
 }
 
@@ -2144,15 +2154,22 @@ mod real_find {
         let site =
             std::env::var("JSA_SITE").expect("JSA_SITE=indeed, linkedin or a results page link");
         let (_server, client, model, paths) = setup();
-        let mut profile = paths.load_profile();
-        profile.sites = vec![site.clone()];
-        paths.save_profile(&profile).unwrap();
+        let profile = paths.load_profile();
         let mut known = find::Known::load(&paths);
+        // JSA_MISSION: a mission of your own words, starting from JSA_SITE.
+        let missions = match std::env::var("JSA_MISSION") {
+            Ok(brief) => vec![find::Mission {
+                brief,
+                sites: vec![site.clone()],
+            }],
+            Err(_) => find::site_missions(std::slice::from_ref(&site)),
+        };
         let (jobs, notes, _) = find::from_sites(
             &client,
             &model,
             &paths,
             &profile,
+            &missions,
             &mut known,
             "Run one search only and open at most two postings.",
             None,

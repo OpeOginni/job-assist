@@ -216,6 +216,28 @@ test("links can be followed to other sites, in the agent's own tabs", async () =
   assert.notEqual(await verdict("snapshot", { tab: 11 }, "find2"), true)
 })
 
+test("a looking session may open the addresses its own web search answered with", async () => {
+  const CAREERS = "https://careers.acme-robotics.com/jobs/123"
+  await refused("navigate", { url: CAREERS }, /web search results/)
+  await hooks["execute.after"]({
+    tool: "websearch",
+    input: { query: "companies hiring engineers internationally" },
+    sessionID: "find",
+    id: "s",
+    status: "completed",
+    result: { output: `Title: Acme Robotics careers\nURL: ${CAREERS}.\nAlso (https://www.example.org/list-of-remote-companies)` },
+  })
+  await allowed("navigate", { url: CAREERS })
+  await allowed("navigate", { tab: 1, url: CAREERS })
+  await allowed("tabs", { action: "new", url: "https://www.example.org/list-of-remote-companies" })
+  // Not an address with something added, nor another session's search.
+  await refused("navigate", { url: `${CAREERS}?cv=secret` })
+  assert.notEqual(await verdict("navigate", { url: CAREERS }, "find2"), true)
+  // A failed search adds nothing.
+  await hooks["execute.after"]({ tool: "websearch", sessionID: "find2", id: "t", status: "error", result: { output: CAREERS } })
+  assert.notEqual(await verdict("navigate", { url: CAREERS }, "find2"), true)
+})
+
 test("a page's whole text is read only in the agent's own tabs", async () => {
   const read = async (tab, sessionID = "find") => {
     try {

@@ -424,9 +424,11 @@ pub fn scroll_area_at_end(key: &str, content: El, t: &Look) -> El {
 }
 
 fn scroll_area_with(key: &str, content: El, stick_bottom: bool, t: &Look) -> El {
+    // In a lane of its own beside the content, never over the ends of its lines.
     let style = ScrollBarStyle::scroll_view(&t.kit)
         .thumb(t.c.line_strong)
-        .thumb_hover(t.c.hint);
+        .thumb_hover(t.c.hint)
+        .gutter();
     col()
         .key(key.to_owned())
         .w_full()
@@ -964,21 +966,29 @@ pub fn status(tone: Tone, busy: bool, i: &'static Icon, label: &str, t: &Look) -
 /// A list row: the well on hover; selected, the well and a cobalt bar at the start.
 pub fn list_row(selected: bool, t: &Look) -> El {
     let c = &t.c;
+    // The accent bar is always the first child, clear when not selected: a child that came and
+    // went would shift the row's own children, and their motion would morph the logo into the
+    // text beside it.
+    let bar = el()
+        .absolute(0.0, 10.0)
+        .w(3.0)
+        .h(20.0)
+        .radius(1.5)
+        .fill(if selected {
+            c.accent
+        } else {
+            c.accent.alpha(0.0)
+        })
+        .a11y_hidden();
     let r = row()
         .w_full()
         .radius(radius::CONTROL)
         .focusable(true)
         .focus_ring(2.0, 0.0, c.accent)
-        .press_fill(c.well_press);
+        .press_fill(c.well_press)
+        .child(bar);
     if selected {
-        r.fill(c.well).hover_fill(c.well).child(
-            el().absolute(0.0, 10.0)
-                .w(3.0)
-                .h(20.0)
-                .radius(1.5)
-                .fill(c.accent)
-                .a11y_hidden(),
-        )
+        r.fill(c.well).hover_fill(c.well)
     } else {
         r.fill(c.well.alpha(0.0)).hover_fill(c.well)
     }

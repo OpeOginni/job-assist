@@ -8,7 +8,7 @@ use crate::apply::Shown;
 use crate::browse::BrowseStatus;
 use crate::chat::ChatMessage;
 use crate::logins::{Login, Logins};
-use crate::opencode::ModelRef;
+use crate::opencode::{Account, ModelRef};
 use crate::state::{Phase, ProfileTexts, Question, QuestionField, Run, Screen, SignIn, State};
 use crate::store::{Answer, Application, HistoryEntry, Job, LeftField, Score, Status};
 
@@ -51,6 +51,11 @@ pub const SCENES: &[Scene] = &[
         base(s);
         s.screen = Screen::Profile;
         s.connected = vec!["openai".into(), "openrouter".into()];
+        s.accounts = vec![
+            account("cred_1", "openai", false),
+            account("cred_2", "openai", true),
+            account("cred_3", "openrouter", true),
+        ];
         s.key_provider = "opencode";
     }),
     ("setup-done", |s| {
@@ -298,6 +303,11 @@ pub const SCENES: &[Scene] = &[
     }),
     ("documents", |s| with_documents(s, false)),
     ("documents-editing", |s| with_documents(s, true)),
+    ("jobs-closed", |s| {
+        base(s);
+        with_jobs(s);
+        s.selected = None;
+    }),
     ("jobs-newest", |s| {
         base(s);
         with_jobs(s);
@@ -450,7 +460,24 @@ pub const SCENES: &[Scene] = &[
             "openrouter",
             "~deepseek/deepseek-flash-latest",
         ));
+        s.recent_models = vec![
+            ModelRef::parse("gpt-6.2-sol"),
+            ModelRef::parse("opencode-go/glm-5.4"),
+        ];
+        s.accounts = vec![
+            account("cred_1", "openai", true),
+            account("cred_2", "openai", false),
+            account("cred_3", "openrouter", true),
+        ];
         s.model_menu = true;
+    }),
+    ("assistant-models-search", |s| {
+        (SCENES
+            .iter()
+            .find(|(n, _)| *n == "assistant-models-grouped")
+            .unwrap()
+            .1)(s);
+        s.model_search = TextEdit::new("glm");
     }),
     ("assistant-file-cards", with_files),
     ("assistant-preview-table", |s| {
@@ -518,6 +545,14 @@ pub const SCENES: &[Scene] = &[
             Some(sample_logo([99, 91, 255, 255], [148, 138, 255, 255]));
     }),
 ];
+
+fn account(id: &str, provider: &str, active: bool) -> Account {
+    Account {
+        id: id.into(),
+        provider: provider.into(),
+        active,
+    }
+}
 
 /// A crisp synthetic 96×96 geometric mark for offline logo-badge snapshots.
 fn sample_logo(primary: [u8; 4], accent: [u8; 4]) -> Pixels {

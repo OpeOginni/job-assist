@@ -48,7 +48,7 @@ The app is a well-set document about your job search: warm paper, a few white sh
 2. A control's fill always differs from the fill right behind it. Nothing interactive is transparent on a tint.
 3. Cobalt only for selection, focus, links and what needs the person. Status colours only as tints on chips, the score and small icons; the one solid red is Stop.
 4. Hierarchy from size, weight and space before boxes or colour.
-5. Reading screens are one column at most 760 wide. In Jobs, the list is rows on the canvas with inset hairlines and the detail is one sheet; inside it, the header (employer, utilities, title, main actions on one row) ends in a hairline, then sections are separated by space and a title.
+5. Reading screens are one column at most 760 wide. In Jobs, the list is rows on the canvas with inset hairlines; with no job open it fills the page, a row a line with where it stands on the right; beside an open job the rows are set a size smaller (label type, 24 pt logo) so titles wrap less. An open job is one sheet beside it (close with its ×, Escape, or its row); inside it, the header (employer, utilities, title, main actions on one row) ends in a hairline, then sections are separated by space and a title.
 6. An icon always has a label or accessible name beside it, and colour is never the only signal.
 7. Brand marks only name the thing itself; never redraw a logo. Employer logos are fetched once off the UI thread and cached per job in `jobs/<id>/logo.png`; nothing is fetched while drawing.
 8. Light and dark follow the system; there is no theme setting.

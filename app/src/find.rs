@@ -2,7 +2,7 @@
 //! browser (DECISIONS.md, section 1a). Everything here blocks; `state.rs` runs it on a thread.
 
 use std::collections::HashSet;
-use std::sync::Mutex;
+use std::sync::{Condvar, Mutex};
 
 use rune::AppHandle;
 use serde::Deserialize;
@@ -26,8 +26,13 @@ const FULL_TEXT_PAUSE: std::time::Duration = std::time::Duration::ZERO;
 /// How many boards are fetched at once.
 const FETCH_TOGETHER: usize = 4;
 
-/// One browser session at a time: searches and single reads wait for each other.
+/// One browser search at a time: searches and single reads wait for each other. Inside a search,
+/// up to [`MISSIONS_AT_ONCE`] missions run together.
 static BROWSER: Mutex<()> = Mutex::new(());
+/// How many missions of one search look in the browser at the same time.
+const MISSIONS_AT_ONCE: usize = 3;
+/// How many missions one search may have.
+pub const MAX_MISSIONS: usize = 5;
 
 /// Job sites the app knows by name: (id, name, host). Any other site is named by its host. The
 /// profile's `sites` are the links of results pages the person saved.
@@ -64,10 +69,11 @@ pub fn page_host(link: &str) -> Option<String> {
     Some(host.strip_prefix("www.").unwrap_or(&host).to_owned())
 }
 
+/// A site's name for the person, by its id in [`SITES`] or its host; any other host as it is.
 fn site_name(id: &str) -> &str {
     SITES
         .iter()
-        .find(|(s, _, _)| *s == id)
+        .find(|(s, _, host)| *s == id || *host == id)
         .map_or(id, |(_, name, _)| name)
 }
 
@@ -95,10 +101,8 @@ fn ats_name(ats: &str) -> &str {
 /// newest few. `extra` is added to the job-site prompt (tests use it to keep searches small).
 pub fn run(handle: AppHandle<State>, client: Client, model: ModelRef, paths: Paths, extra: String) {
     let profile = paths.load_profile();
-    let profile = Profile {
-        sites: usual_sites(&profile),
-        ..profile
-    };
+    let mut missions = site_missions(&usual_sites(&profile));
+    missions.extend(employer_mission(&profile));
     let progress = |words: String| handle.update(move |s, _| s.find_progress = words);
     let mut known = Known::load(&paths);
 
@@ -118,7 +122,7 @@ pub fn run(handle: AppHandle<State>, client: Client, model: ModelRef, paths: Pat
     });
 
     let (more, site_notes, sites_ran) = from_sites(
-        &client, &model, &paths, &profile, &mut known, &extra, None, &progress,
+        &client, &model, &paths, &profile, &missions, &mut known, &extra, None, &progress,
     );
     added.extend(more);
     notes.extend(site_notes);
@@ -150,6 +154,43 @@ fn usual_sites(profile: &Profile) -> Vec<String> {
         .collect()
 }
 
+/// One mission per site: a search on a job site the app knows by name or by host, or a read of a
+/// results page the person saved.
+pub fn site_missions(sites: &[String]) -> Vec<Mission> {
+    sites
+        .iter()
+        .map(|site| Mission {
+            brief: match page_host(site) {
+                Some(host) => format!("Read the saved search page {site} (site \"{host}\")."),
+                None => format!("Look for jobs on {}.", site_name(site)),
+            },
+            sites: vec![site.clone()],
+        })
+        .collect()
+}
+
+/// The daily run's look beyond job sites: employers that hire for the profile's roles, found
+/// through search, and the jobs on their own careers pages.
+fn employer_mission(profile: &Profile) -> Option<Mission> {
+    let roles = profile.all_titles();
+    if roles.is_empty() {
+        return None;
+    }
+    let places = if profile.locations.is_empty() {
+        String::new()
+    } else {
+        format!(" in {}", and_list(&profile.locations))
+    };
+    Some(Mission {
+        brief: format!(
+            "Find employers that hire {}{places}, beyond the ones the person follows, and read the \
+             jobs that fit on their own careers pages.",
+            and_list(&roles)
+        ),
+        sites: vec!["google".to_owned()],
+    })
+}
+
 /// "Find jobs" as a search: every posting at the followed employers that fits the roles, places,
 /// level and things to avoid.
 fn profile_query(profile: &Profile) -> SearchQuery {
@@ -164,6 +205,7 @@ fn profile_query(profile: &Profile) -> SearchQuery {
         instructions: String::new(),
         use_sites: false,
         sites: Vec::new(),
+        missions: Vec::new(),
     }
 }
 
@@ -322,92 +364,86 @@ fn browser_missing(status: &BrowseStatus) -> Option<&'static str> {
     }
 }
 
-/// Searches the profile's job sites and reads the saved results pages through the person's browser
-/// with the `finder` agent, and saves what it found as `found` jobs. Returns the jobs, one line
-/// per site that stopped the search, and whether the search ran. With `query`, this is the
-/// Assistant's search; without, the daily run.
+/// Runs the missions in the person's browser with the `finder` agent, up to [`MISSIONS_AT_ONCE`]
+/// together and never two on the same site, and saves what they found as `found` jobs. Returns
+/// the jobs, one line per site that stopped the search, and whether the search ran. With `query`,
+/// this is the Assistant's search; without, the daily run.
 #[allow(clippy::too_many_arguments)]
 pub fn from_sites(
     client: &Client,
     model: &ModelRef,
     paths: &Paths,
     profile: &Profile,
+    missions: &[Mission],
     known: &mut Known,
     extra: &str,
     query: Option<&SearchQuery>,
     progress: &dyn Fn(String),
 ) -> (Vec<Job>, Vec<String>, bool) {
-    // (name, host, saved page link)
-    let mut sites: Vec<(String, String, Option<String>)> = Vec::new();
-    for entry in &profile.sites {
-        if let Some((_, name, host)) = SITES.iter().find(|(id, _, _)| id == entry) {
-            sites.push(((*name).to_owned(), (*host).to_owned(), None));
-        } else if let Some(host) = page_host(entry) {
-            sites.push((host.clone(), host, Some(entry.trim().to_owned())));
-        } else {
-            sites.push((entry.clone(), entry.clone(), None));
-        }
-    }
-    if sites.is_empty() {
+    if missions.is_empty() {
         return (Vec::new(), Vec::new(), false);
     }
     if let Some(why) = browser_missing(&browse::status()) {
         return (Vec::new(), vec![why.to_owned()], false);
     }
+    let hosts: Vec<Vec<String>> = missions.iter().map(Mission::hosts).collect();
     let mut names: Vec<String> = Vec::new();
-    for (name, _, _) in &sites {
-        if !names.contains(name) {
-            names.push(name.clone());
+    for host in hosts.iter().flatten() {
+        let name = site_name(host).to_owned();
+        if !names.contains(&name) {
+            names.push(name);
         }
     }
     let names = and_list(&names);
-    progress(format!(
-        "Looking on {names} in your browser. This is slow on purpose."
-    ));
+    progress(match missions.len() {
+        1 => format!("Looking on {names} in your browser. This is slow on purpose."),
+        n => format!(
+            "Looking on {names} in your browser, {n} searches, up to {MISSIONS_AT_ONCE} at once."
+        ),
+    });
     let _one_at_a_time = BROWSER.lock().unwrap_or_else(|e| e.into_inner());
     let _ = write_json(&paths.app_file("known-jobs.json"), &known.urls);
-    let searched: Vec<String> = sites
-        .iter()
-        .filter(|(_, _, page)| page.is_none())
-        .map(|(name, _, _)| name.clone())
-        .collect();
-    let mut prompt: Vec<String> = Vec::new();
-    if !searched.is_empty() {
-        prompt.push(format!("Look for jobs on {}.", and_list(&searched)));
-    }
-    for (_, host, page) in &sites {
-        if let Some(page) = page {
-            prompt.push(format!(
-                "Read the saved search page {page} (site \"{host}\")."
-            ));
+    let results = run_together(&hosts, MISSIONS_AT_ONCE, &|i| {
+        let file = format!("browse-found-{}.json", i + 1);
+        let mut prompt = vec![
+            missions[i].brief.trim().to_owned(),
+            format!("Start from {}.", and_list(&hosts[i])),
+        ];
+        if !extra.trim().is_empty() {
+            prompt.push(extra.trim().to_owned());
         }
-    }
-    if !extra.trim().is_empty() {
-        prompt.push(extra.trim().to_owned());
-    }
-    let hosts: Vec<&str> = sites.iter().map(|(_, host, _)| host.as_str()).collect();
-    let result = browse_session(client, model, paths, &prompt.join(" "), &hosts);
-    let found = match result {
-        Ok(found) => found,
-        Err(e) => {
-            return (
-                Vec::new(),
-                vec![format!("Looking on {names} did not finish: {e}")],
-                false,
-            );
-        }
-    };
+        prompt.push(format!("Write what you find to `App files/{file}`."));
+        browse_session(client, model, paths, &prompt.join(" "), &hosts[i], &file)
+    });
 
-    let mut notes: Vec<String> = found
-        .blocked
-        .iter()
-        .map(|b| {
-            let name = site_name(&b.site);
-            format!("{name} needs you: {}. Open it in Chrome and sort that out (sign in if it asks), then ask again.", b.reason.trim().trim_end_matches('.'))
-        })
-        .collect();
-    let read = found.postings.len();
-    let (added, more) = save_site_postings(paths, profile, known, found.postings, query);
+    let mut postings = Vec::new();
+    let mut notes: Vec<String> = Vec::new();
+    let mut ran = false;
+    for (result, hosts) in results.into_iter().zip(&hosts) {
+        match result {
+            Ok(found) => {
+                ran = true;
+                notes.extend(found.blocked.iter().map(|b| {
+                    let name = site_name(&b.site);
+                    format!("{name} needs you: {}. Open it in Chrome and sort that out (sign in if it asks), then ask again.", b.reason.trim().trim_end_matches('.'))
+                }));
+                postings.extend(found.postings);
+            }
+            Err(e) => {
+                let names: Vec<String> = hosts.iter().map(|h| site_name(h).to_owned()).collect();
+                notes.push(format!(
+                    "The search on {} did not finish: {e}",
+                    and_list(&names)
+                ));
+            }
+        }
+    }
+    notes.dedup();
+    if !ran {
+        return (Vec::new(), notes, false);
+    }
+    let read = postings.len();
+    let (added, more) = save_site_postings(paths, profile, known, postings, query);
     notes.extend(more);
     if added.is_empty() && notes.is_empty() {
         notes.push(match read {
@@ -421,6 +457,57 @@ pub fn from_sites(
         });
     }
     (added, notes, true)
+}
+
+/// Runs `run` for each of the jobs whose sites are `hosts`, `at_once` at a time, never two with
+/// a site in common at the same time. Returns each result in the jobs' order.
+fn run_together<T: Send>(
+    hosts: &[Vec<String>],
+    at_once: usize,
+    run: &(dyn Fn(usize) -> T + Sync),
+) -> Vec<T> {
+    // Which jobs have started, and the sites in use now.
+    let board = Mutex::new((vec![false; hosts.len()], Vec::<String>::new()));
+    let turn = Condvar::new();
+    let results: Mutex<Vec<Option<T>>> = Mutex::new((0..hosts.len()).map(|_| None).collect());
+    std::thread::scope(|scope| {
+        for _ in 0..at_once.min(hosts.len()) {
+            scope.spawn(|| {
+                loop {
+                    let i = {
+                        let mut b = board.lock().unwrap_or_else(|e| e.into_inner());
+                        loop {
+                            let (started, busy) = &mut *b;
+                            if started.iter().all(|s| *s) {
+                                return;
+                            }
+                            let free = (0..hosts.len()).find(|&i| {
+                                !started[i] && !hosts[i].iter().any(|h| busy.contains(h))
+                            });
+                            if let Some(i) = free {
+                                started[i] = true;
+                                busy.extend(hosts[i].iter().cloned());
+                                break i;
+                            }
+                            b = turn.wait(b).unwrap_or_else(|e| e.into_inner());
+                        }
+                    };
+                    let out = run(i);
+                    results.lock().unwrap_or_else(|e| e.into_inner())[i] = Some(out);
+                    let mut b = board.lock().unwrap_or_else(|e| e.into_inner());
+                    b.1.retain(|h| !hosts[i].contains(h));
+                    drop(b);
+                    turn.notify_all();
+                }
+            });
+        }
+    });
+    results
+        .into_inner()
+        .unwrap_or_else(|e| e.into_inner())
+        .into_iter()
+        .map(|r| r.expect("every job ran"))
+        .collect()
 }
 
 /// Saves what a job-site search brought back, leaving out the jobs the person has and postings
@@ -478,16 +565,17 @@ fn same_company(a: &str, b: &str) -> bool {
     !short.is_empty() && long.windows(short.len()).any(|w| w == short.as_slice())
 }
 
-/// Runs the `finder` agent once with `ja-browse-jobs` and reads `browse-found.json`. The session is
-/// deleted at the end.
+/// Runs the `finder` agent once with `ja-browse-jobs`, starting from `hosts`, and reads what it
+/// wrote to `file` in the app's files. The session is deleted at the end.
 fn browse_session(
     client: &Client,
     model: &ModelRef,
     paths: &Paths,
     prompt: &str,
-    hosts: &[&str],
+    hosts: &[String],
+    file: &str,
 ) -> Result<BrowseFound, String> {
-    let out = paths.app_file("browse-found.json");
+    let out = paths.app_file(file);
     let _ = std::fs::remove_file(&out);
     let session = client.create_session_as(
         "finder",
@@ -539,8 +627,9 @@ pub fn read_pasted(
                 client,
                 model,
                 paths,
-                &format!("Read the posting at {url}."),
-                &[host],
+                &format!("Read the posting at {url}. Write it to `App files/browse-found.json`."),
+                &[(*host).to_owned()],
+                "browse-found.json",
             )?;
             let Some(p) = found.postings.into_iter().next() else {
                 return Ok(());
@@ -634,6 +723,37 @@ pub struct SearchQuery {
     pub sites: Vec<String>,
     /// Anything else the person asked of the search, in words: sites to leave out, pay, hours.
     pub instructions: String,
+    /// How to look in the browser, as `ja-chat` planned it. Empty: one search per site.
+    pub missions: Vec<Mission>,
+}
+
+/// One search in the person's browser: what to find, in words, and the sites it starts from
+/// (ids in [`SITES`], hosts, or links of saved results pages). From there it follows links and
+/// its web search results.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Mission {
+    pub brief: String,
+    pub sites: Vec<String>,
+}
+
+impl Mission {
+    /// The hosts the mission may open by address. With no site named, Google.
+    fn hosts(&self) -> Vec<String> {
+        let mut hosts: Vec<String> = Vec::new();
+        for site in &self.sites {
+            let host = match SITES.iter().find(|(id, _, _)| id == site) {
+                Some((_, _, host)) => (*host).to_owned(),
+                None => page_host(site).unwrap_or_else(|| site.clone()),
+            };
+            if !hosts.contains(&host) {
+                hosts.push(host);
+            }
+        }
+        if hosts.is_empty() {
+            hosts.push("google.com".to_owned());
+        }
+        hosts
+    }
 }
 
 /// What a search came back with: the best scored jobs, best first, and lines for the person.
@@ -1030,6 +1150,15 @@ fn rank(
         .collect()
 }
 
+/// How an Assistant search looks in the browser: the missions `ja-chat` planned, else one search
+/// on each site of [`sites_for`].
+fn missions_for(q: &SearchQuery, profile: &Profile) -> Vec<Mission> {
+    match q.use_sites && !q.missions.is_empty() {
+        true => q.missions.clone(),
+        false => site_missions(&sites_for(q, profile)),
+    }
+}
+
 /// The job sites an Assistant search looks at: the ones the person named, else the usual ones.
 fn sites_for(q: &SearchQuery, profile: &Profile) -> Vec<String> {
     if !q.use_sites {
@@ -1084,15 +1213,15 @@ pub fn run_query(
         notes.extend(board_notes);
     }
 
-    // The job sites search for this query's level and sites, not the profile's.
+    // The browser searches for this query's level and missions, not the profile's.
     let profile = paths.load_profile();
+    let missions = missions_for(q, &profile);
     let profile = Profile {
         seniority: q.seniority.clone(),
-        sites: sites_for(q, &profile),
         ..profile
     };
     let mut from_web = Vec::new();
-    if !profile.sites.is_empty() && !client.stopped() {
+    if !missions.is_empty() && !client.stopped() {
         let mut ask = Vec::new();
         if !q.roles.is_empty() {
             ask.push(format!("roles: {}", q.roles.join(", ")));
@@ -1127,6 +1256,7 @@ pub fn run_query(
             model,
             paths,
             &profile,
+            &missions,
             &mut known,
             &extra,
             Some(q),
@@ -1636,6 +1766,96 @@ mod tests {
         assert_eq!(ask(&["linkedin"], &Profile::default()), ["linkedin"]);
         assert_eq!(ask(&[], &profile), ["indeed", page]);
         assert!(sites_for(&SearchQuery::default(), &profile).is_empty());
+    }
+
+    #[test]
+    fn missions_from_sites_and_plans() {
+        let page = "https://www.reed.co.uk/jobs/nurse-jobs";
+        let sites = site_missions(&["indeed".into(), "glassdoor.com".into(), page.into()]);
+        let briefs: Vec<&str> = sites.iter().map(|m| m.brief.as_str()).collect();
+        assert_eq!(
+            briefs,
+            [
+                "Look for jobs on Indeed.",
+                "Look for jobs on glassdoor.com.",
+                "Read the saved search page https://www.reed.co.uk/jobs/nurse-jobs (site \"reed.co.uk\").",
+            ]
+        );
+        let hosts: Vec<Vec<String>> = sites.iter().map(Mission::hosts).collect();
+        assert_eq!(hosts, [["indeed.com"], ["glassdoor.com"], ["reed.co.uk"]]);
+        assert_eq!(Mission::default().hosts(), ["google.com"]);
+
+        // A planned search is run as planned; without a plan, one search per site.
+        let plan = vec![Mission {
+            brief: "Find US companies that hire engineers from abroad.".into(),
+            sites: vec!["google".into(), "linkedin".into()],
+        }];
+        let q = SearchQuery {
+            use_sites: true,
+            missions: plan.clone(),
+            ..SearchQuery::default()
+        };
+        assert_eq!(missions_for(&q, &Profile::default()), plan);
+        assert_eq!(plan[0].hosts(), ["google.com", "linkedin.com"]);
+        let q = SearchQuery {
+            missions: Vec::new(),
+            ..q
+        };
+        assert_eq!(
+            missions_for(&q, &Profile::default()),
+            site_missions(&["indeed".into()])
+        );
+
+        // The daily run also looks for employers, once there is a role to look for.
+        assert_eq!(employer_mission(&Profile::default()), None);
+        let profile = Profile {
+            target_roles: vec!["Backend Engineer".into()],
+            locations: vec!["Remote".into()],
+            ..Profile::default()
+        };
+        let m = employer_mission(&profile).unwrap();
+        assert!(
+            m.brief.contains("Backend Engineer") && m.brief.contains("in Remote"),
+            "{}",
+            m.brief
+        );
+        assert_eq!(m.hosts(), ["google.com"]);
+    }
+
+    #[test]
+    fn missions_run_together_but_never_two_on_one_site() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let hosts: Vec<Vec<String>> = [
+            &["indeed.com"][..],
+            &["google.com"],
+            &["google.com", "linkedin.com"],
+            &["reed.co.uk"],
+            &["linkedin.com"],
+        ]
+        .iter()
+        .map(|h| h.iter().map(|s| (*s).to_owned()).collect())
+        .collect();
+        let running = Mutex::new(Vec::<usize>::new());
+        let most = AtomicUsize::new(0);
+        let out = run_together(&hosts, 3, &|i| {
+            {
+                let mut now = running.lock().unwrap();
+                for &j in now.iter() {
+                    assert!(
+                        !hosts[i].iter().any(|h| hosts[j].contains(h)),
+                        "{i} and {j} share a site"
+                    );
+                }
+                now.push(i);
+                most.fetch_max(now.len(), Ordering::SeqCst);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            running.lock().unwrap().retain(|&j| j != i);
+            i * 10
+        });
+        assert_eq!(out, [0, 10, 20, 30, 40], "each result in its place");
+        assert_eq!(most.load(Ordering::SeqCst), 3, "three at once");
+        assert!(run_together(&[], 3, &|i| i).is_empty());
     }
 
     /// The finder's choice stands in an Assistant search: these were all dropped for their words.

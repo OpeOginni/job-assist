@@ -135,7 +135,8 @@ fn connected_names(s: &State) -> String {
 
 /// Connect an AI account: "Sign in with ChatGPT" first, and the accounts that take a pasted key
 /// behind a quieter "Other AI accounts". Used by the first-run step and Profile. Providers
-/// already signed in to are left out; a key can be replaced.
+/// already signed in to are left out (Profile adds another account of its own); another key adds
+/// another account.
 pub fn connect(s: &State, t: &Look) -> El {
     let waiting = match &s.sign_in {
         SignIn::Waiting { provider, code } => Some((*provider, code.as_deref())),
@@ -174,6 +175,8 @@ pub fn connect(s: &State, t: &Look) -> El {
             .child(look::hint(
                 if p == "claude-agent" {
                     "Connecting to Claude Code. If your browser opens, sign in to Claude there, then come back."
+                } else if s.connected.iter().any(|c| c == p) {
+                    "In the browser, sign in with the other account (sign out of the first one there if it skips straight through), then come back."
                 } else {
                     "Finish signing in in the browser, then come back."
                 },

@@ -98,6 +98,35 @@ pub const PROVIDERS: &[Provider] = &[
     },
 ];
 
+/// One sign-in to a provider. OpenCode keeps any number per provider and runs on the active one;
+/// signing in or pasting a key again adds another and makes it the active one.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Account {
+    /// OpenCode's credential id.
+    pub id: String,
+    pub provider: String,
+    pub active: bool,
+}
+
+/// The accounts in an `/api/credential` reply from the providers in [`PROVIDERS`], in OpenCode's
+/// order. The secret each one holds is never read.
+fn parse_accounts(list: &Value) -> Vec<Account> {
+    list.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|c| {
+            let provider = c["integrationID"]
+                .as_str()
+                .filter(|p| provider(p).is_some())?;
+            Some(Account {
+                id: c["id"].as_str()?.to_owned(),
+                provider: provider.to_owned(),
+                active: c["active"].as_bool().unwrap_or(false),
+            })
+        })
+        .collect()
+}
+
 /// The API-key accounts shown in Setup and Profile. One OpenCode key connects both Zen and Go.
 pub const KEY_ACCOUNTS: &[(&str, &str)] = &[("openrouter", "OpenRouter"), ("opencode", "OpenCode")];
 
@@ -492,6 +521,22 @@ impl Client {
     }
 
     /// Start a browser sign-in for a provider that has one.
+    /// Every account the person connected, for the providers the app offers.
+    pub fn accounts(&self) -> Result<Vec<Account>, String> {
+        Ok(parse_accounts(&self.get("/api/credential")?))
+    }
+
+    /// Runs what comes next on this account instead of its provider's other ones.
+    pub fn use_account(&self, id: &str) -> Result<(), String> {
+        self.post(&format!("/api/credential/{id}/activate"), json!({}))
+            .map(|_| ())
+    }
+
+    /// Forgets an account: its sign-in or key is deleted from OpenCode.
+    pub fn remove_account(&self, id: &str) -> Result<(), String> {
+        self.delete(&format!("/api/credential/{id}")).map(|_| ())
+    }
+
     pub fn connect_oauth(
         &self,
         provider: &str,
@@ -1086,6 +1131,30 @@ mod tests {
             !e.contains("boom") && !e.contains("/api") && !e.contains("500"),
             "{e}"
         );
+    }
+
+    #[test]
+    fn accounts_of_the_offered_providers_without_their_secrets() {
+        let reply = json!([
+            { "id": "cred_a", "integrationID": "openai", "label": "OpenAI", "active": false, "value": { "type": "oauth" } },
+            { "id": "cred_b", "integrationID": "openai", "label": "OpenAI 2", "active": true, "value": { "type": "oauth" } },
+            { "id": "cred_c", "integrationID": "github-copilot", "label": "GitHub Copilot", "active": true, "value": {} },
+            { "id": "cred_d", "integrationID": "openrouter", "label": "OpenRouter", "active": true, "value": { "type": "key", "key": "sk-or" } }
+        ]);
+        let account = |id: &str, provider: &str, active| Account {
+            id: id.into(),
+            provider: provider.into(),
+            active,
+        };
+        assert_eq!(
+            parse_accounts(&reply),
+            [
+                account("cred_a", "openai", false),
+                account("cred_b", "openai", true),
+                account("cred_d", "openrouter", true),
+            ]
+        );
+        assert!(parse_accounts(&Value::Null).is_empty());
     }
 
     #[test]

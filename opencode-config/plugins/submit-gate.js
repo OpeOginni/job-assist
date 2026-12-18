@@ -2,8 +2,8 @@
 //
 // A second, read-only mode is for looking at job sites: a session whose metadata has `kind: "find"` and a `hosts` list
 // and no jobID may read pages and click through results, and nothing else (DECISIONS.md, section 1a). It starts on those
-// hosts, in tabs it opened, and leaves them only by a link that is on the page: a page that talks the agent into
-// something cannot make it open an address with the person's details in it.
+// hosts, in tabs it opened, and leaves them only by a link that is on the page or in the answer of its own web search:
+// a page that talks the agent into something cannot make it open an address with the person's details in it.
 //
 // The app owns two session metadata keys, set when it creates the applying session and changed only through the
 // server API, which needs the password the app alone holds:
@@ -199,6 +199,15 @@ export default {
 
     // The tabs each looking session opened, by the ids Browse returned.
     const opened = new Map()
+    // The addresses each session's web searches answered with: a looking session may open these too.
+    const searched = new Map()
+    const wasSearched = (sessionID, url) => {
+      try {
+        return isPublic(url) && (searched.get(sessionID)?.has(new URL(url).href) ?? false)
+      } catch {
+        return false
+      }
+    }
 
     // Whether a looking session may read a tab: one it opened, or one on its hosts. Any other tab is the person's own
     // (mail, bank).
@@ -210,7 +219,7 @@ export default {
 
     // Looking at job sites: reading and clicking through results, starting on the session's hosts.
     const decideFind = async (tool, input, hosts, sessionID) => {
-      const where = `Start from ${hosts.join(" or ")}, and reach other sites by a link on the page.`
+      const where = `Start from ${hosts.join(" or ")}, and reach other sites by a link on the page or in your web search results.`
       const ours = (tab) => maySee(tab, hosts, sessionID)
       const notOurs = `This tab is not on a job site you may use. Use the tab you opened. ${where}`
       switch (tool) {
@@ -221,7 +230,7 @@ export default {
         case "scroll":
           return (await ours(input.tab)) || notOurs
         case "tabs": {
-          if (input.url !== undefined && !onHosts(input.url, hosts, true)) return `Open only https addresses on the job sites. ${where}`
+          if (input.url !== undefined && !onHosts(input.url, hosts, true) && !wasSearched(sessionID, input.url)) return `Open only https addresses on the job sites. ${where}`
           const action = input.action ?? "list"
           if (action === "list" || action === "new") return true
           if (action === "close") {
@@ -238,7 +247,7 @@ export default {
           if (input.tab !== undefined && !(await ours(input.tab))) return notOurs
           if (action === "back" || action === "forward") return "Open the results page by its address instead."
           if (action === "reload" && input.tab !== undefined) return true
-          if (action === "goto" && onHosts(input.url, hosts, true)) return true
+          if (action === "goto" && (onHosts(input.url, hosts, true) || wasSearched(sessionID, input.url))) return true
           if (action === "goto" && input.tab !== undefined && isPublic(input.url)) {
             const expression = `[...document.links].some((a) => a.href === ${JSON.stringify(new URL(input.url).href)})`
             if ((await evaluate({ tab: input.tab, expression })) === true) return true
@@ -476,6 +485,19 @@ export default {
     })
 
     await ctx.tool.hook("execute.after", async (event) => {
+      // A web search's answer: its https addresses may be opened by the session that searched.
+      if (event.tool === "websearch" && event.status === "completed") {
+        const text = JSON.stringify(event.result ?? "")
+        const urls = searched.get(event.sessionID) ?? new Set()
+        for (const match of text.match(/https:\/\/[^\s"'<>\\\]\[(){}`]+/g) ?? []) {
+          try {
+            urls.add(new URL(match.replace(/[.,;:!?]+$/, "")).href)
+          } catch {}
+        }
+        searched.set(event.sessionID, urls)
+        log({ sessionID: event.sessionID, tool: "websearch", addresses: urls.size })
+        return
+      }
       // `navigate` without a tab, and `tabs` new, open one and name it in their answer.
       if (event.status === "completed" && (event.tool === "browse_tabs" ? event.input?.action === "new" : event.tool === "browse_navigate" && event.input?.tab === undefined)) {
         const text = (event.result?.content ?? []).map((c) => c?.text ?? "").join("\n")

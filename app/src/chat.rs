@@ -73,6 +73,29 @@ pub fn save(paths: &Paths, chat: &ChatFile) -> Result<(), String> {
 struct Settings {
     provider: Option<String>,
     model: Option<String>,
+    /// Models picked before, the latest first.
+    recent: Vec<SavedModel>,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+struct SavedModel {
+    provider: String,
+    model: String,
+}
+
+/// How many models the model menu keeps under "Recent".
+const RECENT: usize = 3;
+
+/// The models picked before the current one, the latest first.
+pub fn recent_models(paths: &Paths) -> Vec<ModelRef> {
+    read_json::<Settings>(&paths.app_file("settings.json"))
+        .map(|s| {
+            s.recent
+                .into_iter()
+                .map(|m| ModelRef::new(&m.provider, &m.model))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 fn saved_model(paths: &Paths) -> Option<ModelRef> {
@@ -140,13 +163,72 @@ pub fn newest_models(models: Vec<(ModelRef, String)>) -> Vec<(ModelRef, String)>
 /// The person picked a model: used for everything the assistant does from now on, and kept.
 pub fn set_model(s: &mut State, model: &ModelRef) {
     s.model_menu = false;
-    s.model = Some(model.clone());
-    if let Err(e) = write_json(
-        &s.paths.app_file("settings.json"),
-        &json!({ "provider": model.provider, "model": model.id }),
-    ) {
+    s.model_search = TextEdit::default();
+    if let Some(before) = s.model.replace(model.clone()).filter(|m| m != model) {
+        s.recent_models.retain(|m| m != &before);
+        s.recent_models.insert(0, before);
+    }
+    s.recent_models.retain(|m| m != model);
+    s.recent_models.truncate(RECENT);
+    let settings = Settings {
+        provider: Some(model.provider.clone()),
+        model: Some(model.id.clone()),
+        recent: s
+            .recent_models
+            .iter()
+            .map(|m| SavedModel {
+                provider: m.provider.clone(),
+                model: m.id.clone(),
+            })
+            .collect(),
+    };
+    if let Err(e) = write_json(&s.paths.app_file("settings.json"), &settings) {
         eprintln!("Could not save the model: {e}");
     }
+}
+
+/// The person removed one of a provider's accounts that is not in use. Gone from the list at once.
+pub fn remove_account(s: &mut State, id: &str) {
+    if !s.accounts.iter().any(|a| a.id == id && !a.active) {
+        return;
+    }
+    s.accounts.retain(|a| a.id != id);
+    let (Some(client), Some(handle)) = (s.client(), s.handle.clone()) else {
+        return;
+    };
+    let (paths, id) = (s.paths.clone(), id.to_owned());
+    std::thread::spawn(move || {
+        if let Err(e) = client.remove_account(&id) {
+            handle.update(move |s, _| s.error = Some(e));
+        }
+        state::refresh_sign_in(&client, &handle, &paths);
+    });
+}
+
+/// The person chose which of a provider's accounts runs the assistant. Shown at once; what the
+/// account offers is read again once OpenCode has switched.
+pub fn use_account(s: &mut State, id: &str) {
+    let Some(provider) = s
+        .accounts
+        .iter()
+        .find(|a| a.id == id)
+        .map(|a| a.provider.clone())
+    else {
+        return;
+    };
+    for a in s.accounts.iter_mut().filter(|a| a.provider == provider) {
+        a.active = a.id == id;
+    }
+    let (Some(client), Some(handle)) = (s.client(), s.handle.clone()) else {
+        return;
+    };
+    let (paths, id) = (s.paths.clone(), id.to_owned());
+    std::thread::spawn(move || {
+        if let Err(e) = client.use_account(&id) {
+            handle.update(move |s, _| s.error = Some(e));
+        }
+        state::refresh_sign_in(&client, &handle, &paths);
+    });
 }
 
 /// A model's name for the person: as its provider names it, else made readable from its id.
@@ -278,20 +360,37 @@ fn is_local(url: &str) -> bool {
     }
 }
 
+/// The job sites in a list as `ja-chat` names them, each once, none on this computer or the local
+/// network, at most [`MAX_SITES`].
+fn named_sites(list: &Value) -> Vec<String> {
+    let mut sites: Vec<String> = Vec::new();
+    for site in strings(list).iter().filter_map(|s| find::site_named(s)) {
+        if !sites.contains(&site) && !is_local(&format!("https://{site}")) {
+            sites.push(site);
+        }
+    }
+    sites.truncate(MAX_SITES);
+    sites
+}
+
 impl Action {
     fn from_value(a: &Value) -> Action {
         match a["kind"].as_str().unwrap_or_default() {
             "search" => {
-                let mut sites: Vec<String> = Vec::new();
-                for site in strings(&a["sites"])
-                    .iter()
-                    .filter_map(|s| find::site_named(s))
-                {
-                    if !sites.contains(&site) && !is_local(&format!("https://{site}")) {
-                        sites.push(site);
-                    }
-                }
-                sites.truncate(MAX_SITES);
+                let sites = named_sites(&a["sites"]);
+                let missions: Vec<find::Mission> = a["missions"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|m| {
+                        let brief = text_of(&m["brief"])?;
+                        Some(find::Mission {
+                            brief,
+                            sites: named_sites(&m["sites"]),
+                        })
+                    })
+                    .take(find::MAX_MISSIONS)
+                    .collect();
                 Action::Search(SearchQuery {
                     limit: a["limit"].as_u64().map_or(10, |n| n.clamp(1, 20) as usize),
                     roles: strings(&a["roles"]),
@@ -301,9 +400,12 @@ impl Action {
                     seniority: text_of(&a["seniority"]).unwrap_or_default(),
                     avoid: strings(&a["avoid"]),
                     instructions: text_of(&a["instructions"]).unwrap_or_default(),
-                    // A named site is always searched.
-                    use_sites: !sites.is_empty() || a["use_sites"].as_bool().unwrap_or(true),
+                    // A named site or a planned mission is always searched.
+                    use_sites: !sites.is_empty()
+                        || !missions.is_empty()
+                        || a["use_sites"].as_bool().unwrap_or(true),
                     sites,
+                    missions,
                 })
             }
             "check_urls" => Action::CheckUrls(check_list(strings(&a["urls"]))),
@@ -1028,6 +1130,33 @@ mod tests {
     }
 
     #[test]
+    fn picked_models_are_kept_as_recent() {
+        let mut s = State::open(temp_paths(), None);
+        let m = |id: &str| ModelRef::parse(id);
+        s.model = Some(m("gpt-6.2-sol"));
+        for id in [
+            "openrouter/a",
+            "opencode-go/b",
+            "gpt-6.2-sol",
+            "openrouter/a",
+            "opencode/c",
+        ] {
+            set_model(&mut s, &m(id));
+        }
+        // The latest first, never the one in use, at most three.
+        assert_eq!(
+            s.recent_models,
+            [m("openrouter/a"), m("gpt-6.2-sol"), m("opencode-go/b")]
+        );
+        assert_eq!(
+            recent_models(&s.paths),
+            s.recent_models,
+            "kept in settings.json"
+        );
+        assert_eq!(saved_model(&s.paths), Some(m("opencode/c")));
+    }
+
+    #[test]
     fn parses_search() {
         let file = r#"{"reply":"Looking now.","action":{"kind":"search","limit":50,"keywords":["SQL"],"roles":["Data Analyst"],"locations":["London"],"companies":["Monzo","Wise"],"seniority":"junior","avoid":["sales"],"instructions":"Full time only.","use_sites":false}}"#;
         let (reply, action) = parse_action(Some(file), "");
@@ -1045,6 +1174,7 @@ mod tests {
                 instructions: "Full time only.".into(),
                 use_sites: false,
                 sites: Vec::new(),
+                missions: Vec::new(),
             })
         );
         let (_, action) = parse_action(
@@ -1065,6 +1195,28 @@ mod tests {
         let (_, action) = parse_action(Some(r#"{"reply":"x","action":{"kind":"search"}}"#), "");
         let Action::Search(q) = action else { panic!() };
         assert_eq!(q.limit, 10);
+        // Missions are searched even when the search says not to use sites; one without a brief is dropped.
+        let (_, action) = parse_action(
+            Some(
+                r#"{"reply":"x","action":{"kind":"search","use_sites":false,"missions":[{"brief":"Find employers that sponsor visas and read their careers pages.","sites":["Google","192.168.1.1"]},{"sites":["indeed"]},{"brief":"LinkedIn, remote only.","sites":["linkedin.com"]}]}}"#,
+            ),
+            "",
+        );
+        let Action::Search(q) = action else { panic!() };
+        assert!(q.use_sites);
+        assert_eq!(
+            q.missions,
+            [
+                find::Mission {
+                    brief: "Find employers that sponsor visas and read their careers pages.".into(),
+                    sites: vec!["google".into()],
+                },
+                find::Mission {
+                    brief: "LinkedIn, remote only.".into(),
+                    sites: vec!["linkedin".into()],
+                },
+            ]
+        );
     }
 
     #[test]
