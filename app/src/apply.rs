@@ -135,7 +135,7 @@ pub fn read_application(dir: &Path) -> Result<Application, String> {
 pub fn already_sent(paths: &Paths, job_id: &str) -> bool {
     paths
         .load_job(job_id)
-        .is_ok_and(|job| job.status == Status::Sent)
+        .is_ok_and(|job| job.status == Status::Sent || job.marked_applied())
         || read_json::<Application>(&paths.job_dir(job_id).join("application.json"))
             .is_ok_and(|app| app.state == "submitted")
 }
@@ -152,6 +152,7 @@ fn refuse_sent(s: &mut State, job_id: &str) -> bool {
 /// Whether the job can be filled now: checked documents, not sent, nothing running.
 pub fn can_fill(s: &State, job: &crate::store::Job) -> bool {
     job.status != Status::Sent
+        && !job.marked_applied()
         && s.run_for(&job.id).is_none()
         && !shown(s, &job.id).is_some_and(|a| a.state == "submitted")
         && has_documents(&s.paths.job_dir(&job.id))
@@ -165,9 +166,55 @@ pub fn shown<'a>(s: &'a State, job_id: &str) -> Option<&'a Application> {
         .map(|a| &a.app)
 }
 
-/// Starts filling the job's application form in the person's browser.
+/// Resolve the destination before asking permission to share documents.
 pub fn start_fill(s: &mut State, job_id: &str) {
     if s.run_for(job_id).is_some() || refuse_sent(s, job_id) {
+        return;
+    }
+    if !has_documents(&s.paths.job_dir(job_id)) {
+        s.error = Some("Prepare your CV and cover letter for this job first.".into());
+        return;
+    }
+    let (Some(client), Some(handle), Some(model)) = (s.client(), s.handle.clone(), s.model.clone())
+    else {
+        s.error = Some(crate::state::not_ready(s));
+        return;
+    };
+    let paths = s.paths.clone();
+    let id = job_id.to_owned();
+    let held = s.per_job_mut(&id);
+    held.run = Some(Run::new("Finding the application form"));
+    held.apply_failed = None;
+    held.pending_form = None;
+    std::thread::spawn(move || {
+        let result = paths
+            .load_job(&id)
+            .and_then(|job| crate::find::application_address(&client, &model, &paths, &job));
+        handle.update(move |s, _| {
+            let Some(held) = s.per_job.get_mut(&id) else {
+                return;
+            };
+            held.run = None;
+            match result {
+                Ok(url) if crate::find::watchable(&url) => held.pending_form = Some(url),
+                other => {
+                    let problem = other.err().unwrap_or_else(|| {
+                        "I couldn't confirm a public application link. Open the posting to apply yourself.".into()
+                    });
+                    held.apply_failed = Some(Failed { problem, extension: false, step: Step::Fill });
+                }
+            }
+            s.reload_jobs();
+        });
+    });
+}
+
+pub fn confirm_fill(s: &mut State, job_id: &str, url: &str) {
+    if s.run_for(job_id).is_some()
+        || refuse_sent(s, job_id)
+        || s.per_job_mut(job_id).pending_form.as_deref() != Some(url)
+        || !crate::find::watchable(url)
+    {
         return;
     }
     if !has_documents(&s.paths.job_dir(job_id)) {
@@ -285,6 +332,11 @@ fn start(s: &mut State, job_id: &str, step: Step) {
         status: step.status().into(),
     });
     job.step = Some(step.status());
+    let target = if step == Step::Fill {
+        job.pending_form.take().expect("confirmed form")
+    } else {
+        session
+    };
     let (id, on_run) = (job_id.to_owned(), handle.clone());
     // Questions from the conversation show in the job.
     let on_session = Box::new(move |sid: String| {
@@ -299,7 +351,7 @@ fn start(s: &mut State, job_id: &str, step: Step) {
         on_session,
     };
     std::thread::spawn(move || {
-        let result = work.run(step, &session);
+        let result = work.run(step, &target);
         let id = work.id.clone();
         handle.update(move |s, _| finish(s, &id, step, result));
     });
@@ -383,11 +435,11 @@ struct Work {
 }
 
 impl Work {
-    fn run(&self, step: Step, session: &str) -> Outcome {
+    fn run(&self, step: Step, target: &str) -> Outcome {
         match step {
-            Step::Fill => self.fill(),
-            Step::HandOver => self.hand_over(session),
-            Step::Submit => self.submit(session),
+            Step::Fill => self.fill(target),
+            Step::HandOver => self.hand_over(target),
+            Step::Submit => self.submit(target),
         }
     }
 
@@ -399,17 +451,9 @@ impl Work {
         !self.dir().join("job.json").is_file()
     }
 
-    fn fill(&self) -> Outcome {
+    fn fill(&self, url: &str) -> Outcome {
         connected()?;
         let job = self.paths.load_job(&self.id).map_err(|_| gone())?;
-        let address = if job.apply_url.trim().is_empty() {
-            &job.url
-        } else {
-            &job.apply_url
-        };
-        let Some(url) = crate::state::job_url(address) else {
-            return Err(("This job has no link to an application form.".into(), false));
-        };
         let fail = |e: String| (e, false);
         let session = self
             .client
@@ -1403,7 +1447,7 @@ mod real_apply {
         let mut s = State::open(paths.clone(), None);
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             // A form with a legal tick-box: filled, the tick-box left for the person, never sent.
-            let filled = work("single").run(Step::Fill, "");
+            let filled = work("single").run(Step::Fill, &format!("{}/single", forms.url));
             println!("single: {filled:?}");
             let app = filled.clone().unwrap();
             finish(&mut s, "single", Step::Fill, filled);
@@ -1429,7 +1473,7 @@ mod real_apply {
             );
 
             // A clean form: filled, then "Submit it for me" sends it once.
-            let filled = work("clean").run(Step::Fill, "");
+            let filled = work("clean").run(Step::Fill, &format!("{}/clean", forms.url));
             println!("clean: {filled:?}");
             let app = filled.clone().unwrap();
             finish(&mut s, "clean", Step::Fill, filled);
@@ -1530,7 +1574,7 @@ mod real_apply {
                 id: "account".into(),
                 on_session: Box::new(|s| println!("session {s}")),
             }
-            .run(Step::Fill, "");
+            .run(Step::Fill, &format!("{}/account", forms.url));
             println!("account: {filled:?}");
             finish(&mut s, "account", Step::Fill, filled.clone());
             let list = logins.list().unwrap();

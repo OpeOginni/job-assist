@@ -14,7 +14,7 @@ const FAKE_DEADBOLT = fileURLToPath(new URL("./fake-deadbolt.mjs", import.meta.u
 chmodSync(FAKE, 0o755)
 chmodSync(FAKE_DEADBOLT, 0o755)
 
-const RESULTS = "https://www.linkedin.com/jobs/search/?keywords=Data%20Analyst"
+const RESULTS = "https://www.jobboard.example/jobs/search/?keywords=Data%20Analyst"
 const APPLY = "https://acme.example/apply"
 const button = (text, attrs = {}) => ({ tag: "button", text, attrs: { type: "button", ...attrs } })
 const PAGES = {
@@ -24,7 +24,7 @@ const PAGES = {
     elements: {
       // Clicks a search needs.
       title: { tag: "a", text: "Data Analyst", attrs: { href: "/jobs/view/123/" } },
-      company: { tag: "a", text: "Acme", attrs: { href: "https://www.linkedin.com/company/acme/" } },
+      company: { tag: "a", text: "Acme", attrs: { href: "https://www.jobboard.example/company/acme/" } },
       card: button("Data Analyst at Testco"),
       page2: button("2", { "aria-label": "Page 2" }),
       next: button("Next", { "aria-label": "View next page" }),
@@ -46,7 +46,7 @@ const PAGES = {
       script: { tag: "a", text: "More", attrs: { href: "javascript:void(0)" } },
       inner: { tag: "span", text: "Read more", anchor: { href: "https://evil.example/x" } },
       local: { tag: "a", text: "Router", attrs: { href: "https://192.168.0.1/" } },
-      plain: { tag: "a", text: "Data Analyst", attrs: { href: "http://www.linkedin.com/jobs/view/123/" } },
+      plain: { tag: "a", text: "Data Analyst", attrs: { href: "http://www.jobboard.example/jobs/view/123/" } },
     },
   },
   2: { url: "https://mail.google.com/mail/u/0/#inbox", elements: { inbox: { tag: "a", text: "Inbox", attrs: { href: "#inbox" } } } },
@@ -91,14 +91,14 @@ const PAGES = {
     },
   },
   13: {
-    url: "https://uk.indeed.com/jobs",
+    url: "https://uk.jobboard.example/jobs",
     elements: {
       reject: { tag: "button", text: "Reject all", attrs: { type: "submit" }, form: true },
       accept: { tag: "button", text: "Accept all", attrs: { type: "submit" }, form: true },
       mixed: { tag: "button", text: "Reject all", attrs: { type: "submit", title: "Submit application" }, form: true },
     },
   },
-  12: { url: "https://uk.indeed.com/viewjob?jk=1", text: "  Data   Analyst \n\n \n You will write SQL. " },
+  12: { url: "https://uk.jobboard.example/viewjob?jk=1", text: "  Data   Analyst \n\n \n You will write SQL. " },
   // The application site's sign-in page on another host of the same site.
   8: { url: "https://login.acme.example/session", elements: { pw: { tag: "input", attrs: { type: "password" }, form: "password" } } },
   9: { url: "https://www.acme.example/login", elements: { pw: { tag: "input", attrs: { type: "password" }, form: "password" } } },
@@ -109,6 +109,9 @@ const PAGES = {
   4: { url: APPLY.replace("https:", "http:"), elements: {} },
   // A password manager's popup covers the page: on the application's site, and on the person's own tab.
   14: { url: APPLY, covered: true, elements: { next: { tag: "button", text: "Next", attrs: { type: "submit" }, form: true } } },
+  // LinkedIn, open in the person's own tab or reached by a link.
+  16: { url: "https://www.linkedin.com/jobs/view/1/", text: "Data Analyst", elements: { next: button("Next", { "aria-label": "View next page" }) } },
+  17: { url: "https://company.com/jobs", elements: { lead: { tag: "a", text: "Data Analyst on LinkedIn", attrs: { href: "https://uk.linkedin.com/jobs/view/1" } } } },
   15: { url: "https://mail.google.com/mail/u/0/#inbox", covered: true, elements: {} },
 }
 
@@ -135,8 +138,9 @@ await gate.setup({
   tool: { hook: async (name, f) => (hooks[name] = f), transform: async (f) => f({ add: (tool) => (tools[tool.name] = tool) }) },
 })
 const SESSIONS = {
-  find: { metadata: { kind: "find", hosts: ["linkedin.com", "indeed.com"] }, location: { directory: dir } },
-  find2: { metadata: { kind: "find", hosts: ["linkedin.com"] }, location: { directory: dir } },
+  find: { metadata: { kind: "find", hosts: ["jobboard.example", "indeed.com"] }, location: { directory: dir } },
+  web: { metadata: { kind: "find", hosts: [] }, location: { directory: dir } },
+  find2: { metadata: { kind: "find", hosts: ["jobboard.example"] }, location: { directory: dir } },
   none: { metadata: {}, location: { directory: dir } },
   applyA: { metadata: { jobID: JOB, applyUrl: APPLY, company: "Acme · Ltd\n", role: "Data Analyst", submitAllowed: false }, location: { directory: dir } },
 }
@@ -169,9 +173,15 @@ test("reading stays in tabs on the job sites", async () => {
   await refused("snapshot", {})
 })
 
-test("only the job sites' own tabs can be closed", async () => {
-  await allowed("tabs", { action: "close", tab: 1 })
-  await allowed("tabs", { action: "close", tab: "blank" })
+test("a search closes only the tabs it opened", async () => {
+  await refused("tabs", { action: "close", tab: 1 })
+  await refused("tabs", { action: "close", tab: "blank" })
+  const input = { action: "close", tab: 44 }
+  await hooks["execute.after"]({ tool: "browse_tabs", input: { action: "new" }, sessionID: "find", status: "completed", result: { content: [{ text: '{"tab":44}' }] } })
+  await allowed("tabs", input)
+  assert.notEqual(await verdict("tabs", input, "find2"), true)
+  await hooks["execute.after"]({ tool: "browse_tabs", input, sessionID: "find", status: "completed" })
+  await refused("tabs", input)
   await refused("tabs", { action: "close", tab: 2 })
   await refused("tabs", { action: "close", tabs: [1, 2] })
   await refused("tabs", { action: "close", group: "anything" })
@@ -182,14 +192,15 @@ test("only the job sites' own tabs can be closed", async () => {
 test("every tabs call with an address is checked", async () => {
   await refused("tabs", { url: "https://evil.example" }, /https addresses on the job sites/)
   await refused("tabs", { action: "list", url: "https://evil.example" })
-  await refused("tabs", { action: "new", url: "http://www.linkedin.com/jobs" })
-  await allowed("tabs", { action: "new", url: "https://uk.indeed.com/jobs?q=x" })
+  await refused("tabs", { action: "new", url: "http://www.jobboard.example/jobs" })
+  await allowed("tabs", { action: "new", url: "https://uk.jobboard.example/jobs?q=x" })
+  await refused("tabs", { action: "new", url: "https://uk.indeed.com/jobs?q=x" })
   await allowed("tabs", { action: "new" })
 })
 
 test("navigating cannot leave the job sites", async () => {
   await allowed("navigate", { url: RESULTS })
-  await allowed("navigate", { tab: 1, url: "https://www.linkedin.com/jobs/view/1/" })
+  await allowed("navigate", { tab: 1, url: "https://www.jobboard.example/jobs/view/1/" })
   await allowed("navigate", { tab: "blank", url: RESULTS })
   await allowed("navigate", { tab: 1, action: "reload" })
   await refused("navigate", { tab: 1, action: "back" })
@@ -239,6 +250,37 @@ test("a looking session may open the addresses its own web search answered with"
   // A failed search adds nothing.
   await hooks["execute.after"]({ tool: "websearch", sessionID: "find2", id: "t", status: "error", result: { output: CAREERS } })
   assert.notEqual(await verdict("navigate", { url: CAREERS }, "find2"), true)
+})
+
+test("a search can start from web search alone", async () => {
+  const web = (tool, input) => verdict(tool, input, "web")
+  const CAREERS = "https://jobs.northwind.example/nurse"
+  assert.match(await web("navigate", { url: CAREERS }), /Start from web search/)
+  const found = `${CAREERS} https://www.linkedin.com/jobs/view/1/`
+  await hooks["execute.after"]({ tool: "websearch", sessionID: "web", id: "w", status: "completed", result: { output: found } })
+  assert.equal(await web("navigate", { url: CAREERS }), true)
+  assert.match(await web("snapshot", { tab: 2 }), /not on a job site/)
+})
+
+test("LinkedIn stays closed, however it is reached", async () => {
+  const web = (tool, input) => verdict(tool, input, "web")
+  const LINK = "https://www.linkedin.com/jobs/view/1/"
+  // Even when web search answered with it, or it is a start site.
+  assert.match(await web("navigate", { url: LINK }), /Use web search/)
+  assert.match(await web("tabs", { action: "new", url: "https://lnkd.in/abc" }), /Use web search/)
+  SESSIONS.asked = { metadata: { kind: "find", hosts: ["linkedin.com"] }, location: { directory: dir } }
+  assert.match(await verdict("navigate", { url: LINK }, "asked"), /Use web search/)
+  // By a link, or in a tab the agent opened.
+  for (const tab of [16, 17])
+    await hooks["execute.after"]({ tool: "browse_navigate", input: { url: "x" }, sessionID: "web", id: "o", status: "completed", result: { content: [{ type: "text", text: `{ "tab": ${tab} }` }] } })
+  assert.equal(await web("snapshot", { tab: 17 }), true)
+  assert.match(await web("click", { tab: 17, ref: "lead" }), /Use web search/)
+  assert.match(await web("snapshot", { tab: 16 }), /not on a job site/)
+  await assert.rejects(tools.page_text.execute({ tab: 16 }, { sessionID: "web" }), /not on a job site/)
+  const fetch = (url) => hooks["execute.before"]({ tool: "webfetch", input: { url }, sessionID: "none", id: "f" })
+  for (const url of [LINK, "https://www.indeed.com/viewjob?jk=1", "https://www.google.com/search?q=jobs"])
+    await assert.rejects(fetch(url), /Use web search/)
+  await fetch("https://company.com/careers")
 })
 
 test("a page's whole text is read only in the agent's own tabs", async () => {

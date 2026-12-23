@@ -460,7 +460,7 @@ pub fn extension_notice(s: &State, t: &Look) -> El {
         )
     } else {
         (
-            "Search Indeed and other job sites",
+            "Search employers' own sites and job boards",
             "In your own Chrome. The app only reads there.",
         )
     };

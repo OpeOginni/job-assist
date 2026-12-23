@@ -635,7 +635,7 @@ fn employers(s: &State, t: &Look) -> El {
 }
 
 /// The results pages the person saved from job sites, a box for another, and how the sites are
-/// searched. Indeed is always searched.
+/// searched. Employers' own sites are always searched.
 fn sites(s: &State, t: &Look) -> El {
     const NAME: &str = "Job sites to watch";
     let pages: Vec<(&String, String)> = s
@@ -652,8 +652,8 @@ fn sites(s: &State, t: &Look) -> El {
         look::tag(&host, false, Some(remove), t).help(link.clone())
     });
     let typed = s.site_link.text.trim();
-    let linkedin = find::only_when_asked(typed);
-    let usable = find::page_host(typed).is_some() && !linkedin;
+    let asked = find::only_when_asked(typed);
+    let usable = find::watchable(typed);
     let add = look::secondary("Add", On::Sheet)
         .icon(&icons::PLUS)
         .build(t)
@@ -667,7 +667,7 @@ fn sites(s: &State, t: &Look) -> El {
                 .w_full()
                 .gap(6.0)
                 .flex_wrap()
-                .child(look::tag("Indeed", false, None, t))
+                .child(look::tag("Employers' own sites", false, None, t))
                 .children(kept)
                 .children(more),
         )
@@ -700,16 +700,16 @@ fn sites(s: &State, t: &Look) -> El {
                 Tone::Caution,
                 false,
                 &icons::CIRCLE_ALERT,
-                if linkedin {
-                    "LinkedIn can't be searched every day. Ask the Assistant instead."
+                if asked {
+                    "Ask the Assistant to find jobs from this site."
                 } else {
-                    "Paste the whole link, starting with https://"
+                    "Paste a public search link starting with https://"
                 },
                 t,
             )
         }))
         .child(look::hint(
-            "The app only reads these sites; it never applies or messages anyone there. LinkedIn is searched only when you ask the Assistant, because it doesn't allow this and can restrict accounts.",
+            "Save a search with your filters. The assistant checks it daily alongside employers' own sites.",
             t,
         ))
 }

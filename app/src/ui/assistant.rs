@@ -169,7 +169,9 @@ fn empty(s: &State, t: &Look) -> El {
             "The assistant is starting up. Once it is ready, ask it anything about your search."
         }
         (Phase::Ready, false) => "Connect an AI account, then ask it anything about your search.",
-        _ => "It searches employers' job boards and Indeed, and checks each job against your CV.",
+        _ => {
+            "It finds employers near you, reads the jobs on their own sites, and checks each one against your CV."
+        }
     };
     col()
         .key("assistant-empty")

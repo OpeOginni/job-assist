@@ -361,9 +361,6 @@ fn text_of(v: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// Shown before a search of LinkedIn, which only happens when the person asks for it.
-const LINKEDIN_WARNING: &str = "LinkedIn doesn't allow apps to search it for you, and it can restrict your account. The search stops if LinkedIn asks for a check. Press Stop if you would rather look there yourself.";
-
 /// How many job sites one search visits.
 const MAX_SITES: usize = 5;
 /// How many links one message can add.
@@ -395,7 +392,7 @@ fn check_list(urls: Vec<String>) -> Vec<String> {
 }
 
 /// Whether a link points at this computer or a private or link-local network.
-pub(crate) fn is_local(url: &str) -> bool {
+fn is_local(url: &str) -> bool {
     let Ok(u) = url::Url::parse(url) else {
         return true;
     };
@@ -426,7 +423,7 @@ pub(crate) fn is_local(url: &str) -> bool {
 fn named_sites(list: &Value) -> Vec<String> {
     let mut sites: Vec<String> = Vec::new();
     for site in strings(list).iter().filter_map(|s| find::site_named(s)) {
-        if !sites.contains(&site) && !is_local(&format!("https://{site}")) {
+        if !sites.contains(&site) {
             sites.push(site);
         }
     }
@@ -669,8 +666,6 @@ pub fn send(s: &mut State, text: String) {
             }),
             Ok(turn) => {
                 let made = files::changed(&paths, &before);
-                let warn = matches!(&turn.action, Action::Search(q) if q.on_linkedin())
-                    .then(|| LINKEDIN_WARNING.to_owned());
                 tell(&handle, &client, move |s| {
                     s.chat_session = Some(turn.session);
                     // The reply replaces what streamed in while it was written.
@@ -705,7 +700,6 @@ pub fn send(s: &mut State, text: String) {
                         && made.is_empty()
                         && suggest.is_none()
                         && remembered.is_empty()
-                        && warn.is_none()
                     {
                         s.save_chat();
                     } else {
@@ -713,7 +707,7 @@ pub fn send(s: &mut State, text: String) {
                             files: made,
                             profile: suggest,
                             remembered,
-                            notes: notes.into_iter().chain(warn).collect(),
+                            notes: notes.into_iter().collect(),
                             ..ChatMessage::assistant(turn.reply)
                         });
                     }
@@ -965,7 +959,7 @@ fn act(
             let q = with_profile(q, &paths.load_profile());
             if q.companies.is_empty() && !q.use_sites {
                 tell(handle, client, |s| {
-                    s.chat_say(ChatMessage::assistant("Name a few companies, or ask me to look on Indeed, so I know where to look."));
+                    s.chat_say(ChatMessage::assistant("Name a few companies, or say what kind of work you want, so I know where to look."));
                     finish(s);
                 });
                 return;
@@ -990,6 +984,7 @@ fn act(
                     return;
                 }
                 let text = match (outcome.job_ids.len(), outcome.found) {
+                    (0, _) if !outcome.leads.is_empty() => "I found links that need checking. Open a job and paste its description so I can check your fit.".to_owned(),
                     (0, 0) if !outcome.looked => "I could not look for new jobs this time, and none of your saved jobs match.".to_owned(),
                     (0, 0) => "I found no new jobs that fit, and none of your saved jobs match.".to_owned(),
                     (0, _) => "I found some jobs, but none could be checked against your CV. Try again in a moment.".to_owned(),
@@ -1001,7 +996,8 @@ fn act(
                     (1, _) => "Here is the best fit I found.".to_owned(),
                     (n, _) => format!("Here are the best {n} I found, best fit first."),
                 };
-                s.chat_say(ChatMessage { job_ids: outcome.job_ids, notes: outcome.notes, ..ChatMessage::assistant(text) });
+                let job_ids = if outcome.job_ids.is_empty() { outcome.leads } else { outcome.job_ids };
+                s.chat_say(ChatMessage { job_ids, notes: outcome.notes, ..ChatMessage::assistant(text) });
                 finish(s);
             });
         }
@@ -1954,18 +1950,19 @@ mod tests {
     }
 
     #[test]
-    fn a_search_on_linkedin_warns_first() {
-        let on = |action: &str| {
-            let file = format!(r#"{{"reply":"x","action":{action}}}"#);
-            let (_, action) = parse_action(Some(&file), "");
-            matches!(action, Action::Search(q) if q.on_linkedin())
-        };
-        assert!(on(r#"{"kind":"search","sites":["linkedin.com"]}"#));
-        assert!(on(
-            r#"{"kind":"search","missions":[{"brief":"Remote.","sites":["google.com","LinkedIn"]}]}"#
-        ));
-        assert!(!on(r#"{"kind":"search","sites":["indeed.com"]}"#));
-        assert!(!on(r#"{"kind":"search"}"#));
+    fn custom_search_links_keep_filters() {
+        let link = "https://jobs.example.org/Search?city=Leeds&role=RN";
+        assert_eq!(
+            named_sites(&json!([
+                link,
+                link,
+                "https://127.0.0.1/jobs",
+                "https://office.local/jobs",
+                "https://user:pass@jobs.example.org",
+                "Indeed"
+            ])),
+            [link, "indeed"]
+        );
     }
 
     #[test]
@@ -1976,7 +1973,7 @@ mod tests {
             "Looking at jobs at Kuda",
             "Reading Kuda's Data Analyst posting",
             "Reading postings for your keywords (2 of 9)",
-            "Looking on Indeed and Reed in your browser. This is slow on purpose.",
+            "Looking on Jobberman and Reed in your browser.",
             "Checking jobs 1 to 3 of 8 against your CV",
             "Checking jobs 4 to 6 of 8 against your CV",
         ] {
@@ -1990,7 +1987,7 @@ mod tests {
             [
                 "Looked at employers' own job boards",
                 "Read the postings",
-                "Looked on Indeed and Reed in your browser",
+                "Looked on Jobberman and Reed in your browser",
                 "Checked them against your CV"
             ]
         );

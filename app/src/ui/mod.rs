@@ -814,6 +814,50 @@ mod tests {
         }
     }
 
+    #[test]
+    fn application_destination_can_be_declined() {
+        let (mut rt, root) = open_at("confirm-fill", (820.0, 540.0));
+        assert!(rect(&rt, "confirm-fill").is_some());
+        assert!(rect(&rt, "inspect-form").is_some());
+        crate::apply::confirm_fill(&mut rt.state, "g1", "https://other.example/jobs/123");
+        assert!(rt.state.error.is_none());
+        assert_eq!(rt.state.running(), 0);
+        click(&mut rt, "cancel-fill");
+        assert!(rt.state.per_job["g1"].pending_form.is_none());
+        assert_eq!(rt.state.running(), 0);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn manual_application_records_only_the_persons_status() {
+        let (mut rt, root) = open_at("apply-myself", (820.0, 540.0));
+        let job = rt.state.selected_job().unwrap().0.clone();
+        rt.state.paths.save_job(&job).unwrap();
+        assert!(rect(&rt, "manual-documents").is_some());
+        assert!(rect(&rt, "approve-submit").is_none());
+        click(&mut rt, "mark-applied");
+        assert_eq!(
+            rt.state.paths.load_job(&job.id).unwrap().status,
+            crate::store::Status::Applied
+        );
+        assert!(crate::apply::already_sent(&rt.state.paths, &job.id));
+        state::set_status(&mut rt.state, &job.id, crate::store::Status::Interview);
+        assert!(crate::apply::already_sent(&rt.state.paths, &job.id));
+        crate::apply::start_fill(&mut rt.state, &job.id);
+        assert_eq!(
+            rt.state.error.as_deref(),
+            Some("This application was already sent.")
+        );
+        assert!(
+            !rt.state
+                .paths
+                .job_dir(&job.id)
+                .join("application.json")
+                .exists()
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     /// The Profile's lists: × takes a thing out, "Add" and Return put one in, and Save keeps it.
     #[test]
     fn tags_are_added_removed_and_saved() {

@@ -58,20 +58,24 @@ The app is named **J*b Assist** (filesystem paths, folders and installer filenam
   against all of them, and the person can edit the list.
 - **Connecting Chrome is the only switch (changed by the owner on 2026-12-16).** Each site had a
   tick-box on the Profile screen, off at first; people connected the extension, asked for Indeed and
-  got nothing. Indeed is now part of every search, and the person can name any other site, Google
-  included, with no list of approved ones. LinkedIn's terms forbid automated browsing and it
-  can restrict an account, so it is searched only when the person asks the Assistant for it by name,
-  never in the daily run. A LinkedIn search page cannot be saved as a site to watch, and one saved
-  before is skipped (checked again 2026-12-23, after the Assistant could add one).
-- **LinkedIn is searched openly, never in disguise (2026-12-23).** Its User Agreement (section 8.2)
-  forbids bots, browser add-ons that copy pages, and getting round its limits, and it has no public
-  way to read jobs. The app warns before such a search, stops at the first check LinkedIn shows, and
-  does nothing to look like a person: hiding would put the person's account at more risk.
+  got nothing. Indeed was then part of every search (until 2026-12-23, below). The person can name
+  any other site, with no list of approved ones. A search page on LinkedIn, Indeed or Google cannot
+  be saved as a site to watch, and one saved before is skipped.
+- **Research first, and jobs at their source (changed by the owner on 2026-12-23).** LinkedIn's User
+  Agreement (8.2), Indeed's terms (updated 2026-09-29) and Google's terms with its robots.txt all
+  forbid automated searching. So a search with no site named, and the daily run, are now two research
+  missions that start from the engine's web search: who hires for this work there, read on their own
+  careers pages, and which jobs are open now, each read on the employer's site. Saved search pages
+  are still read. The app also checks the public boards of every employer a mission comes across.
+- **Job board links (2026-12-23).** The assistant uses web search for LinkedIn and Indeed leads
+  and looks for the same vacancy at the employer. A board-only link stays in Jobs as "Needs checking".
+  The person can paste its text, prepare documents and apply themselves on any site. Google searches
+  use the web search tool. Custom search pages keep their filters.
 - **The finder may follow links off the named sites (changed 2026-12-16),** because postings found
   with Google are on employers' own pages. It still only reads, in tabs it opened. It opens the named
   sites by address and any other page only through a link that is on the page it shows (or, since
   2026-12-18, in its web search results), so a page that tries to talk it into something cannot send
-  the person's details out in an address. It opens LinkedIn only when a mission starts there.
+  the person's details out in an address.
 - **The finder reads a page's whole text with `page_text` (added 2026-12-16),** the plugin's own tool,
   only in the tabs it may see. A snapshot leaves out text that is not in headings or paragraphs, so
   postings were dropped for having no description. On Google it uses the ordinary results, not the Jobs

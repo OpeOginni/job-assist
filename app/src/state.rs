@@ -57,6 +57,8 @@ pub struct PerJob {
     pub prepare_failed: Option<prepare::Failed>,
     /// Why filling or sending its form did not finish.
     pub apply_failed: Option<apply::Failed>,
+    pub applying_manually: bool,
+    pub pending_form: Option<String>,
     /// Its cached logo, and the address last tried for one.
     pub logo: Option<Pixels>,
     pub logo_tried: Option<String>,
@@ -1186,6 +1188,15 @@ pub(crate) fn run_score(
     on_session: impl Fn(&str),
 ) -> Result<Score, String> {
     let _ = std::fs::remove_file(paths.job_dir(job_id).join("score.json"));
+    let job = paths.load_job(job_id)?;
+    if job.description.trim().is_empty() && find::needs_source(&job.url) {
+        let score = Score {
+            error: Some("I couldn't confirm this job on the employer's site.".into()),
+            ..Score::default()
+        };
+        store::write_json(&paths.job_dir(job_id).join("score.json"), &score)?;
+        return Ok(score);
+    }
     let mut request = score_prompt(paths, job_id)?;
     let session = client.create_session(
         &format!("Score {job_id}"),
@@ -1986,7 +1997,10 @@ pub fn find_jobs(s: &mut State) {
 
 /// A pasted link: read the posting (from the applicant system, or the job site in the browser),
 /// then score it.
-fn read_and_score(s: &mut State, job_id: &str) {
+pub fn read_and_score(s: &mut State, job_id: &str) {
+    if s.run_for(job_id).is_some() {
+        return;
+    }
     let (Some(client), Some(handle), Some(model)) = (s.client(), s.handle.clone(), s.model.clone())
     else {
         score_job(s, job_id);
@@ -2159,7 +2173,7 @@ pub fn toggle_site(s: &mut State, site: &str) {
 /// Saves the typed link of a job site's results page, read with the job sites from then on.
 pub fn add_site_page(s: &mut State) {
     let link = s.site_link.text.trim().to_owned();
-    if find::page_host(&link).is_none() || find::only_when_asked(&link) {
+    if !find::watchable(&link) {
         return;
     }
     if !s.sites.contains(&link) {
@@ -2339,13 +2353,21 @@ pub fn set_status(s: &mut State, job_id: &str, status: Status) {
         });
     });
     match result {
-        Ok(_) => s.reload_jobs(),
+        Ok(_) => {
+            let held = s.per_job_mut(job_id);
+            held.applying_manually = false;
+            held.pending_form = None;
+            if status == Status::Applied {
+                held.apply_failed = None;
+            }
+            s.reload_jobs();
+        }
         Err(e) => s.error = Some(e),
     }
 }
 
 /// Real runs of finding and importing. The job-site one is gentle: one search and at most two
-/// postings on the site named in `JSA_SITE` (`indeed`, `linkedin`, or the https link of any site's
+/// postings on the site named in `JSA_SITE` (`web`, `indeed`, `linkedin`, or the https link of any site's
 /// results page), through the app's own function. Run by hand:
 /// `JSA_DATA_DIR=<scratch> JSA_MODEL=<cheap model> JSA_VARIANT=low JSA_SHARED_LOGIN=1
 /// JSA_SITE=indeed cargo test -p job-search-assistant real_sites -- --ignored --nocapture`
@@ -2369,8 +2391,8 @@ mod real_find {
     #[test]
     #[ignore = "searches a real job site in the developer's browser and spends model tokens"]
     fn real_sites() {
-        let site =
-            std::env::var("JSA_SITE").expect("JSA_SITE=indeed, linkedin or a results page link");
+        let site = std::env::var("JSA_SITE")
+            .expect("JSA_SITE=web, indeed, linkedin or a results page link");
         let (_server, client, model, paths) = setup();
         let profile = paths.load_profile();
         let mut known = find::Known::load(&paths);
@@ -2380,6 +2402,9 @@ mod real_find {
                 brief,
                 sites: vec![site.clone()],
             }],
+            Err(_) if site == "web" => {
+                find::usual_missions(&profile, &profile.all_titles(), &profile.locations)
+            }
             Err(_) => find::site_missions(std::slice::from_ref(&site)),
         };
         let (jobs, notes, _) = find::from_sites(
@@ -2389,7 +2414,8 @@ mod real_find {
             &profile,
             &missions,
             &mut known,
-            "Run one search only and open at most two postings.",
+            &std::env::var("JSA_EXTRA")
+                .unwrap_or_else(|_| "Run one search only and open at most two postings.".into()),
             None,
             &|p| println!("{p}"),
         );
@@ -2481,5 +2507,15 @@ mod real_find {
             job.description.len()
         );
         assert!(!job.company.is_empty() && !job.title.is_empty() && job.description.len() > 200);
+        // A job from LinkedIn is applied for at the employer.
+        if find::needs_source(&job.url) {
+            let job = Job {
+                apply_url: String::new(),
+                ..job
+            };
+            let address = find::application_address(&client, &model, &paths, &job).unwrap();
+            println!("apply at {address}");
+            assert!(!find::only_when_asked(&address));
+        }
     }
 }

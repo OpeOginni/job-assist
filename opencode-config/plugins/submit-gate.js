@@ -91,18 +91,24 @@ const onHosts = (url, hosts, secure) => {
   try {
     const u = new URL(url)
     if (secure ? u.protocol !== "https:" : !["https:", "http:"].includes(u.protocol)) return false
-    const host = u.hostname.toLowerCase()
+    const host = u.hostname.toLowerCase().replace(/\.+$/, "")
     return hosts.some((h) => typeof h === "string" && h !== "" && (host === h.toLowerCase() || host.endsWith("." + h.toLowerCase())))
   } catch {
     return false
   }
 }
 
+const neverOpened = (url) =>
+  onHosts(url, ["linkedin.com", "lnkd.in", "licdn.com", "indeed.com"], false) ||
+  (onHosts(url, ["google.com"], false) && new URL(url).pathname === "/search")
+const LEAVE_CLOSED = "Use web search to find the posting on the employer's site."
+
 // An https address on the open internet: not this computer, a local network or a bare IP address.
 const isPublic = (url) => {
   try {
     const u = new URL(url)
-    return u.protocol === "https:" && /\.[a-z][a-z0-9-]*$/i.test(u.hostname) && !/\.(local|internal|localhost|lan|home|arpa)$/i.test(u.hostname)
+    return u.protocol === "https:" && !u.username && !u.password &&
+      /\.[a-z][a-z0-9-]*$/i.test(u.hostname) && !/\.(local|internal|localhost|lan|home|arpa)$/i.test(u.hostname)
   } catch {
     return false
   }
@@ -234,14 +240,16 @@ export default {
     // Whether a looking session may read a tab: one it opened, or one on its hosts. Any other tab is the person's own
     // (mail, bank).
     const maySee = async (tab, hosts, sessionID) => {
-      if (opened.get(sessionID)?.has(String(tab))) return true
       const url = await tabUrl(tab)
+      if (neverOpened(url)) return false
+      if (opened.get(sessionID)?.has(String(tab))) return true
       return url === "about:blank" || (url !== null && onHosts(url, hosts, true))
     }
 
     // Looking at job sites: reading and clicking through results, starting on the session's hosts.
     const decideFind = async (tool, input, hosts, sessionID) => {
-      const where = `Start from ${hosts.join(" or ")}, and reach other sites by a link on the page or in your web search results.`
+      const where = `Start from ${hosts.join(" or ") || "web search"}, and reach other sites by a link on the page or in your web search results.`
+      if (input.url !== undefined && neverOpened(input.url)) return LEAVE_CLOSED
       const ours = (tab) => maySee(tab, hosts, sessionID)
       const notOurs = `This tab is not on a job site you may use. Use the tab you opened. ${where}`
       switch (tool) {
@@ -259,7 +267,7 @@ export default {
             if (input.group !== undefined) return "Close tabs by their id."
             const tabs = [input.tab, ...[input.tabs ?? []].flat()].filter((t) => t !== undefined && t !== null)
             if (tabs.length === 0) return "Name the tab to close."
-            for (const tab of tabs) if (!(await ours(tab))) return notOurs
+            for (const tab of tabs) if (!opened.get(sessionID)?.has(String(tab))) return "Close only tabs you opened."
             return true
           }
           return "This tabs action is not available while looking for jobs."
@@ -283,6 +291,7 @@ export default {
           if (!el) return "Could not check what this click would do."
           if (!(await ours(input.tab)) || !isPublic(el.url)) return notOurs
           if (typeof el.href === "string" && el.href !== "" && !isPublic(el.href)) return `This link cannot be opened (${el.href.slice(0, 100)}).`
+          if (neverOpened(el.href)) return LEAVE_CLOSED
           if (declinesCookies(el)) return true
           if (isSend(el)) return `This click could send something ("${el.text}"). Looking for jobs only reads.`
           if (el.inForm) return "Forms stay untouched while looking for jobs. Open search results by their address."
@@ -296,7 +305,7 @@ export default {
     const decide = async (tool, input, session, call) => {
       const meta = session?.metadata
       const jobID = meta?.jobID
-      if (jobID === undefined && meta?.kind === "find" && Array.isArray(meta.hosts) && meta.hosts.length > 0) return decideFind(tool, input, meta.hosts, call.sessionID)
+      if (jobID === undefined && meta?.kind === "find" && Array.isArray(meta.hosts)) return decideFind(tool, input, meta.hosts, call.sessionID)
       if (!jobIdOk(jobID) || typeof meta.applyUrl !== "string")
         return "The browser is only available in an application session started by the app."
       let site
@@ -492,6 +501,7 @@ export default {
         if (verdict !== true) throw new Error(`Refused by the app: ${verdict}`)
         return
       }
+      if (event.tool === "webfetch" && neverOpened(event.input?.url)) throw new Error(`Refused by the app: ${LEAVE_CLOSED}`)
       if (!event.tool.startsWith("browse_")) return
       const tool = event.tool.slice("browse_".length)
       const input = event.input && typeof event.input === "object" ? event.input : (event.input = {})
@@ -521,7 +531,9 @@ export default {
         log({ sessionID: event.sessionID, tool: "websearch", addresses: urls.size })
         return
       }
-      // `navigate` without a tab, and `tabs` new, open one and name it in their answer.
+      if (event.status === "completed" && event.tool === "browse_tabs" && event.input?.action === "close") {
+        for (const tab of [event.input.tab, event.input.tabs].flat()) opened.get(event.sessionID)?.delete(String(tab))
+      }
       if (event.status === "completed" && (event.tool === "browse_tabs" ? event.input?.action === "new" : event.tool === "browse_navigate" && event.input?.tab === undefined)) {
         const text = (event.result?.content ?? []).map((c) => c?.text ?? "").join("\n")
         const tab = /"tab":\s*(?:(\d+)|"([^"]+)")/.exec(text)
