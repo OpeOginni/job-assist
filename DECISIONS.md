@@ -87,6 +87,16 @@ The app is named **J*b Assist** (filesystem paths, folders and installer filenam
   action (`chat-action.json`), and the app runs the real ATS feeds, browser job sites, and
   scoring itself — keeping every safety gate intact and never inventing postings.
 
+- **A question takes the composer's place (2026-12-23),** as in T3 Code: one part at a time, picked by a
+  click or a number key or answered in their own words, and it can be skipped. Errors and the extension's
+  steps sit under the newest message, where they are in sight. A stopped or failed turn has "Try again",
+  and facts the assistant keeps show in a card that can take them out again. Files can be dropped on the
+  chat, on the CV step and on Profile.
+- **The Assistant can change the Profile lists (extended 2026-12-23).** Asked outright, it adds to or takes
+  out of any list and the change shows under its reply with Undo. When it thinks of something itself, it
+  suggests: a card whose entries the person ticks, with "Add" and "No thanks". Nothing changes before
+  that, and what they turn down is not suggested again. A site must be a public https link. The agent
+  writes only its request; the app checks it and makes the change (`app/src/profile.rs`).
 - **The person can stop the chat and ask again (added 2026-12-16):** Stop, or sending a new message,
   ends the running turn with everything under it: the conversation, the browser search and the checks
   against the CV. The next turn starts once the old one has ended, because both use the same files.
@@ -99,9 +109,15 @@ The app is named **J*b Assist** (filesystem paths, folders and installer filenam
 
 ## 2. Starting, talking to and stopping OpenCode
 
-- **A pinned OpenCode (2.4.5) ships inside the app.** The app starts `opencode serve --stdio --port 0`
+- **A pinned OpenCode (2.6.7) ships inside the app.** The app starts `opencode serve --stdio --port 0`
   with a random password and reads the server address from its first output line. No install step, and
   the version the skills were tested on is the version that runs.
+- **Updating the pinned parts (last done 2026-12-23).** Rune takes the commit OpenCode's own desktop
+  app ships with, so it has been used in earnest. OpenCode, Browse and Deadbolt are pinned by version
+  and hash in `scripts/fetch-sidecars.sh`; compare Browse's tool list before and after, because the
+  submit gate refuses tools it does not know. Rust crates wait until a release is a week old.
+  OpenCode moves its database forward on first start and cannot go back, so an older app version
+  cannot open the data afterwards.
 - **It stops by itself.** In `--stdio` mode the server exits when the app's pipe closes, so quitting or
   crashing leaves nothing running.
 - **It is kept apart from any OpenCode the person already has.** The app sets its own config, data,
@@ -144,6 +160,8 @@ The app is named **J*b Assist** (filesystem paths, folders and installer filenam
 
 ## 4. PDF rendering and preview
 
+- **Other PDFs** (a certificate someone adds) preview as pages through hayro, the PDF renderer Typst already
+  brings, the first 10 pages at most. One that can't be drawn shows its text.
 - **Typst compiled into the app** turns the CV and letter data into a PDF, and the same compile gives
   page images. Rune shows the images, and "Open PDF" opens the file in the system viewer.
   Pure Rust, no browser engine, same output on Windows and macOS.
@@ -154,8 +172,8 @@ The app is named **J*b Assist** (filesystem paths, folders and installer filenam
 
 - **One installer carries everything**: the app, OpenCode and the Browse helper.
 - **Two steps on the first screen, each ticked off by the app itself:**
-  1. "Sign in with ChatGPT" opens the browser. The app starts the sign-in through OpenCode's local API
-     and waits for it to finish. No terminal. The key accounts sit under a quieter "Other AI accounts".
+  1. "Continue with ChatGPT" opens the browser. The app starts the sign-in through OpenCode's local API
+     and waits for it to finish. No terminal. The key accounts sit under a quieter "Use something else".
   2. "Add your CV": choose a PDF or Word file, or paste text. The assistant drafts the profile from it
      and asks about what is missing.
 - **The browser extension is asked for where it is needed:** on Jobs and Assistant until Chrome was
@@ -214,6 +232,12 @@ The app is named **J*b Assist** (filesystem paths, folders and installer filenam
   through the search), Applications (status of each and search), Profile (CV, targets and saved
   answers, which can be changed or deleted). Questions
   appear as a card on whichever screen is open.
+- **Made calmer for a public release (2026-12-23).** The people using this are not technical, so each
+  screen says one thing once: a verdict in a word instead of a number, a bar and a chip; one box and
+  one button on Jobs; one question a screen in Setup; Profile in tabs, not a second sidebar;
+  "Needs you" first in Applications. The conversation scrolls under a fixed header. The person can
+  pick light or dark. A posting that cannot be opened can be pasted as text, a failed start can be
+  tried again from the app, and "New chat" asks before it deletes. `app/src/ui/STYLE.md` has the rules.
 - **Checks before a document shows as ready:** the claim check (every line cites a CV line, profile
   field or saved answer, and its numbers, names and dates appear in what it cites), then a second
   reading by the model in a fresh session, then the claim check again before the PDFs. The writer
@@ -233,7 +257,7 @@ The app is named **J*b Assist** (filesystem paths, folders and installer filenam
   `opencode::PROVIDERS`:
   - ChatGPT (`openai`): sign in in the browser (`chatgpt-token-sharing`).
   - Claude (`claude-agent`, added 2026-12-17): OpenCode's Claude Agent runs the person's own Claude
-    Code with its sign-in (method `claude-login`, `connect/external`). "Sign in with Claude" finds
+    Code with its sign-in (method `claude-login`, `connect/external`). "Continue with Claude" finds
     Claude Code (PATH plus its installers' folders, since an app opened from the Finder or Start
     menu has a short PATH), opens its install page when it is missing, runs `claude auth login
     --claudeai` when `claude auth status` says it is signed out, then connects. OpenCode gets the

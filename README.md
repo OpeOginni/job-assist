@@ -18,11 +18,11 @@ what to click on a Mac and on Windows.
 
 ## First steps
 
-1. **Connect your AI account.** Click "Sign in with ChatGPT" or "Sign in with Claude", or open
+1. **Connect your AI account.** Click "Continue with ChatGPT" or "Continue with Claude", or open
    "Other AI accounts" to paste a key. Claude needs [Claude Code](https://code.claude.com/docs/en/setup)
    installed; the app signs it in for you if it is not.
 2. **Add your CV.** Choose a PDF or Word file, or paste the text.
-3. **Find jobs.** On the Jobs screen, paste a job link, or click "Find jobs". You can also ask
+3. **Find jobs.** On the Jobs screen, paste a job link, or click "Find jobs for me". You can also ask
    the Assistant in plain words, such as "Find jobs near where I live".
 4. **Prepare an application.** Pick a job and click "Prepare my application". Your CV and
    cover letter appear when they are ready. Click "Edit text" to correct a line yourself.

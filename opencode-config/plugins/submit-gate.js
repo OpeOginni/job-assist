@@ -149,6 +149,23 @@ const jobIdOk = (id) => typeof id === "string" && id !== "" && !id.startsWith(".
 const EDITS = { edit: "filePath", write: "filePath", multiedit: "filePath" }
 const PATCHES = new Set(["patch", "apply_patch"])
 
+// Whether a patch adds or updates files `allowed` says yes to, and does nothing else. GPT models write files only this
+// way. Anything unusual is a no: a delete, a move, another machine, or "***" anywhere but in a header this knows.
+const patchOnly = (text, allowed) => {
+  if (typeof text !== "string" || text.includes("\0")) return false
+  let named = 0
+  for (const line of text.split(/\r\n|[\n\r\v\f\u0085\u2028\u2029]/)) {
+    // An added line is what goes in the file, whatever it says.
+    if (line.startsWith("+") || !line.includes("***")) continue
+    const header = line.trim()
+    if (["*** Begin Patch", "*** End Patch", "*** End of File"].includes(header)) continue
+    const file = /^\*\*\* (?:Add|Update) File: (.+)$/.exec(header)
+    if (!file || !allowed(file[1].trim())) return false
+    named++
+  }
+  return named > 0
+}
+
 const inside = (dir, file) => {
   const rel = relative(dir, file)
   return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel)
@@ -165,10 +182,10 @@ export default {
       if (entry?.command?.[0]) browse = { bin: entry.command[0], env: { ...(entry.environment ?? {}) } }
     })
 
-    const evaluate = (args) =>
+    const ask = (command, args) =>
       new Promise((done) => {
         if (!browse.bin) return done(null)
-        execFile(browse.bin, ["eval", "--json", JSON.stringify(args)], { env: { ...process.env, ...browse.env }, timeout: 20000, windowsHide: true }, (error, stdout) => {
+        execFile(browse.bin, [command, "--json", JSON.stringify(args)], { env: { ...process.env, ...browse.env }, timeout: 20000, windowsHide: true }, (error, stdout) => {
           try {
             done(error ? null : JSON.parse(stdout))
           } catch {
@@ -176,6 +193,7 @@ export default {
           }
         })
       })
+    const evaluate = (args) => ask("eval", args)
 
     const inspect = async (input) => {
       const args = { tab: input.tab, expression: INSPECT }
@@ -185,11 +203,15 @@ export default {
       return el && typeof el.text === "string" ? el : null
     }
 
-    // The address a tab shows now, or null when it cannot be read.
+    // The address a tab shows now, or null when it cannot be read. A password manager's "Save this login?" popup keeps
+    // Browse off the page, and a page that is just changing loses the answer: the browser's own tab list still knows.
     const tabUrl = async (tab) => {
       if (tab === undefined || tab === null) return null
       const url = await evaluate({ tab, expression: "location.href" })
-      return typeof url === "string" ? url : null
+      if (typeof url === "string") return url
+      const listed = (await ask("tabs", {}))?.tabs
+      const found = Array.isArray(listed) ? listed.find((t) => String(t?.tab) === String(tab)) : null
+      return typeof found?.url === "string" ? found.url : null
     }
 
     // Sessions whose approved submit click was let through. An approval allows one.
@@ -422,10 +444,11 @@ export default {
       const root = session?.location?.directory
       const only = `Write only jobs/${jobID}/application.json.`
       if (!jobIdOk(jobID) || !root) return only
-      if (PATCHES.has(tool)) return only
+      const own = (path) => resolve(root, path) === resolve(root, "jobs", jobID, "application.json")
+      if (PATCHES.has(tool)) return patchOnly(input.patchText, own) || only
       const path = input[EDITS[tool]]
       if (typeof path !== "string" || path.includes("\0")) return only
-      return resolve(root, path) === resolve(root, "jobs", jobID, "application.json") || only
+      return own(path) || only
     }
 
     const logins = loginsConfig()

@@ -17,19 +17,39 @@ pub fn apply_button(s: &State, job: &Job, t: &Look) -> Option<El> {
     let id = job.id.clone();
     let again = job.status == Status::Filled || apply::shown(s, &job.id).is_some();
     let button = if again {
-        look::secondary("Fill form again", On::Sheet)
-            .icon(&icons::REFRESH_CW)
-            .small()
+        look::secondary("Fill form again", On::Sheet).icon(&icons::REFRESH_CW)
     } else {
-        look::primary("Fill application form")
-            .icon(&icons::SEND)
-            .small()
+        look::primary("Fill application form").icon(&icons::SEND)
     };
     Some(
         button
             .build(t)
             .key("fill-form")
             .on_press(move |s: &mut State| apply::start_fill(s, &id)),
+    )
+}
+
+/// Sends a reviewed form, the way the person picked under it: the next step, always in reach.
+pub fn send_button(s: &State, job: &Job, t: &Look) -> Option<El> {
+    let app = apply::shown(s, &job.id)?;
+    if s.run_for(&job.id).is_some() || app.state == "submitted" || !apply::reviewable(app) {
+        return None;
+    }
+    let id = job.id.clone();
+    Some(
+        if s.submit_for_me && apply::can_submit_for_me(app).is_ok() {
+            look::primary("Approve and submit now")
+                .icon(&icons::SEND)
+                .build(t)
+                .key("approve-submit")
+                .on_press(move |s: &mut State| apply::approve_and_submit(s, &id))
+        } else {
+            look::primary("Check and send in Chrome")
+                .icon(&icons::brand::GOOGLECHROME)
+                .build(t)
+                .key("hand-over")
+                .on_press(move |s: &mut State| apply::hand_over(s, &id))
+        },
     )
 }
 
@@ -127,13 +147,11 @@ fn review(s: &State, job: &Job, app: &Application, shot: Option<&Pixels>, t: &Lo
         "The form as it looks now",
         t,
     ));
-    body = body.child(who_sends(s, job, app, t));
+    body = body.child(who_sends(s, app, t));
     look::section(
         "review",
         "Review before sending",
-        Some(
-            "What the assistant filled in, and where each value came from. Nothing is sent until you choose.",
-        ),
+        Some("Nothing is sent until you say so."),
         body,
         t,
     )
@@ -163,49 +181,56 @@ fn left_for_you(items: &[LeftField], t: &Look) -> El {
     .key("left-for-you")
 }
 
-/// Every filled field: label, value and where it came from, as rows with hairlines.
+/// Every filled field, under where its value came from: that is what the person checks it against.
 fn fields(fields: &[SentField], t: &Look) -> El {
-    let mut rows = col()
-        .key("filled-fields")
-        .role("list")
-        .label("Filled fields")
-        .w_full();
-    for (i, f) in fields.iter().enumerate() {
-        if i > 0 {
-            rows = rows.child(look::rule(t));
-        }
+    let mut sources: Vec<&str> = Vec::new();
+    for f in fields {
         let source = apply::source_words(&f.source);
-        rows = rows.child(
+        if !sources.contains(&source) {
+            sources.push(source);
+        }
+    }
+    let groups = sources.into_iter().map(|source| {
+        let mine = fields
+            .iter()
+            .enumerate()
+            .filter(|(_, f)| apply::source_words(&f.source) == source);
+        let rows = mine.map(|(i, f)| {
+            let value = match f.value.trim() {
+                "" => "(empty)".to_owned(),
+                _ => f.value.clone(),
+            };
             row()
                 .key(format!("field-{i}"))
                 .role("listitem")
                 .w_full()
-                .py(space::M)
-                .gap(space::L)
+                .py(5.0)
+                .gap(space::M)
                 .items_start()
                 .child(
                     col()
-                        .grow(1.0)
-                        .shrink()
-                        .min_w(0.0)
-                        .gap(2.0)
-                        .child(look::meta(f.label.clone(), t))
-                        .child(look::words(
-                            if f.value.trim().is_empty() {
-                                "(empty)".to_owned()
-                            } else {
-                                f.value.clone()
-                            },
-                            ty::BODY_STRONG,
-                            t.c.ink,
-                        )),
+                        .w_frac(0.36)
+                        .child(look::words(f.label.clone(), ty::BODY, t.c.ink_2)),
                 )
-                .children(
-                    (!source.is_empty()).then(|| look::line(source, ty::META, t.c.hint).pt(2.0)),
-                ),
-        );
-    }
-    rows
+                .child(col().grow(1.0).shrink().min_w(0.0).child(look::words(
+                    value,
+                    ty::BODY_STRONG,
+                    t.c.ink,
+                )))
+        });
+        let title = if source.is_empty() { "Other" } else { source };
+        col()
+            .w_full()
+            .child(look::line(title.to_owned(), ty::META_STRONG, t.c.hint).pb(space::XS))
+            .children(rows)
+    });
+    col()
+        .key("filled-fields")
+        .role("list")
+        .label("Filled fields")
+        .w_full()
+        .gap(space::L)
+        .children(groups)
 }
 
 /// The full-page screenshot in a hairline frame, and a button that opens the file.
@@ -217,7 +242,7 @@ fn screenshot(s: &State, job: &Job, shot: Option<&Pixels>, title: &str, t: &Look
         .small()
         .build(t)
         .key("open-shot")
-        .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+        .on_press(move |s: &mut State, tx: &mut Tx| {
             if !path.is_file() {
                 s.error = Some(format!("{} is missing.", path.display()));
             } else if let Err(e) = tx.open_path(&path) {
@@ -254,7 +279,7 @@ fn screenshot(s: &State, job: &Job, shot: Option<&Pixels>, title: &str, t: &Look
 
 /// Who sends the form. "I'll submit it myself" is picked unless the person picks otherwise, and
 /// "Submit it for me" cannot be picked while anything is left for them.
-fn who_sends(s: &State, job: &Job, app: &Application, t: &Look) -> El {
+fn who_sends(s: &State, app: &Application, t: &Look) -> El {
     let blocked = apply::can_submit_for_me(app).err();
     let for_me = s.submit_for_me && blocked.is_none();
     let mine = look::choice("I'll submit it myself", !for_me, t)
@@ -268,20 +293,6 @@ fn who_sends(s: &State, job: &Job, app: &Application, t: &Look) -> El {
             .key("submit-for-me")
             .opacity(0.4)
             .aria_disabled(true),
-    };
-    let id = job.id.clone();
-    let action = if for_me {
-        look::primary("Approve and submit now")
-            .icon(&icons::SEND)
-            .build(t)
-            .key("approve-submit")
-            .on_press(move |s: &mut State| apply::approve_and_submit(s, &id))
-    } else {
-        look::primary("Open in Chrome so I can submit")
-            .icon(&icons::brand::GOOGLECHROME)
-            .build(t)
-            .key("hand-over")
-            .on_press(move |s: &mut State| apply::hand_over(s, &id))
     };
     let about = if for_me {
         "The assistant clicks Submit once, with exactly the values above, and records what the page says."
@@ -304,7 +315,6 @@ fn who_sends(s: &State, job: &Job, app: &Application, t: &Look) -> El {
                 .child(look::meta("\u{201C}Submit it for me\u{201D} is off while anything on the form is left for you, or the form needs filling again.", t).shrink())
         }))
         .child(look::body_2(about, t))
-        .child(row().w_full().child(action))
 }
 
 /// The record of what was sent: when, by whom, what the page said, and every value.
@@ -330,7 +340,7 @@ fn sent(s: &State, job: &Job, app: &Application, shot: Option<&Pixels>, t: &Look
         .small()
         .build(t)
         .key("open-sent")
-        .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+        .on_press(move |s: &mut State, tx: &mut Tx| {
             if !path.is_file() {
                 s.error = Some(format!("{} is missing.", path.display()));
             } else if let Err(e) = tx.open_path(&path) {
@@ -348,26 +358,10 @@ fn sent(s: &State, job: &Job, app: &Application, shot: Option<&Pixels>, t: &Look
     let body = col()
         .w_full()
         .gap(space::L)
-        .child(
-            look::notice(
-                &icons::CIRCLE_CHECK,
-                Tone::Good,
-                &title,
-                Some(about),
-                Some(open),
-                t,
-            )
-            .key("sent-status"),
-        )
+        .child(row().child(open))
         .child(fields(&app.fields, t))
         .children(screenshot(s, job, shot, "The form as it was sent", t));
-    look::section(
-        "sent",
-        "Application sent",
-        Some("What went to the employer, as the page read it back before sending."),
-        body,
-        t,
-    )
+    look::section("sent", &title, Some(&about), body, t)
 }
 
 /// The form could not be filled or sent: what the page or the assistant said, and the way on.
@@ -396,7 +390,7 @@ fn not_finished(job: &Job, app: &Application, t: &Look) -> El {
                 .icon(&icons::EXTERNAL_LINK)
                 .small()
                 .build(t)
-                .on_press_tx(move |_: &mut State, tx: &mut Tx| {
+                .on_press(move |_: &mut State, tx: &mut Tx| {
                     let _ = tx.open_url(&url);
                 })
         }))

@@ -74,18 +74,40 @@ pub struct ProfileTexts {
     pub avoid: String,
 }
 
-/// A question from the assistant, waiting for the person.
+/// A question the assistant asked, waiting for the person.
 pub struct Question {
     pub session: String,
     pub form: String,
     pub fields: Vec<QuestionField>,
+    /// Which of its parts is on screen: they are asked one at a time.
+    pub at: usize,
 }
 
 pub struct QuestionField {
     pub key: String,
     pub title: String,
     pub options: Vec<String>,
-    pub answer: TextEdit,
+    /// The offered answer picked, and the person's own words, which count instead when there
+    /// are any.
+    pub picked: Option<usize>,
+    pub own: TextEdit,
+}
+
+impl QuestionField {
+    /// The answer as it stands, or nothing yet.
+    pub fn reply(&self) -> Option<&str> {
+        let own = self.own.text.trim();
+        if !own.is_empty() {
+            return Some(own);
+        }
+        self.options.get(self.picked?).map(String::as_str)
+    }
+}
+
+impl Question {
+    pub fn answered(&self) -> bool {
+        self.fields.iter().all(|f| f.reply().is_some())
+    }
 }
 
 /// The screens behind the sidebar. Setup is not one of them: it replaces the whole window.
@@ -98,7 +120,35 @@ pub enum Screen {
     Assistant,
 }
 
+/// The parts of the Profile screen.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum ProfileTab {
+    #[default]
+    Cv,
+    Search,
+    Answers,
+    Accounts,
+}
+
 pub struct State {
+    /// Light, dark, or as the computer is set.
+    pub theme: chat::Theme,
+    /// The part of the Profile screen that is open.
+    pub profile_tab: ProfileTab,
+    /// The Profile list being added to, by its label, and what is typed for it.
+    pub tag_adding: Option<&'static str>,
+    pub tag_text: TextEdit,
+    /// The long Profile lists shown in full.
+    pub lists_open: Vec<&'static str>,
+    /// Setup shows the box for pasting a CV, not only "Choose your CV file".
+    pub cv_paste: bool,
+    /// The open job's "More" menu, and which of the things it asks for show their detail.
+    pub job_menu: bool,
+    pub open_asks: Vec<usize>,
+    /// The text of a posting the assistant could not open, pasted by the person.
+    pub posting_text: TextEdit,
+    /// "New chat" was pressed and waits for the person to confirm.
+    pub confirm_new_chat: bool,
     pub handle: Option<AppHandle<State>>,
     pub paths: Paths,
     pub server: Option<Server>,
@@ -189,6 +239,10 @@ pub struct State {
     /// The assistant is answering or running what was asked; what it is doing now.
     pub chat_busy: bool,
     pub chat_progress: String,
+    /// What a search has been through so far; the last one is still going.
+    pub chat_steps: Vec<String>,
+    /// The reply copied last.
+    pub chat_copied: Option<usize>,
     /// The turn now running, or the last one.
     pub chat_turn: Option<chat::Turn>,
     /// Documents to send with the next message, by name.
@@ -196,8 +250,13 @@ pub struct State {
     // ---- The person's documents (files.rs) ----
     /// The names in `Documents/`, as last read, newest first.
     pub documents: Vec<String>,
-    /// A document is being added.
+    /// Documents are being added: the names of the ones for the next message, and the files that
+    /// came while these are read, each with whether it goes with the message.
     pub adding_files: bool,
+    pub files_reading: Vec<String>,
+    pub files_next: Vec<(PathBuf, bool)>,
+    /// The part of the screen files are being dragged over.
+    pub drop_over: Option<&'static str>,
     /// Why one could not be added.
     pub files_note: Option<String>,
     /// The document open in the chat's quick preview.
@@ -246,6 +305,8 @@ pub struct State {
     pub login_password: TextEdit,
     /// Adding a login is under way; why the last thing done with the logins failed.
     pub login_adding: bool,
+    /// The boxes for adding a login show.
+    pub login_open: bool,
     pub login_note: Option<String>,
 }
 
@@ -269,6 +330,16 @@ impl State {
         let cv = paths.load_cv();
         let mut s = State {
             handle,
+            theme: chat::saved_theme(&paths),
+            profile_tab: ProfileTab::default(),
+            tag_adding: None,
+            tag_text: TextEdit::default(),
+            lists_open: Vec::new(),
+            cv_paste: false,
+            job_menu: false,
+            open_asks: Vec::new(),
+            posting_text: TextEdit::default(),
+            confirm_new_chat: false,
             server: None,
             phase: Phase::Starting,
             connected: Vec::new(),
@@ -325,10 +396,15 @@ impl State {
             chat_input: TextEdit::default(),
             chat_busy: false,
             chat_progress: String::new(),
+            chat_steps: Vec::new(),
+            chat_copied: None,
             chat_turn: None,
             chat_files: Vec::new(),
             documents: files::list(&paths),
             adding_files: false,
+            files_reading: Vec::new(),
+            files_next: Vec::new(),
+            drop_over: None,
             files_note: None,
             doc_preview: None,
             downloaded: std::collections::HashMap::new(),
@@ -353,6 +429,7 @@ impl State {
             login_user: TextEdit::default(),
             login_password: TextEdit::default(),
             login_adding: false,
+            login_open: false,
             login_note: None,
             paths,
         };
@@ -407,11 +484,6 @@ impl State {
         !self.connected.is_empty()
     }
 
-    /// Signed in with a CV saved. The browser extension is optional.
-    pub fn setup_complete(&self) -> bool {
-        self.signed_in() && self.cv_saved()
-    }
-
     pub fn finish_setup(&mut self) {
         self.setup_open = false;
         self.screen = Screen::Jobs;
@@ -431,7 +503,10 @@ impl State {
             self.preview_error = None;
             self.submit_for_me = false;
             self.line_edit = None;
+            self.open_asks.clear();
+            self.posting_text = TextEdit::default();
         }
+        self.job_menu = false;
         self.selected = id;
         match self.selected.clone() {
             Some(id) => {
@@ -457,6 +532,16 @@ impl State {
         } else {
             run.status.clone()
         }
+    }
+
+    /// Whether an application is waiting for the person: a question to answer, or a filled form
+    /// to review.
+    pub fn needs_person(&self, job: &Job) -> bool {
+        job.status == Status::Filled && self.run_for(&job.id).is_none()
+            || self.questions.iter().any(|q| {
+                self.job_for_session(&q.session)
+                    .is_some_and(|j| j.id == job.id)
+            })
     }
 
     pub fn selected_job(&self) -> Option<&(Job, Option<Score>)> {
@@ -514,6 +599,13 @@ impl State {
         }
     }
 
+    /// The question asked in the chat itself, not about one job.
+    pub fn chat_question(&self) -> Option<&Question> {
+        self.questions
+            .iter()
+            .find(|q| self.job_for_session(&q.session).is_none())
+    }
+
     /// The jobs as the folder holds them, and the search run again over them, so a renamed or
     /// deleted job never leaves a result behind.
     pub(crate) fn reload_jobs(&mut self) {
@@ -527,6 +619,14 @@ impl State {
 }
 
 /// Start OpenCode and find out whether the person is signed in. Called once the window is up.
+/// Starts the assistant again after it could not start.
+pub fn retry_start(s: &mut State) {
+    if let (Phase::Failed(_), Some(handle)) = (&s.phase, s.handle.clone()) {
+        s.phase = Phase::Starting;
+        boot(handle);
+    }
+}
+
 pub fn boot(handle: AppHandle<State>) {
     let paths = Paths::new();
     std::thread::spawn(move || match opencode::start(&paths) {
@@ -696,7 +796,8 @@ impl State {
                                     .collect()
                             })
                             .unwrap_or_default(),
-                        answer: TextEdit::default(),
+                        picked: None,
+                        own: TextEdit::default(),
                     })
                     .collect()
             })
@@ -705,6 +806,7 @@ impl State {
             session: session.to_owned(),
             form: id.to_owned(),
             fields,
+            at: 0,
         });
         true
     }
@@ -958,6 +1060,27 @@ pub fn score_job(s: &mut State, job_id: &str) {
     let paths = s.paths.clone();
     let job_id = job_id.to_owned();
     std::thread::spawn(move || score_now(&handle, &client, &paths, &model, &job_id));
+}
+
+/// The person pasted the text of a posting the assistant could not open: kept with the job, then
+/// checked like any other.
+pub fn use_posting_text(s: &mut State, job_id: &str) {
+    let text = s.posting_text.text.trim().to_owned();
+    if text.is_empty() || s.run_for(job_id).is_some() {
+        return;
+    }
+    let kept = s
+        .paths
+        .update_job(job_id, |job| job.description = text)
+        .and_then(|job| s.paths.write_posting(&job));
+    match kept {
+        Ok(()) => {
+            s.posting_text = TextEdit::default();
+            s.reload_jobs();
+            score_job(s, job_id);
+        }
+        Err(e) => s.error = Some(e),
+    }
 }
 
 /// How many jobs are checked at once.
@@ -1300,30 +1423,73 @@ pub(crate) fn reveal(s: &mut State, path: &Path) {
     }
 }
 
+/// The person picks one of the offered answers. With more parts to come, the next one shows.
+pub fn pick_answer(s: &mut State, form: &str, option: usize) {
+    let Some(q) = s.questions.iter_mut().find(|q| q.form == form) else {
+        return;
+    };
+    let last = q.at + 1 >= q.fields.len();
+    if let Some(f) = q.fields.get_mut(q.at).filter(|f| option < f.options.len()) {
+        f.picked = Some(option);
+        f.own = TextEdit::default();
+        if !last {
+            q.at += 1;
+        }
+    }
+}
+
+/// On to the next part of a question once this one has an answer, and after the last, sent.
+pub fn next_answer(s: &mut State, form: &str) {
+    let Some(q) = s.questions.iter_mut().find(|q| q.form == form) else {
+        return;
+    };
+    if q.fields.get(q.at).is_some_and(|f| f.reply().is_none()) {
+        return;
+    }
+    if q.at + 1 < q.fields.len() {
+        q.at += 1;
+    } else {
+        answer_question(s, form);
+    }
+}
+
+/// The person does not want to answer: the assistant carries on without.
+pub fn skip_question(s: &mut State, form: &str) {
+    let Some(index) = s.questions.iter().position(|q| q.form == form) else {
+        return;
+    };
+    let question = s.questions.remove(index);
+    let (Some(client), Some(handle)) = (s.client(), s.handle.clone()) else {
+        return;
+    };
+    std::thread::spawn(move || {
+        if let Err(e) = client.cancel_form(&question.session, &question.form) {
+            handle.update(move |s, _| s.error = Some(e));
+        }
+    });
+}
+
 /// Send the person's answers back to the assistant and keep them for next time.
 pub fn answer_question(s: &mut State, form: &str) {
     let Some(index) = s.questions.iter().position(|q| q.form == form) else {
         return;
     };
-    if s.questions[index]
-        .fields
-        .iter()
-        .any(|f| f.answer.text.trim().is_empty())
-    {
+    if !s.questions[index].answered() {
         return;
     }
     let question = s.questions.remove(index);
-    let Some(client) = s.client() else { return };
     let job_id = s.job_id_for_session(&question.session).cloned();
     let mut answer = serde_json::Map::new();
     for field in &question.fields {
-        let text = field.answer.text.trim();
+        let text = field.reply().unwrap_or_default();
         answer.insert(field.key.clone(), Value::String(text.to_owned()));
         if let Err(e) = s.paths.add_answer(&field.title, text, job_id.clone()) {
             s.error = Some(e);
         }
     }
     s.answers = s.paths.load_answers();
+    // Kept first, so an answer is never lost with the engine.
+    let Some(client) = s.client() else { return };
     let handle = s.handle.clone();
     std::thread::spawn(move || {
         if let (Err(e), Some(handle)) = (
@@ -1360,6 +1526,41 @@ mod tests {
             summary: "Good fit.".into(),
             ..Score::default()
         }
+    }
+
+    /// Text pasted for a posting that could not be opened is what the next check reads.
+    #[test]
+    fn pasted_posting_text_is_kept_for_the_check() {
+        let mut s = temp_state();
+        let job = Job {
+            id: "Acme-Data-Analyst".into(),
+            url: "https://jobs.example.com/1".into(),
+            status: Status::Unreadable,
+            ..Job::default()
+        };
+        s.paths.save_job(&job).unwrap();
+        s.reload_jobs();
+        s.posting_text = TextEdit::new("  Data Analyst. You must know SQL.  ");
+        use_posting_text(&mut s, &job.id);
+        assert!(s.posting_text.text.is_empty());
+        let prompt = score_prompt(&s.paths, &job.id).unwrap();
+        assert!(prompt.contains("You must know SQL."), "{prompt}");
+        assert!(!prompt.contains("Read it at"), "the link is not opened");
+    }
+
+    /// Only a question or a filled form counts as waiting for the person.
+    #[test]
+    fn filled_forms_need_the_person() {
+        let mut s = temp_state();
+        let job = |status| Job {
+            id: "j1".into(),
+            status,
+            ..Job::default()
+        };
+        assert!(s.needs_person(&job(Status::Filled)));
+        assert!(!s.needs_person(&job(Status::Ready)));
+        s.per_job_mut("j1").run = Some(Run::new("Sending"));
+        assert!(!s.needs_person(&job(Status::Filled)), "being worked on");
     }
 
     #[test]

@@ -90,12 +90,14 @@ fn docx_text(path: &Path) -> Result<String, String> {
     let mut zip = zip::ZipArchive::new(file).map_err(unreadable)?;
     let mut headers: Vec<String> = zip
         .file_names()
+        // A name that cannot be read is not one of Word's own.
+        .filter_map(Result::ok)
         .filter(|n| {
             n.strip_prefix("word/header")
                 .and_then(|r| r.strip_suffix(".xml"))
                 .is_some_and(|r| r.chars().all(|c| c.is_ascii_digit()))
         })
-        .map(str::to_owned)
+        .map(|n| n.into_owned())
         .collect();
     headers.sort();
     let mut out = String::new();
@@ -358,8 +360,14 @@ fn finish_cv(paths: &Paths, raw: &str, tidy: Option<String>) -> Result<Imported,
                 filled.other_titles = true;
             }
         }
-        if profile.locations.is_empty() && !suggested.locations.is_empty() {
-            profile.locations = suggested.locations;
+        let mut places: Vec<String> = suggested
+            .locations
+            .iter()
+            .map(|l| crate::store::town(l))
+            .collect();
+        places.retain(|p| !p.is_empty());
+        if profile.locations.is_empty() && !places.is_empty() {
+            profile.locations = places;
             filled.locations = true;
         }
         if profile.seniority.trim().is_empty() && !suggested.seniority.trim().is_empty() {
@@ -599,9 +607,20 @@ mod tests {
         profile.target_roles = vec!["Staff Nurse".into()];
         assert_eq!(
             (done.profile.target_roles, done.profile.locations),
-            (profile.target_roles, profile.locations)
+            (profile.target_roles.clone(), profile.locations.clone())
         );
         assert_eq!(paths.load_cv(), "Amara Okafor\nTeacher");
+
+        // An address fills in its town, not its town and its country as two places.
+        profile.locations.clear();
+        paths.save_profile(&profile).unwrap();
+        std::fs::write(
+            paths.app_file("profile.suggested.json"),
+            r#"{"locations": ["Lagos, Nigeria"]}"#,
+        )
+        .unwrap();
+        let done = finish_cv(&paths, "Amara Okafor\nTeacher", None).unwrap();
+        assert_eq!(done.profile.locations, ["Lagos"]);
     }
 
     #[test]

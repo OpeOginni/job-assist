@@ -1277,13 +1277,13 @@ mod real_apply {
             .collect()
     }
 
-    fn job(paths: &Paths, id: &str, url: &str) {
+    fn job(paths: &Paths, id: &str, title: &str, url: &str) {
         let repo = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
         paths
             .save_job(&Job {
                 id: id.into(),
                 company: "Testco".into(),
-                title: "Data Analyst".into(),
+                title: title.into(),
                 url: url.into(),
                 apply_url: url.into(),
                 status: Status::Ready,
@@ -1376,8 +1376,18 @@ mod real_apply {
             forms.url.starts_with("http://127.0.0.1:"),
             "local forms only"
         );
-        job(&paths, "single", &format!("{}/single", forms.url));
-        job(&paths, "clean", &format!("{}/clean", forms.url));
+        job(
+            &paths,
+            "single",
+            "Data Analyst",
+            &format!("{}/single", forms.url),
+        );
+        job(
+            &paths,
+            "clean",
+            "Reporting Analyst",
+            &format!("{}/clean", forms.url),
+        );
 
         let server = crate::opencode::start(&paths).unwrap();
         let client = server.client.clone();
@@ -1500,7 +1510,12 @@ mod real_apply {
             forms.url.starts_with("http://127.0.0.1:"),
             "local forms only"
         );
-        job(&paths, "account", &format!("{}/account", forms.url));
+        job(
+            &paths,
+            "account",
+            "Reporting Analyst",
+            &format!("{}/account", forms.url),
+        );
 
         let server = crate::opencode::start(&paths).unwrap();
         let client = server.client.clone();
@@ -1551,7 +1566,7 @@ mod real_apply {
             // Nothing the model saw or wrote holds the password.
             let sid = paths.load_job("account").unwrap().apply_session;
             let messages = client
-                .get(&format!("/api/session/{sid}/message?limit=500"))
+                .get(&format!("/api/session/{sid}/message?limit=200"))
                 .unwrap()
                 .to_string();
             assert!(

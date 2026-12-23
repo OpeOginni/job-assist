@@ -14,6 +14,11 @@ pub static BRIEFCASE: Icon = Icon {
     view: 24.0,
     body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 20V4a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16" /><rect width="20" height="14" x="2" y="6" rx="2" /></g>"#,
 };
+pub static ELLIPSIS: Icon = Icon {
+    name: "lucide-ellipsis",
+    view: 24.0,
+    body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="1" /><circle cx="19" cy="12" r="1" /><circle cx="5" cy="12" r="1" /></g>"#,
+};
 pub static LIST_CHECKS: Icon = Icon {
     name: "lucide-list-checks",
     view: 24.0,
@@ -23,11 +28,6 @@ pub static USER_ROUND: Icon = Icon {
     name: "lucide-user-round",
     view: 24.0,
     body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="5" /><path d="M20 21a8 8 0 0 0-16 0" /></g>"#,
-};
-pub static CALENDAR: Icon = Icon {
-    name: "lucide-calendar",
-    view: 24.0,
-    body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2v3" /><path d="M16 2v3" /><rect x="3" y="3" width="18" height="18" rx="2" /><path d="M3 9h18" /></g>"#,
 };
 pub static CIRCLE_CHECK: Icon = Icon {
     name: "lucide-circle-check",
@@ -78,11 +78,6 @@ pub static LOG_IN: Icon = Icon {
     name: "lucide-log-in",
     view: 24.0,
     body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m10 17 5-5-5-5" /><path d="M15 12H3" /><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4" /></g>"#,
-};
-pub static SAVE: Icon = Icon {
-    name: "lucide-save",
-    view: 24.0,
-    body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15.2 3a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z" /><path d="M17 21v-7a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v7" /><path d="M7 3v4a1 1 0 0 0 1 1h7" /></g>"#,
 };
 pub static SEARCH: Icon = Icon {
     name: "lucide-search",

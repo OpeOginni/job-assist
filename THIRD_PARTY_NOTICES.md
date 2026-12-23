@@ -2,7 +2,7 @@
 
 J*b Assist ships with the software, data, icons and fonts listed below. Their licence texts follow.
 
-## OpenCode 2.4.5 (`opencode`, the assistant's engine)
+## OpenCode 2.6.7 (`opencode`, the assistant's engine)
 
 https://github.com/anomalyco/opencode, shipped unmodified beside the app.
 
@@ -30,7 +30,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-## OpenCode Browse 0.3.1 (`browse`, the browser helper)
+## OpenCode Browse 0.5.1 (`browse`, the browser helper)
 
 https://github.com/anomalyco/browse, shipped unmodified beside the app.
 
@@ -58,7 +58,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-## Deadbolt 0.0.0-dev-358 (`deadbolt`, `deadbolt-enclave`: the job site logins, macOS only)
+## Deadbolt 0.0.0-dev-369 (`deadbolt`, `deadbolt-enclave`: the job site logins, macOS only)
 
 https://github.com/anomalyco/deadbolt, shipped unmodified beside the app.
 
@@ -113,6 +113,12 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+### Windows bindings (in Rune, Windows only)
+
+Rune's Windows declarations are derived from Microsoft's windows-rs (`windows-sys` 0.61.2 and
+`windows-link` 0.2.1), https://github.com/microsoft/windows-rs, Copyright (c) Microsoft Corporation,
+under the MIT licence (text above).
 
 ### Chromium cursor images (in Rune, Windows only)
 

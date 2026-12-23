@@ -816,7 +816,7 @@ fn cap_companies(q: &mut SearchQuery) -> Option<String> {
 }
 
 /// "A", "A and B", "A, B and C".
-fn and_list(names: &[String]) -> String {
+pub(crate) fn and_list(names: &[String]) -> String {
     match names {
         [] => String::new(),
         [one] => one.clone(),
@@ -1184,7 +1184,7 @@ pub fn run_query(
         let client = client.clone();
         handle.update(move |s, _| {
             if !client.stopped() {
-                s.chat_progress = words;
+                crate::chat::step(s, words);
             }
         })
     };

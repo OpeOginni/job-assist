@@ -29,13 +29,14 @@ pub fn sheet(s: &State, t: &Look) -> El {
     } else {
         rows
     };
-    look::sheet(t).key("answers").child(look::section(
-        "answers-section",
-        "Your saved answers",
-        Some("What you told the assistant. It reuses these on every application form, and your CV and letters may quote them. Change or delete any that are wrong."),
-        content,
-        t,
-    ))
+    look::sheet(t)
+        .key("answers")
+        .gap(space::S)
+        .child(look::meta(
+            "What you told the assistant. It uses these on forms, and in your CV and letters.",
+            t,
+        ))
+        .child(content)
 }
 
 fn answer(s: &State, a: &Answer, t: &Look) -> El {
@@ -61,7 +62,6 @@ fn answer(s: &State, a: &Answer, t: &Look) -> El {
         Some(text) => {
             let id = a.id.clone();
             let save = look::primary("Save")
-                .icon(&icons::SAVE)
                 .small()
                 .build(t)
                 .key("save-answer")

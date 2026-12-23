@@ -18,7 +18,6 @@ pub fn prepare_button(s: &State, job: &Job, score: Option<&Score>, t: &Look) -> 
     ready.then(|| {
         look::primary("Prepare my application")
             .icon(&icons::FILE_USER)
-            .small()
             .build(t)
             .key("prepare")
             .on_press(move |s: &mut State| prepare::start(s, &id, None))
@@ -80,21 +79,18 @@ fn documents(s: &State, job: &Job, t: &Look) -> El {
     let editing = s.line_edit.as_ref().filter(|e| e.job_id == job.id && !sent);
     let (cv_pdf, letter_pdf) = prepare::pdfs(&s.paths.job_dir(&job.id));
     let pdf = if letter { letter_pdf } else { cv_pdf };
-    let switch = row()
-        .role("radiogroup")
-        .label("Which document")
-        .gap(space::S)
+    let switch = look::segmented("Which document", t)
         .child(
-            look::choice("CV", !letter, t)
+            look::segment("CV", !letter, t)
                 .key("doc-cv")
                 .on_press(|s: &mut State| s.showing_letter = false),
         )
         .child(
-            look::choice("Cover letter", letter, t)
+            look::segment("Cover letter", letter, t)
                 .key("doc-letter")
                 .on_press(|s: &mut State| s.showing_letter = true),
         );
-    let open = look::secondary("Open PDF", On::Sheet).icon(&icons::EXTERNAL_LINK).small().build(t).key("open-pdf").on_press_tx(move |s: &mut State, tx: &mut Tx| {
+    let open = look::secondary("Open PDF", On::Sheet).icon(&icons::EXTERNAL_LINK).small().build(t).key("open-pdf").on_press(move |s: &mut State, tx: &mut Tx| {
         if !pdf.is_file() {
             s.error = Some(format!("The PDF could not be opened: {} is missing. Prepare the application again to make it.", pdf.display()));
         } else if let Err(e) = tx.open_path(&pdf) {
@@ -247,7 +243,7 @@ fn documents(s: &State, job: &Job, t: &Look) -> El {
     look::section(
         "documents",
         "Your CV and cover letter",
-        Some("Written for this job from your CV and answers. Every line was checked against them."),
+        Some("Written for this job. Every line is backed by your CV or your answers."),
         col()
             .w_full()
             .gap(space::L)
@@ -319,7 +315,6 @@ fn lines(p: &Preview, edit: &LineEdit, letter: bool, t: &Look) -> El {
 /// Shown only while the job has no run: saving holds the run, which hides the documents.
 fn line_editor(edit: &LineEdit, text: &TextEdit, t: &Look) -> El {
     let save = look::primary("Save")
-        .icon(&icons::SAVE)
         .small()
         .build(t)
         .key("save-line")

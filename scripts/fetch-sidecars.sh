@@ -5,11 +5,11 @@
 # no Windows build yet). Runs on macOS and in Git Bash on Windows.
 set -euo pipefail
 
-OPENCODE_VERSION=2.4.5
-BROWSE_VERSION=0.3.1
+OPENCODE_VERSION=2.6.7
+BROWSE_VERSION=0.5.1
 # Deadbolt has no stable release yet: a dev build, pinned by its SHA-256 from Anomaly's release manifest
 # (https://anoma.ly/release/deadbolt/cli/dev.json).
-DEADBOLT_VERSION=0.0.0-dev-358
+DEADBOLT_VERSION=0.0.0-dev-369
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 target="${1:-}"
@@ -29,25 +29,25 @@ fi
 case "$target" in
   aarch64-apple-darwin)
     opencode_asset=opencode-darwin-arm64.zip
-    opencode_sha=97077ee772f5ec5f6a5ab9c8365b1022c3fe83368f4aec83d38eb544dfb3400e
+    opencode_sha=d9e33dc8611784f98bfdf290a43fa3cd08c6c3da81e241bea583fe09c728ce51
     browse_pkg=browse-darwin-arm64
-    browse_sha=f0c1fd235248db78f601cf52c1a9d49fdd59ac5f2a80c27a2c84b98e1df02ad8
-    deadbolt_sha=2ecdb65743dc33e132af271704ef1a2af448ff280d1bf584542dda3f110d29c4
+    browse_sha=510e1d7d482449b806d17fb4340ce02db1c8964fc1bdb9dca70f57598096345e
+    deadbolt_sha=cf9b4c9ef393e7836ab5f3025d5c5b1ed9a1001670b7ff538f86ca652febb74e
     deadbolt_asset=deadbolt-$DEADBOLT_VERSION-darwin-arm64.tar.gz
     exe= ;;
   x86_64-apple-darwin)
     opencode_asset=opencode-darwin-x64-baseline.zip
-    opencode_sha=c57a442a1ccc2a3e0a5c841710bbf056c2a1ded2478736a275b557cc71e29a9b
+    opencode_sha=f903b6fc3554c1531b8425da925681b14f29a489ca35858851731ed85d7754f1
     browse_pkg=browse-darwin-x64
-    browse_sha=c3f094d29ff6494e91f4bfcefa358e912a71bb5ff7ca61ff204d6b8a75a992dd
-    deadbolt_sha=54486240c26e103bba89b9cf95a1aa7c868416588b3e21ffac7b5c3dc1e51051
+    browse_sha=3f71c7bbe2547a0305d479a003f82c6fd7f353ae58e87911457260a9d4d26176
+    deadbolt_sha=0ed2255923ad01ab139556ed56796d2a04755f24b0cf702982ec950c138d660c
     deadbolt_asset=deadbolt-$DEADBOLT_VERSION-darwin-x64.tar.gz
     exe= ;;
   x86_64-pc-windows-msvc)
     opencode_asset=opencode-windows-x64-baseline.zip
-    opencode_sha=ed2ae9dc00d7f268bc96f456eb4d61297a0001a12d3eeaf87dd115bffc9bb0a8
+    opencode_sha=3c983d26dba540fd984ba5c49af219ac5dc59067ee45ed3b293e500b6dbd3ea6
     browse_pkg=browse-windows-x64
-    browse_sha=abbb885a3da379f37cc60f6f679e7334505e057c64f93797bde8c3ed3ebfbd9d
+    browse_sha=17ebbe9c7127dae208d20a015cd2e9cb651a42c827805a94d9831cffb66707e9
     deadbolt_sha=
     exe=.exe ;;
   *) echo "Unknown target: $target" >&2; exit 1 ;;

@@ -11,6 +11,7 @@ use crate::find::{self, SearchQuery};
 use crate::opencode::{Client, ModelRef, Stop};
 use crate::paths::Paths;
 use crate::prepare;
+use crate::profile::{self, Card, CardState, Change};
 use crate::state::{self, State};
 use crate::store::{self, Status, read_json, write_json};
 
@@ -27,6 +28,23 @@ pub struct ChatMessage {
     pub notes: Vec<String>,
     /// Documents sent with it, or made in answer to it, by name.
     pub files: Vec<String>,
+    /// A change to the profile: made, or suggested and waiting for the person.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile: Option<Card>,
+    /// Facts from this turn kept with the person's answers.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub remembered: Vec<Remembered>,
+    /// The turn was stopped or failed: it can be tried again.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub again: bool,
+}
+
+/// A fact kept in `answers.json`: its id there, and what it was about, so an id used again later
+/// is not taken for it.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct Remembered {
+    pub id: String,
+    pub question: String,
 }
 
 impl ChatMessage {
@@ -75,6 +93,51 @@ struct Settings {
     model: Option<String>,
     /// Models picked before, the latest first.
     recent: Vec<SavedModel>,
+    theme: Theme,
+}
+
+/// Light, dark, or as the computer is set.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Theme {
+    Light,
+    Dark,
+    /// Also what a value this version does not know reads as.
+    #[default]
+    #[serde(other)]
+    System,
+}
+
+impl Theme {
+    pub fn scheme(self) -> rune::ColorScheme {
+        match self {
+            Theme::System => rune::ColorScheme::System,
+            Theme::Light => rune::ColorScheme::Light,
+            Theme::Dark => rune::ColorScheme::Dark,
+        }
+    }
+}
+
+pub fn saved_theme(paths: &Paths) -> Theme {
+    read_json::<Settings>(&paths.app_file("settings.json"))
+        .map(|s| s.theme)
+        .unwrap_or_default()
+}
+
+/// The person picked light, dark or the computer's setting: shown at once, and kept.
+pub fn set_theme(s: &mut State, theme: Theme) {
+    s.theme = theme;
+    if let Some(handle) = &s.handle {
+        handle.set_color_scheme(theme.scheme());
+    }
+    let file = s.paths.app_file("settings.json");
+    let settings = Settings {
+        theme,
+        ..read_json(&file).unwrap_or_default()
+    };
+    if let Err(e) = write_json(&file, &settings) {
+        eprintln!("Could not save the theme: {e}");
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -181,6 +244,7 @@ pub fn set_model(s: &mut State, model: &ModelRef) {
                 model: m.id.clone(),
             })
             .collect(),
+        theme: s.theme,
     };
     if let Err(e) = write_json(&s.paths.app_file("settings.json"), &settings) {
         eprintln!("Could not save the model: {e}");
@@ -273,13 +337,7 @@ pub enum Action {
         job_id: String,
         direction: Option<String>,
     },
-    UpdateProfile {
-        roles: Vec<String>,
-        locations: Vec<String>,
-        companies: Vec<String>,
-        avoid: Vec<String>,
-        seniority: Option<String>,
-    },
+    UpdateProfile(Change),
     None,
 }
 
@@ -334,7 +392,7 @@ fn check_list(urls: Vec<String>) -> Vec<String> {
 }
 
 /// Whether a link points at this computer or a private or link-local network.
-fn is_local(url: &str) -> bool {
+pub(crate) fn is_local(url: &str) -> bool {
     let Ok(u) = url::Url::parse(url) else {
         return true;
     };
@@ -397,7 +455,11 @@ impl Action {
                     keywords: strings(&a["keywords"]),
                     locations: strings(&a["locations"]),
                     companies: strings(&a["companies"]),
-                    seniority: text_of(&a["seniority"]).unwrap_or_default(),
+                    // "" is the person asking for any level. Left out, `with_profile` uses the profile's.
+                    seniority: match a["seniority"].as_str() {
+                        Some(level) if level.trim().is_empty() => "any".into(),
+                        level => level.unwrap_or_default().trim().to_owned(),
+                    },
                     avoid: strings(&a["avoid"]),
                     instructions: text_of(&a["instructions"]).unwrap_or_default(),
                     // A named site or a planned mission is always searched.
@@ -416,13 +478,7 @@ impl Action {
                 },
                 None => Action::None,
             },
-            "update_profile" => Action::UpdateProfile {
-                roles: strings(&a["add_roles"]),
-                locations: strings(&a["add_locations"]),
-                companies: strings(&a["add_companies"]),
-                avoid: strings(&a["add_avoid"]),
-                seniority: text_of(&a["seniority"]),
-            },
+            "update_profile" => Action::UpdateProfile(Change::from_value(a)),
             _ => Action::None,
         }
     }
@@ -479,9 +535,23 @@ fn write_context(paths: &Paths) -> Result<(), String> {
         .collect();
     // Without Deadbolt (Windows, for now) there are no saved job site logins to sign in with.
     let site_accounts = crate::logins::Logins::new(paths).is_some();
+    // Suggestions they turned down, so the assistant does not bring them up again.
+    let declined: Vec<Value> = load(paths)
+        .messages
+        .iter()
+        .filter_map(|m| m.profile.as_ref())
+        .filter(|c| c.state == CardState::Declined)
+        .flat_map(|c| &c.change.items)
+        .map(|i| json!({ "list": i.list, "value": i.value }))
+        .collect();
     write_json(
         &paths.app_file("chat-context.json"),
-        &json!({ "jobs": jobs, "documents": documents, "site_accounts": site_accounts }),
+        &json!({
+            "jobs": jobs,
+            "documents": documents,
+            "site_accounts": site_accounts,
+            "declined": declined,
+        }),
     )
 }
 
@@ -586,7 +656,8 @@ pub fn send(s: &mut State, text: String) {
             Err(e) => tell(&handle, &client, move |s| {
                 s.chat_say(ChatMessage {
                     notes: vec![e],
-                    ..ChatMessage::assistant("I could not finish that. Please try again.")
+                    again: true,
+                    ..ChatMessage::assistant("I could not finish that.")
                 });
                 s.documents = files::list(&s.paths);
                 finish(s);
@@ -597,18 +668,44 @@ pub fn send(s: &mut State, text: String) {
                     s.chat_session = Some(turn.session);
                     // The reply replaces what streamed in while it was written.
                     s.chat_stream.clear();
-                    for (question, answer) in &turn.remember {
-                        if let Err(e) = s.paths.add_answer(question, answer, None) {
-                            s.error = Some(e);
+                    let mut remembered = Vec::new();
+                    for (question, answer) in turn.remember {
+                        match s.paths.add_answer(&question, &answer, None) {
+                            Ok(Some(id)) => remembered.push(Remembered { id, question }),
+                            // It was there already.
+                            Ok(None) => {}
+                            Err(e) => s.error = Some(e),
                         }
                     }
                     s.answers = s.paths.load_answers();
                     s.documents = files::list(&s.paths);
-                    if turn.reply.is_empty() && made.is_empty() {
+                    let mut suggest = turn.suggest.unwrap_or_default();
+                    let unreadable = suggest.leave_out_unreadable();
+                    let notes = (!unreadable.is_empty()).then(|| {
+                        format!(
+                            "The app can't read the jobs page of {} yet, so I left {} out. You can paste links to their jobs.",
+                            find::and_list(&unreadable),
+                            if unreadable.len() == 1 { "it" } else { "them" }
+                        )
+                    });
+                    let new = !suggest.still_new(&s.paths.load_profile()).is_empty()
+                        || suggest.level.is_some();
+                    let suggest = new.then(|| Card {
+                        change: suggest,
+                        ..Card::default()
+                    });
+                    if turn.reply.is_empty()
+                        && made.is_empty()
+                        && suggest.is_none()
+                        && remembered.is_empty()
+                    {
                         s.save_chat();
                     } else {
                         s.chat_say(ChatMessage {
                             files: made,
+                            profile: suggest,
+                            remembered,
+                            notes: notes.into_iter().collect(),
                             ..ChatMessage::assistant(turn.reply)
                         });
                     }
@@ -618,6 +715,34 @@ pub fn send(s: &mut State, text: String) {
         }
     });
     s.chat_turn = Some(Turn { stop, thread });
+}
+
+/// Sends the person's last message again, after a turn that was stopped or failed. When nothing
+/// else came of that turn, the new try takes its place. What they are typing stays.
+pub fn try_again(s: &mut State) {
+    let Some(at) = s.chat_messages.iter().rposition(|m| m.role == "user") else {
+        return;
+    };
+    if !ready(s) {
+        return;
+    }
+    let ChatMessage { text, files, .. } = s.chat_messages[at].clone();
+    if s.chat_messages[at + 1..].iter().all(|m| m.again) {
+        s.chat_messages.truncate(at);
+    }
+    let draft = std::mem::take(&mut s.chat_input);
+    let attached = std::mem::replace(&mut s.chat_files, files);
+    send(s, text);
+    s.chat_input = draft;
+    s.chat_files = attached;
+}
+
+/// Takes a remembered fact out of the person's answers again.
+pub fn forget(s: &mut State, id: &str) {
+    if let Err(e) = s.paths.change_answer(id, None) {
+        s.error = Some(e);
+    }
+    s.answers = s.paths.load_answers();
 }
 
 /// The message as the assistant gets it: with where to read what the person attached.
@@ -649,14 +774,50 @@ pub fn stop(s: &mut State) {
     }
     let session = s.chat_session.clone();
     s.questions.retain(|q| Some(&q.session) != session.as_ref());
-    s.chat_say(ChatMessage::assistant("Stopped."));
+    s.chat_say(ChatMessage {
+        again: true,
+        ..ChatMessage::assistant("Stopped.")
+    });
     s.documents = files::list(&s.paths);
     finish(s);
+}
+
+/// What a search is doing now. The same kind of work again takes the place of its last line, so
+/// the steps stay few: the boards, the job sites, the postings, the checks.
+pub fn step(s: &mut State, words: String) {
+    let same = s.chat_steps.last().is_some_and(|l| kind(l) == kind(&words));
+    if same {
+        s.chat_steps.pop();
+    }
+    s.chat_progress = words.clone();
+    s.chat_steps.push(words);
+}
+
+fn kind(step: &str) -> &str {
+    // "Looking at" is the employers' boards, "Looking on" the job sites.
+    let words = if step.starts_with("Looking") { 10 } else { 7 };
+    step.get(..words).unwrap_or(step)
+}
+
+/// A step once it is over, in the past.
+pub fn step_done(step: &str) -> String {
+    match kind(step) {
+        "Looking at" => "Looked at employers' own job boards".into(),
+        "Looking on" => {
+            let sites = step.trim_start_matches("Looking on ");
+            let sites = sites.split(" in your browser").next().unwrap_or(sites);
+            format!("Looked on {sites} in your browser")
+        }
+        "Reading" => "Read the postings".into(),
+        "Checkin" => "Checked them against your CV".into(),
+        _ => step.into(),
+    }
 }
 
 fn finish(s: &mut State) {
     s.chat_busy = false;
     s.chat_progress.clear();
+    s.chat_steps.clear();
     s.chat_stream.clear();
 }
 
@@ -667,6 +828,8 @@ struct Answered {
     action: Action,
     /// Facts to keep with the person's answers: (what it is about, the fact).
     remember: Vec<(String, String)>,
+    /// A change to the profile the assistant suggests.
+    suggest: Option<Change>,
 }
 
 /// One turn with `ja-chat`. `on_session` hears the session before the turn starts.
@@ -709,6 +872,7 @@ fn converse(
         reply,
         action,
         remember: to_remember(file.as_deref()),
+        suggest: suggested(file.as_deref()),
     })
 }
 
@@ -723,6 +887,12 @@ fn to_remember(file: Option<&str>) -> Vec<(String, String)> {
         .flatten()
         .filter_map(|r| Some((text_of(&r["question"])?, text_of(&r["answer"])?)))
         .collect()
+}
+
+/// The change to the profile `chat-action.json` suggests.
+fn suggested(file: Option<&str>) -> Option<Change> {
+    let v: Value = serde_json::from_str(file?).ok()?;
+    Some(Change::from_value(&v["suggest"])).filter(|c| !c.is_empty())
 }
 
 /// Whether `chat-action.json` parses and says something: a reply or an action.
@@ -810,6 +980,11 @@ fn act(
                     (0, 0) if !outcome.looked => "I could not look for new jobs this time, and none of your saved jobs match.".to_owned(),
                     (0, 0) => "I found no new jobs that fit, and none of your saved jobs match.".to_owned(),
                     (0, _) => "I found some jobs, but none could be checked against your CV. Try again in a moment.".to_owned(),
+                    // Said plainly, so "best fit" never sits above a list that says "Not a fit".
+                    (n, _) if !outcome.job_ids.iter().any(|id| fits(s, id)) => match n {
+                        1 => "I found one job, but it is not a good fit for your CV.".to_owned(),
+                        n => format!("I found {n} jobs, but none is a good fit for your CV. The closest is first."),
+                    },
                     (1, _) => "Here is the best fit I found.".to_owned(),
                     (n, _) => format!("Here are the best {n} I found, best fit first."),
                 };
@@ -825,30 +1000,19 @@ fn act(
             run_prepare(s, &job_id, direction);
             finish(s);
         }),
-        Action::UpdateProfile {
-            roles,
-            locations,
-            companies,
-            avoid,
-            seniority,
-        } => tell(handle, client, move |s| {
-            if let Err(e) = update_profile(
-                s,
-                &roles,
-                &locations,
-                &companies,
-                &avoid,
-                seniority.as_deref(),
-            ) {
-                s.chat_say(ChatMessage {
-                    notes: vec![e],
-                    ..ChatMessage::assistant("Your profile could not be saved.")
-                });
-            }
+        Action::UpdateProfile(change) => tell(handle, client, move |s| {
+            change_profile(s, &change);
             finish(s);
         }),
         Action::None => tell(handle, client, finish),
     }
+}
+
+/// Whether the job's check found it worth a look at all.
+fn fits(s: &State, job_id: &str) -> bool {
+    s.jobs.iter().any(|(job, score)| {
+        job.id == job_id && score.as_ref().is_some_and(|x| x.band() != "Not a fit")
+    })
 }
 
 /// Fills what the search left open from the profile: the level and things to avoid.
@@ -954,86 +1118,98 @@ fn run_prepare(s: &mut State, job_id: &str, direction: Option<String>) {
     });
 }
 
-/// Adds the entries not in the list yet, split on commas and new lines like the Profile form.
-/// Whether anything was added.
-fn merge(list: &mut Vec<String>, add: &[String]) -> bool {
-    let mut changed = false;
-    for a in add.iter().flat_map(|a| store::split_list(a)) {
-        if !list.iter().any(|x| x.eq_ignore_ascii_case(&a)) {
-            list.push(a);
-            changed = true;
+/// Makes a change the person asked for, and shows it under the reply with a way to undo it.
+fn change_profile(s: &mut State, change: &Change) {
+    match profile::apply(s, change) {
+        Ok(done) if done.is_empty() => {}
+        Ok(change) => {
+            let card = Some(Card {
+                change,
+                state: CardState::Done,
+                ..Card::default()
+            });
+            match s.chat_messages.last_mut() {
+                Some(m) if m.role == "assistant" && m.profile.is_none() => {
+                    m.profile = card;
+                    s.save_chat();
+                }
+                _ => s.chat_say(ChatMessage {
+                    profile: card,
+                    ..ChatMessage::assistant("")
+                }),
+            }
         }
+        Err(e) => s.chat_say(ChatMessage {
+            notes: vec![e],
+            ..ChatMessage::assistant("Your profile could not be saved.")
+        }),
     }
-    changed
 }
 
-/// Adds to the saved profile and shows the changed fields on the Profile screen. Unsaved edits
-/// to the other fields stay as they are.
-pub fn update_profile(
-    s: &mut State,
-    roles: &[String],
-    locations: &[String],
-    companies: &[String],
-    avoid: &[String],
-    seniority: Option<&str>,
-) -> Result<(), String> {
-    let mut p = s.paths.load_profile();
-    let level = seniority
-        .map(str::trim)
-        .filter(|l| !l.is_empty() && *l != p.seniority);
-    let changed = (
-        merge(&mut p.target_roles, roles),
-        merge(&mut p.locations, locations),
-        level.is_some(),
-        merge(&mut p.companies, companies),
-        merge(&mut p.avoid, avoid),
-    );
-    if let Some(level) = level {
-        p.seniority = level.to_owned();
-    }
-    s.paths.save_profile(&p)?;
-    for (changed, edit, saved, text) in [
-        (
-            changed.0,
-            &mut s.roles,
-            &mut s.saved.roles,
-            p.target_roles.join(", "),
-        ),
-        (
-            changed.1,
-            &mut s.locations,
-            &mut s.saved.locations,
-            p.locations.join(", "),
-        ),
-        (
-            changed.2,
-            &mut s.seniority,
-            &mut s.saved.seniority,
-            p.seniority.clone(),
-        ),
-        (
-            changed.3,
-            &mut s.companies,
-            &mut s.saved.companies,
-            p.companies.join(", "),
-        ),
-        (
-            changed.4,
-            &mut s.avoid,
-            &mut s.saved.avoid,
-            p.avoid.join(", "),
-        ),
-    ] {
-        if changed {
-            state::set_saved(edit, saved, text);
+/// The person ticks or unticks one entry of a suggestion.
+pub fn toggle_suggested(s: &mut State, message: usize, item: usize) {
+    if let Some(card) = card(s, message) {
+        match card.off.iter().position(|x| *x == item) {
+            Some(at) => drop(card.off.remove(at)),
+            None => card.off.push(item),
         }
     }
-    s.check_companies();
-    Ok(())
+}
+
+/// The person takes the ticked part of a suggestion.
+pub fn accept_suggested(s: &mut State, message: usize) {
+    let Some(Card {
+        mut change, off, ..
+    }) = card(s, message).cloned()
+    else {
+        return;
+    };
+    let mut at = 0..;
+    change
+        .items
+        .retain(|_| !off.contains(&at.next().unwrap_or(0)));
+    settle(s, message, &change, CardState::Done);
+}
+
+/// Takes back a change shown in the chat.
+pub fn undo_change(s: &mut State, message: usize) {
+    if let Some(change) = card(s, message).map(|c| c.change.undo()) {
+        settle(s, message, &change, CardState::Undone);
+    }
+}
+
+pub fn decline_suggested(s: &mut State, message: usize) {
+    if let Some(card) = card(s, message) {
+        card.state = CardState::Declined;
+        s.save_chat();
+    }
+}
+
+fn card(s: &mut State, message: usize) -> Option<&mut Card> {
+    s.chat_messages.get_mut(message)?.profile.as_mut()
+}
+
+/// Makes a change from a card and leaves the card saying so.
+fn settle(s: &mut State, message: usize, change: &Change, state: CardState) {
+    match profile::apply(s, change) {
+        Ok(done) => {
+            if let Some(card) = card(s, message) {
+                // An undone card keeps saying what was undone.
+                if state == CardState::Done {
+                    card.change = done;
+                    card.off.clear();
+                }
+                card.state = state;
+            }
+            s.save_chat();
+        }
+        Err(e) => s.error = Some(e),
+    }
 }
 
 /// "New chat": forgets the conversation and deletes its session.
 pub fn clear(s: &mut State) {
+    s.confirm_new_chat = false;
     stop(s);
     if let (Some(session), Some(client)) = (s.chat_session.take(), s.client()) {
         std::thread::spawn(move || {
@@ -1157,6 +1333,20 @@ mod tests {
     }
 
     #[test]
+    fn the_theme_and_the_model_keep_each_other() {
+        let mut s = State::open(temp_paths(), None);
+        assert_eq!(s.theme, Theme::System);
+        set_theme(&mut s, Theme::Dark);
+        set_model(&mut s, &ModelRef::parse("opencode/c"));
+        assert_eq!(saved_theme(&s.paths), Theme::Dark);
+        set_theme(&mut s, Theme::Light);
+        assert_eq!(saved_theme(&s.paths), Theme::Light);
+        assert_eq!(saved_model(&s.paths), Some(ModelRef::parse("opencode/c")));
+        std::fs::write(s.paths.app_file("settings.json"), r#"{"theme":"sepia"}"#).unwrap();
+        assert_eq!(saved_theme(&s.paths), Theme::System);
+    }
+
+    #[test]
     fn parses_search() {
         let file = r#"{"reply":"Looking now.","action":{"kind":"search","limit":50,"keywords":["SQL"],"roles":["Data Analyst"],"locations":["London"],"companies":["Monzo","Wise"],"seniority":"junior","avoid":["sales"],"instructions":"Full time only.","use_sites":false}}"#;
         let (reply, action) = parse_action(Some(file), "");
@@ -1195,6 +1385,18 @@ mod tests {
         let (_, action) = parse_action(Some(r#"{"reply":"x","action":{"kind":"search"}}"#), "");
         let Action::Search(q) = action else { panic!() };
         assert_eq!(q.limit, 10);
+        // "Any level" is kept; a level left out comes from the profile.
+        let profile = store::Profile {
+            seniority: "junior".into(),
+            ..store::Profile::default()
+        };
+        assert_eq!(with_profile(q, &profile).seniority, "junior");
+        let (_, action) = parse_action(
+            Some(r#"{"reply":"x","action":{"kind":"search","seniority":""}}"#),
+            "",
+        );
+        let Action::Search(q) = action else { panic!() };
+        assert_eq!(with_profile(q, &profile).seniority, "any");
         // Missions are searched even when the search says not to use sites; one without a brief is dropped.
         let (_, action) = parse_action(
             Some(
@@ -1266,16 +1468,21 @@ mod tests {
             ),
             "",
         );
+        let Action::UpdateProfile(change) = a else {
+            panic!("{a:?}")
+        };
         assert_eq!(
-            a,
-            Action::UpdateProfile {
-                roles: vec![],
-                locations: vec!["Manchester".into()],
-                companies: vec!["Monzo".into()],
-                avoid: vec![],
-                seniority: None
-            }
+            change
+                .items
+                .iter()
+                .map(|i| (i.list.name(), i.value.as_str(), i.remove))
+                .collect::<Vec<_>>(),
+            [
+                ("Where", "Manchester", false),
+                ("Employers to follow", "Monzo", false)
+            ]
         );
+        assert_eq!(change.level, None);
         let (reply, a) = parse_action(
             Some(r#"{"reply":"Your best fit is Moniepoint.","action":{"kind":"none"}}"#),
             "",
@@ -1665,73 +1872,112 @@ mod tests {
         assert_eq!(saved_model(&paths), Some(b));
     }
 
+    /// A suggestion changes nothing until the person takes it, and only what they left ticked.
     #[test]
-    fn profile_updates_merge() {
-        let paths = temp_paths();
-        let mut s = State::open(paths.clone(), None);
-        let mut p = store::Profile {
-            target_roles: vec!["Data Analyst".into()],
-            companies: vec!["Monzo".into()],
-            ..store::Profile::default()
-        };
-        p.avoid = vec!["sales".into()];
-        paths.save_profile(&p).unwrap();
-        update_profile(
-            &mut s,
-            &["data analyst".into(), "BI Analyst".into()],
-            &["Manchester".into()],
-            &["monzo".into(), "Wise".into()],
-            &["Sales".into(), "contract".into()],
-            Some("junior"),
-        )
-        .unwrap();
-        let p = paths.load_profile();
-        assert_eq!(p.target_roles, vec!["Data Analyst", "BI Analyst"]);
-        assert_eq!(p.locations, vec!["Manchester"]);
-        assert_eq!(p.companies, vec!["Monzo", "Wise"]);
-        assert_eq!(p.avoid, vec!["sales", "contract"]);
-        assert_eq!(p.seniority, "junior");
-        assert_eq!(s.companies.text, "Monzo, Wise");
-        assert!(!s.profile_changed());
+    fn a_suggestion_waits_for_the_person() {
+        let mut s = State::open(temp_paths(), None);
+        let file = r#"{"reply":"These hire for your role.","suggest":{"add_companies":["Monzo","Wise","Kuda"]},"action":{"kind":"none"}}"#;
+        let change = suggested(Some(file)).unwrap();
+        s.chat_say(ChatMessage {
+            profile: Some(Card {
+                change,
+                ..Card::default()
+            }),
+            ..ChatMessage::assistant("These hire for your role.")
+        });
+        assert!(s.paths.load_profile().companies.is_empty());
+        toggle_suggested(&mut s, 0, 1);
+        accept_suggested(&mut s, 0);
+        assert_eq!(s.paths.load_profile().companies, ["Monzo", "Kuda"]);
+        undo_change(&mut s, 0);
+        assert!(s.paths.load_profile().companies.is_empty());
+        assert_eq!(
+            load(&s.paths).messages,
+            s.chat_messages,
+            "kept in chat.json"
+        );
+
+        s.chat_messages[0].profile.as_mut().unwrap().state = CardState::Asked;
+        decline_suggested(&mut s, 0);
+        write_context(&s.paths).unwrap();
+        let context: Value = read_json(&s.paths.app_file("chat-context.json")).unwrap();
+        assert_eq!(
+            context["declined"][0],
+            json!({ "list": "companies", "value": "Monzo" })
+        );
     }
 
     #[test]
-    fn profile_updates_keep_other_unsaved_edits() {
-        let paths = temp_paths();
-        paths
-            .save_profile(&store::Profile {
-                target_roles: vec!["Data Analyst".into()],
-                ..store::Profile::default()
-            })
-            .unwrap();
-        let mut s = State::open(paths.clone(), None);
-        s.roles = TextEdit::new("Data Analyst, BI Analyst");
-        s.locations = TextEdit::new("Lagos");
-        update_profile(
+    fn a_search_shows_a_few_steps() {
+        let mut s = State::open(temp_paths(), None);
+        for words in [
+            "Looking at jobs at Monzo and Wise",
+            "Looking at jobs at Kuda",
+            "Reading Kuda's Data Analyst posting",
+            "Reading postings for your keywords (2 of 9)",
+            "Looking on Indeed and Reed in your browser. This is slow on purpose.",
+            "Checking jobs 1 to 3 of 8 against your CV",
+            "Checking jobs 4 to 6 of 8 against your CV",
+        ] {
+            step(&mut s, words.into());
+        }
+        assert_eq!(s.chat_steps.len(), 4, "{:?}", s.chat_steps);
+        assert_eq!(s.chat_progress, "Checking jobs 4 to 6 of 8 against your CV");
+        let done: Vec<String> = s.chat_steps.iter().map(|x| step_done(x)).collect();
+        assert_eq!(
+            done,
+            [
+                "Looked at employers' own job boards",
+                "Read the postings",
+                "Looked on Indeed and Reed in your browser",
+                "Checked them against your CV"
+            ]
+        );
+    }
+
+    /// A stopped turn is tried again in its place, with its files, and a draft being typed stays.
+    #[test]
+    fn a_stopped_turn_can_be_tried_again() {
+        let mut s = State::open(temp_paths(), None);
+        s.phase = state::Phase::Ready;
+        s.connected = vec!["openai".into()];
+        s.chat_messages = vec![
+            ChatMessage::user("Hello"),
+            ChatMessage::assistant("Hi."),
+            ChatMessage {
+                files: vec!["CV.pdf".into()],
+                ..ChatMessage::user("Read this")
+            },
+            ChatMessage {
+                again: true,
+                ..ChatMessage::assistant("Stopped.")
+            },
+        ];
+        s.chat_input = TextEdit::new("a draft");
+        try_again(&mut s);
+        let said: Vec<&str> = s.chat_messages.iter().map(|m| m.text.as_str()).collect();
+        assert_eq!(said[..3], ["Hello", "Hi.", "Read this"]);
+        assert_eq!(s.chat_messages[2].files, ["CV.pdf"]);
+        assert!(!said.contains(&"Stopped."));
+        assert_eq!(
+            (s.chat_input.text.as_str(), s.chat_files.len()),
+            ("a draft", 0)
+        );
+    }
+
+    /// What the person asked for is done at once, and shown under the reply.
+    #[test]
+    fn an_asked_for_change_shows_under_the_reply() {
+        let mut s = State::open(temp_paths(), None);
+        s.chat_say(ChatMessage::assistant("Added Tesco."));
+        change_profile(
             &mut s,
-            &[],
-            &[],
-            &["Monzo, Wise".into(), "Stripe\nwise".into()],
-            &[],
-            None,
-        )
-        .unwrap();
-        assert_eq!(
-            paths.load_profile().companies,
-            vec!["Monzo", "Wise", "Stripe"]
+            &Change::from_value(&json!({ "add_companies": ["Tesco"] })),
         );
-        assert_eq!(s.companies.text, "Monzo, Wise, Stripe");
-        assert_eq!(s.saved.companies, "Monzo, Wise, Stripe");
-        // Untouched fields keep the person's unsaved edits, still unsaved.
-        assert_eq!(
-            (s.roles.text.as_str(), s.saved.roles.as_str()),
-            ("Data Analyst, BI Analyst", "Data Analyst")
-        );
-        assert_eq!(
-            (s.locations.text.as_str(), s.saved.locations.as_str()),
-            ("Lagos", "")
-        );
-        assert!(s.profile_changed());
+        assert_eq!(s.paths.load_profile().companies, ["Tesco"]);
+        assert_eq!(s.chat_messages.len(), 1);
+        let card = s.chat_messages[0].profile.as_ref().unwrap();
+        assert_eq!(card.state, CardState::Done);
     }
 }
 
@@ -1814,5 +2060,82 @@ mod real_chat {
         }
         assert!(!outcome.job_ids.is_empty() && outcome.job_ids.len() <= q.limit);
         let _ = client.delete_session(&session);
+    }
+
+    /// The Assistant and the profile, for real: it suggests without changing anything, makes a
+    /// change that was asked for, takes it out again, and keeps a fact from a document.
+    /// `JSA_DATA_DIR=<scratch> JSA_MODEL=<cheap model> JSA_VARIANT=low JSA_SHARED_LOGIN=1
+    /// cargo test -p job-search-assistant real_profile -- --ignored --nocapture`
+    #[test]
+    #[ignore = "starts the engine and spends model tokens"]
+    fn real_profile() {
+        assert!(
+            std::env::var_os("JSA_DATA_DIR").is_some(),
+            "set JSA_DATA_DIR to a scratch folder"
+        );
+        let paths = Paths::new();
+        paths.ensure().unwrap();
+        let cv = include_str!("../../tests/fixtures/cv.md")
+            .lines()
+            .map(|l| l.split_once("] ").map_or("", |(_, t)| t))
+            .collect::<Vec<_>>();
+        paths.save_cv(&cv.join("\n")).unwrap();
+        std::fs::copy(
+            "../tests/fixtures/profile.json",
+            paths.data.join("profile.json"),
+        )
+        .unwrap();
+        let certificate = paths.data.join("First aid certificate.txt");
+        std::fs::write(
+            &certificate,
+            "Certificate of Completion. Amara Okafor completed Emergency First Aid at Work, Level 3, with St John Ambulance on 14 March 2026.",
+        )
+        .unwrap();
+        let name = files::add(&paths, &certificate).unwrap();
+
+        let server = crate::opencode::start(&paths).unwrap();
+        let client = server.client.clone();
+        let model = client.model().unwrap();
+        let mut s = State::open(paths.clone(), None);
+        let mut session = None;
+        let mut ask = |text: &str| {
+            write_context(&paths).unwrap();
+            let a = converse(&client, &model, &paths, session.clone(), text, |_| {}).unwrap();
+            println!(
+                "\n> {text}\n{}\naction {:?}\nsuggest {:?}\nremember {:?}",
+                a.reply, a.action, a.suggest, a.remember
+            );
+            session = Some(a.session.clone());
+            a
+        };
+
+        let a = ask("Which other companies hire people like me? Don't search for jobs now.");
+        assert_eq!(a.action, Action::None, "nothing changes unasked");
+        let mut suggest = a.suggest.expect("employers to follow, as a suggestion");
+        let left_out = suggest.leave_out_unreadable();
+        println!("left out {left_out:?}, offered {:?}", suggest.items);
+        assert!(!suggest.items.is_empty(), "some the app can follow");
+
+        let Action::UpdateProfile(change) = ask("Add Leeds to where I can work").action else {
+            panic!("a change to the profile")
+        };
+        profile::apply(&mut s, &change).unwrap();
+        assert!(paths.load_profile().locations.iter().any(|l| l == "Leeds"));
+
+        let Action::UpdateProfile(change) = ask("Take Leeds out again").action else {
+            panic!("a change to the profile")
+        };
+        profile::apply(&mut s, &change).unwrap();
+        assert!(!paths.load_profile().locations.iter().any(|l| l == "Leeds"));
+
+        let text = with_attached(&paths, "Save what matters in this", &[name]);
+        let kept = ask(&text).remember;
+        assert!(
+            kept.iter().any(|(_, answer)| answer.contains("2026")),
+            "{kept:?}"
+        );
+        if let Some(session) = session {
+            let _ = client.delete_session(&session);
+        }
     }
 }

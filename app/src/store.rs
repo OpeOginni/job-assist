@@ -205,7 +205,7 @@ impl Score {
             s if s >= 4.5 => "Strong match",
             s if s >= 4.0 => "Worth applying",
             s if s >= 3.0 => "Maybe",
-            _ => "Skip",
+            _ => "Not a fit",
         }
     }
 
@@ -339,7 +339,7 @@ impl Paths {
         question: &str,
         answer: &str,
         job_id: Option<String>,
-    ) -> Result<(), String> {
+    ) -> Result<Option<String>, String> {
         let _guard = lock(&ANSWERS_LOCK);
         let path = self.data.join("answers.json");
         let mut answers: Vec<Answer> = read_list(&path)?;
@@ -347,7 +347,7 @@ impl Paths {
             .iter()
             .any(|a| a.question == question && a.answer == answer && a.job_id == job_id)
         {
-            return Ok(());
+            return Ok(None);
         }
         let next = answers
             .iter()
@@ -355,14 +355,15 @@ impl Paths {
             .max()
             .unwrap_or(0)
             + 1;
+        let id = format!("a{next}");
         answers.push(Answer {
-            id: format!("a{next}"),
+            id: id.clone(),
             question: question.into(),
             answer: answer.into(),
             date: today(),
             job_id,
         });
-        write_json(&path, &answers)
+        write_json(&path, &answers).map(|_| Some(id))
     }
 
     /// Changes a saved answer's words, or removes it with `None`. A file that cannot be read is
@@ -790,6 +791,12 @@ impl Paths {
         jobs.sort_by(|a, b| b.0.added.cmp(&a.0.added).then(b.0.id.cmp(&a.0.id)));
         jobs
     }
+}
+
+/// The town of an address: "Lagos" of "Lagos, Nigeria". Lists are kept as text split on commas, so the
+/// whole address would become two places and widen the search to the country.
+pub fn town(address: &str) -> String {
+    address.split(',').next().unwrap_or_default().trim().into()
 }
 
 pub fn split_list(text: &str) -> Vec<String> {

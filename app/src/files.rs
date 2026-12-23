@@ -137,23 +137,46 @@ pub fn pick(tx: &mut Tx, attach: bool) {
     });
 }
 
-fn add_all(s: &mut State, files: Vec<PathBuf>, attach: bool) {
-    if s.adding_files || files.is_empty() {
+/// Adds files the person picked or dropped. With `attach` they also go with the next message.
+/// Files that come while others are being read wait their turn.
+pub fn add_all(s: &mut State, files: Vec<PathBuf>, attach: bool) {
+    if files.is_empty() {
+        return;
+    }
+    if s.adding_files {
+        s.files_next.extend(files.into_iter().map(|f| (f, attach)));
         return;
     }
     s.files_note = None;
     s.adding_files = true;
+    if attach {
+        s.files_reading = files
+            .iter()
+            .filter_map(|f| Some(f.file_name()?.to_string_lossy().into_owned()))
+            .collect();
+    }
     let paths = s.paths.clone();
     // Reading a long PDF takes a moment.
     let work = move || files.iter().map(|f| add(&paths, f)).collect::<Vec<_>>();
     let done = move |s: &mut State, added: Vec<Result<String, String>>| {
         s.adding_files = false;
+        s.files_reading.clear();
+        let mut problems = Vec::new();
         for file in added {
             match file {
                 Ok(name) if attach => s.chat_files.push(name),
                 Ok(_) => {}
-                Err(e) => s.files_note = Some(e),
+                Err(e) => problems.push(e),
             }
+        }
+        let next = std::mem::take(&mut s.files_next);
+        if let Some(attach) = next.first().map(|(_, attach)| *attach) {
+            let (now, later): (Vec<_>, Vec<_>) = next.into_iter().partition(|(_, a)| *a == attach);
+            add_all(s, now.into_iter().map(|(f, _)| f).collect(), attach);
+            s.files_next.extend(later);
+        }
+        if !problems.is_empty() {
+            s.files_note = Some(problems.join(" "));
         }
         s.documents = list(&s.paths);
     };
@@ -207,12 +230,16 @@ pub enum PreviewBody {
     /// A CSV or TSV file: its first rows, each a list of cells.
     Table(Vec<Vec<String>>),
     Image(Pixels, u32, u32),
+    /// A PDF's first pages, each with its size, and how many it has in all.
+    Pages(Vec<(Pixels, u32, u32)>, usize),
     Failed(String),
 }
 
 /// The most text a preview shows, and the most rows of a table.
 const PREVIEW_CHARS: usize = 60_000;
 const PREVIEW_ROWS: usize = 200;
+/// The most pages of a PDF a preview shows: each is a picture held in memory.
+const PREVIEW_PAGES: usize = 10;
 
 /// Opens the quick preview of a document. PDF and Word text, and pictures, are read off the UI
 /// thread.
@@ -269,7 +296,20 @@ fn load_preview(path: &Path) -> PreviewBody {
         }
         "md" => read().map(|t| PreviewBody::Markdown(cut(t))),
         "html" | "htm" => read().map(|t| PreviewBody::Text(cut(jsa_feeds::html_to_text(&t)))),
-        "pdf" | "docx" => import::extract(path)
+        "pdf" => std::fs::read(path)
+            .map_err(|e| e.to_string())
+            .and_then(|bytes| jsa_render::pdf_pages(bytes, PREVIEW_PAGES))
+            .map(|(pages, all)| {
+                let pages = pages.into_iter().map(|p| {
+                    let (w, h) = (p.width, p.height);
+                    (Pixels::from_rgba(w, h, p.rgba), w, h)
+                });
+                PreviewBody::Pages(pages.collect(), all)
+            })
+            // One that cannot be drawn may still have its words.
+            .or_else(|_| import::extract(path).map(|t| PreviewBody::Text(cut(t))))
+            .map_err(|_| "The PDF can't be shown.".to_owned()),
+        "docx" => import::extract(path)
             .map(|t| PreviewBody::Text(cut(t)))
             .map_err(|_| "No text could be read from this file.".to_owned()),
         _ => read().map(|t| PreviewBody::Text(cut(t))),
@@ -367,7 +407,7 @@ mod tests {
     fn previews_read_each_kind() {
         let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures");
         assert!(
-            matches!(load_preview(&fixtures.join("cv.pdf")), PreviewBody::Text(t) if t.contains("Amara"))
+            matches!(load_preview(&fixtures.join("cv.pdf")), PreviewBody::Pages(p, all) if p.len() == all && all > 0)
         );
         let root =
             std::env::temp_dir().join(format!("jsa-preview-{}", uuid::Uuid::new_v4().simple()));

@@ -3,6 +3,10 @@
 //! packages are read. The system's installed fonts are a fallback, used only for characters
 //! Source Sans 3 lacks (Arabic, Hebrew, Devanagari, CJK).
 
+mod pdf;
+
+pub use pdf::pdf_pages;
+
 use std::path::PathBuf;
 use std::sync::{LazyLock, OnceLock};
 
