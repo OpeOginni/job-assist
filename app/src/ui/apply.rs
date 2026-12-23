@@ -19,7 +19,7 @@ pub fn apply_button(s: &State, job: &Job, t: &Look) -> Option<El> {
     let button = if again {
         look::secondary("Fill form again", On::Sheet).icon(&icons::REFRESH_CW)
     } else if crate::find::needs_source(&job.url) && job.apply_url.is_empty() {
-        look::primary("Find and fill form").icon(&icons::SEARCH)
+        look::primary("Find application form").icon(&icons::SEARCH)
     } else {
         look::primary("Fill application form").icon(&icons::SEND)
     };
@@ -34,7 +34,7 @@ pub fn apply_button(s: &State, job: &Job, t: &Look) -> Option<El> {
 /// Sends a reviewed form, the way the person picked under it: the next step, always in reach.
 pub fn send_button(s: &State, job: &Job, t: &Look) -> Option<El> {
     let app = apply::shown(s, &job.id)?;
-    if job.status == Status::Applied || s.run_for(&job.id).is_some() || !apply::reviewable(app) {
+    if job.marked_applied() || s.run_for(&job.id).is_some() || !apply::reviewable(app) {
         return None;
     }
     let id = job.id.clone();
@@ -58,7 +58,31 @@ pub fn send_button(s: &State, job: &Job, t: &Look) -> Option<El> {
 /// What sits under the job's header: why the last step stopped, then the review or the record.
 pub fn sections(s: &State, job: &Job, t: &Look) -> Vec<El> {
     let mut out = Vec::new();
-    if s.run_for(&job.id).is_some() || job.status == Status::Applied {
+    if s.run_for(&job.id).is_some() || job.marked_applied() {
+        return out;
+    }
+    if let Some(url) = s.per_job.get(&job.id).and_then(|p| p.pending_form.clone()) {
+        let host = url::Url::parse(&url)
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_owned))
+            .unwrap_or_default();
+        let open = look::secondary("Open site", On::Sheet)
+            .small()
+            .build(t)
+            .key("inspect-form")
+            .on_press(move |s: &mut State, tx: &mut Tx| {
+                if let Err(e) = tx.open_url(&url) {
+                    s.error = Some(e.to_string());
+                }
+            });
+        out.push(look::notice(
+            &icons::EXTERNAL_LINK,
+            Tone::Quiet,
+            "Check the application site",
+            Some(format!("Filling the form may share your details, CV and letter with {host}. You’ll review it before submission.")),
+            Some(open),
+            t,
+        ));
         return out;
     }
     if job.status == Status::Ready && s.per_job.get(&job.id).is_some_and(|p| p.applying_manually) {

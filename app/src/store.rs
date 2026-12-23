@@ -92,6 +92,16 @@ pub enum Status {
     New,
 }
 
+impl Job {
+    pub fn marked_applied(&self) -> bool {
+        self.status == Status::Applied
+            || self
+                .history
+                .iter()
+                .any(|entry| entry.status == Status::Applied.as_str())
+    }
+}
+
 impl Status {
     /// Statuses a person sets by hand, with the menu's words.
     pub const HAND: [(Status, &str); 5] = [

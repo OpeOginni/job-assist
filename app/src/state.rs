@@ -58,6 +58,7 @@ pub struct PerJob {
     /// Why filling or sending its form did not finish.
     pub apply_failed: Option<apply::Failed>,
     pub applying_manually: bool,
+    pub pending_form: Option<String>,
     /// Its cached logo, and the address last tried for one.
     pub logo: Option<Pixels>,
     pub logo_tried: Option<String>,
@@ -2355,6 +2356,7 @@ pub fn set_status(s: &mut State, job_id: &str, status: Status) {
         Ok(_) => {
             let held = s.per_job_mut(job_id);
             held.applying_manually = false;
+            held.pending_form = None;
             if status == Status::Applied {
                 held.apply_failed = None;
             }

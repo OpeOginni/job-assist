@@ -310,6 +310,7 @@ pub fn due(paths: &Paths) -> bool {
 /// Saved jobs and links already seen, updated as each search finds more.
 pub struct Known {
     keys: HashSet<String>,
+    leads: Vec<Job>,
     pinned: Vec<String>,
     have: Vec<(String, String, String)>,
     /// Links of the jobs there are and of postings added before, for the job-site search to skip.
@@ -327,6 +328,15 @@ impl Known {
             }
         }
         Known {
+            leads: jobs
+                .iter()
+                .filter(|(j, _)| {
+                    j.status == Status::Unreadable
+                        && j.description.trim().is_empty()
+                        && needs_source(&j.url)
+                })
+                .map(|(j, _)| j.clone())
+                .collect(),
             pinned: jobs
                 .iter()
                 .filter(|(job, _)| job.pinned && job.status != Status::NotForMe)
@@ -383,9 +393,62 @@ fn full_posting(posting: &jsa_feeds::Posting) -> Option<jsa_feeds::Posting> {
 }
 
 /// Saves new postings as `found` jobs and marks them seen, so a deleted one is not found again.
-fn save_found(paths: &Paths, jobs: Vec<Job>) -> (Vec<Job>, Vec<String>) {
+fn save_found(paths: &Paths, known: &mut Known, jobs: Vec<Job>) -> (Vec<Job>, Vec<String>) {
     let (mut saved, mut notes) = (Vec::new(), Vec::new());
+    let mut resolved = Vec::new();
     for mut job in jobs {
+        let matches = |lead: &&Job| {
+            !lower_tokens(&lead.title).is_empty()
+                && same_employer(&lead.company, &job.company)
+                && lower_tokens(&lead.title) == lower_tokens(&job.title)
+                && (lead.location.trim().is_empty()
+                    || (!job.location.trim().is_empty()
+                        && compatible_place(&lead.location, &job.location)))
+        };
+        let mut leads = known.leads.iter().filter(matches);
+        if let Some(lead) = leads.next()
+            && leads.next().is_none()
+        {
+            if needs_source(&job.url) || job.description.trim().is_empty() {
+                continue;
+            }
+            let mut updated = false;
+            let result = paths.update_job(&lead.id, |current| {
+                if current.status != Status::Unreadable
+                    || !current.description.trim().is_empty()
+                    || current.url != lead.url
+                {
+                    return;
+                }
+                current.description = job.description;
+                current.apply_url = if job.apply_url.is_empty() {
+                    job.url.clone()
+                } else {
+                    job.apply_url
+                };
+                current.location = job.location;
+                current.status = Status::Found;
+                current.history.push(HistoryEntry {
+                    date: store::today(),
+                    status: Status::Found.as_str().into(),
+                    note: format!("Found the full posting at {}", job.url),
+                });
+                updated = true;
+            });
+            match result {
+                Ok(current) if updated => {
+                    known.leads.retain(|l| l.id != current.id);
+                    if let Err(e) = paths.write_posting(&current) {
+                        notes.push(e);
+                    }
+                    resolved.push(job.url);
+                    saved.push(current);
+                }
+                Err(e) => notes.push(e),
+                _ => {}
+            }
+            continue;
+        }
         job.id = paths.new_job_id(&job.company, &job.title);
         job.status = if job.description.is_empty() && needs_source(&job.url) {
             Status::Unreadable
@@ -403,7 +466,12 @@ fn save_found(paths: &Paths, jobs: Vec<Job>) -> (Vec<Job>, Vec<String>) {
             Err(e) => notes.push(format!("A job could not be saved: {e}")),
         }
     }
-    if let Err(e) = paths.mark_seen(saved.iter().map(|job| job.url.as_str())) {
+    if let Err(e) = paths.mark_seen(
+        saved
+            .iter()
+            .map(|job| job.url.as_str())
+            .chain(resolved.iter().map(String::as_str)),
+    ) {
         eprintln!("Could not note the jobs as seen: {e}");
     }
     (saved, notes)
@@ -693,7 +761,7 @@ fn save_site_postings(
             ..Job::default()
         });
     }
-    save_found(paths, jobs)
+    save_found(paths, known, jobs)
 }
 
 /// The same job seen elsewhere: the same title, and one company name holding the other as whole
@@ -1347,7 +1415,7 @@ pub fn query_boards(
             ..Job::default()
         });
     }
-    let (found, more) = save_found(paths, jobs);
+    let (found, more) = save_found(paths, known, jobs);
     notes.extend(more);
     (found, notes, reached)
 }
@@ -2282,6 +2350,11 @@ mod tests {
             ]
         );
         assert!(save(Some(&q)).is_empty(), "already there");
+        let lead = leads
+            .iter()
+            .find(|j| j.title == "Head of Communications")
+            .unwrap();
+        paths.update_job(&lead.id, |j| j.pinned = true).unwrap();
         let full = SitePosting {
             url: "https://careers.acme.example/2".into(),
             ..p("2", "Head of Communications", "Remote")
@@ -2294,6 +2367,12 @@ mod tests {
             Some(&q),
         );
         assert_eq!(jobs[0].status, Status::Found);
+        assert_eq!(paths.load_jobs().len(), leads.len());
+        assert_eq!(jobs[0].id, lead.id);
+        assert!(jobs[0].pinned);
+        assert_eq!(jobs[0].history.len(), lead.history.len() + 1);
+        assert_eq!(jobs[0].url, lead.url);
+        assert_eq!(jobs[0].apply_url, "https://careers.acme.example/2");
     }
 
     #[test]

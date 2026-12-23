@@ -678,6 +678,11 @@ pub const SCENES: &[Scene] = &[
         job.step = Some(crate::prepare::STEPS[1]);
     }),
     ("documents", |s| with_documents(s, false)),
+    ("confirm-fill", |s| {
+        with_documents(s, false);
+        s.per_job_mut("g1").pending_form =
+            Some("https://job-boards.greenhouse.io/example/jobs/123".into());
+    }),
     ("apply-myself", |s| {
         with_documents(s, false);
         s.per_job_mut("g1").applying_manually = true;

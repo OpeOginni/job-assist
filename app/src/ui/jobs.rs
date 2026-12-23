@@ -513,6 +513,13 @@ fn findings(s: &State, job: &Job, score: Option<&Score>, t: &Look) -> Vec<El> {
         return vec![working(s, job, run, t)];
     }
     let mut out = super::apply::sections(s, job, t);
+    if s.per_job
+        .get(&job.id)
+        .is_some_and(|p| p.pending_form.is_some())
+        && !job.marked_applied()
+    {
+        return out;
+    }
     out.extend(super::documents::sections(s, job, t));
     match (job.status, score) {
         (Status::Unreadable, _) => out.push(unreadable(s, job, score, t)),
@@ -589,6 +596,26 @@ fn detail_header(s: &State, job: &Job, t: &Look) -> El {
 fn actions(s: &State, job: &Job, score: Option<&Score>, t: &Look) -> El {
     let ready = job.status == Status::Ready && s.run_for(&job.id).is_none();
     let actions = row().key("job-actions").gap(space::S).flex_wrap();
+    if s.run_for(&job.id).is_none()
+        && !job.marked_applied()
+        && let Some(url) = s.per_job.get(&job.id).and_then(|p| p.pending_form.clone())
+    {
+        let id = job.id.clone();
+        let cancel = id.clone();
+        return actions
+            .child(
+                look::primary("Allow and fill form")
+                    .build(t)
+                    .key("confirm-fill")
+                    .on_press(move |s: &mut State| crate::apply::confirm_fill(s, &id, &url)),
+            )
+            .child(
+                look::secondary("Cancel", On::Sheet)
+                    .build(t)
+                    .key("cancel-fill")
+                    .on_press(move |s: &mut State| s.per_job_mut(&cancel).pending_form = None),
+            );
+    }
     if ready && s.per_job.get(&job.id).is_some_and(|p| p.applying_manually) {
         let folder = job.id.clone();
         let applied = job.id.clone();
