@@ -360,8 +360,14 @@ fn finish_cv(paths: &Paths, raw: &str, tidy: Option<String>) -> Result<Imported,
                 filled.other_titles = true;
             }
         }
-        if profile.locations.is_empty() && !suggested.locations.is_empty() {
-            profile.locations = suggested.locations;
+        let mut places: Vec<String> = suggested
+            .locations
+            .iter()
+            .map(|l| crate::store::town(l))
+            .collect();
+        places.retain(|p| !p.is_empty());
+        if profile.locations.is_empty() && !places.is_empty() {
+            profile.locations = places;
             filled.locations = true;
         }
         if profile.seniority.trim().is_empty() && !suggested.seniority.trim().is_empty() {
@@ -601,9 +607,20 @@ mod tests {
         profile.target_roles = vec!["Staff Nurse".into()];
         assert_eq!(
             (done.profile.target_roles, done.profile.locations),
-            (profile.target_roles, profile.locations)
+            (profile.target_roles.clone(), profile.locations.clone())
         );
         assert_eq!(paths.load_cv(), "Amara Okafor\nTeacher");
+
+        // An address fills in its town, not its town and its country as two places.
+        profile.locations.clear();
+        paths.save_profile(&profile).unwrap();
+        std::fs::write(
+            paths.app_file("profile.suggested.json"),
+            r#"{"locations": ["Lagos, Nigeria"]}"#,
+        )
+        .unwrap();
+        let done = finish_cv(&paths, "Amara Okafor\nTeacher", None).unwrap();
+        assert_eq!(done.profile.locations, ["Lagos"]);
     }
 
     #[test]

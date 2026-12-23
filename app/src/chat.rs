@@ -455,7 +455,11 @@ impl Action {
                     keywords: strings(&a["keywords"]),
                     locations: strings(&a["locations"]),
                     companies: strings(&a["companies"]),
-                    seniority: text_of(&a["seniority"]).unwrap_or_default(),
+                    // "" is the person asking for any level. Left out, `with_profile` uses the profile's.
+                    seniority: match a["seniority"].as_str() {
+                        Some(level) if level.trim().is_empty() => "any".into(),
+                        level => level.unwrap_or_default().trim().to_owned(),
+                    },
                     avoid: strings(&a["avoid"]),
                     instructions: text_of(&a["instructions"]).unwrap_or_default(),
                     // A named site or a planned mission is always searched.
@@ -679,8 +683,9 @@ pub fn send(s: &mut State, text: String) {
                     let unreadable = suggest.leave_out_unreadable();
                     let notes = (!unreadable.is_empty()).then(|| {
                         format!(
-                            "The app can't read the job board of {} yet, so that is left out. You can paste links to their jobs.",
-                            unreadable.join(", ")
+                            "The app can't read the jobs page of {} yet, so I left {} out. You can paste links to their jobs.",
+                            find::and_list(&unreadable),
+                            if unreadable.len() == 1 { "it" } else { "them" }
                         )
                     });
                     let new = !suggest.still_new(&s.paths.load_profile()).is_empty()
@@ -975,6 +980,11 @@ fn act(
                     (0, 0) if !outcome.looked => "I could not look for new jobs this time, and none of your saved jobs match.".to_owned(),
                     (0, 0) => "I found no new jobs that fit, and none of your saved jobs match.".to_owned(),
                     (0, _) => "I found some jobs, but none could be checked against your CV. Try again in a moment.".to_owned(),
+                    // Said plainly, so "best fit" never sits above a list that says "Not a fit".
+                    (n, _) if !outcome.job_ids.iter().any(|id| fits(s, id)) => match n {
+                        1 => "I found one job, but it is not a good fit for your CV.".to_owned(),
+                        n => format!("I found {n} jobs, but none is a good fit for your CV. The closest is first."),
+                    },
                     (1, _) => "Here is the best fit I found.".to_owned(),
                     (n, _) => format!("Here are the best {n} I found, best fit first."),
                 };
@@ -996,6 +1006,13 @@ fn act(
         }),
         Action::None => tell(handle, client, finish),
     }
+}
+
+/// Whether the job's check found it worth a look at all.
+fn fits(s: &State, job_id: &str) -> bool {
+    s.jobs.iter().any(|(job, score)| {
+        job.id == job_id && score.as_ref().is_some_and(|x| x.band() != "Not a fit")
+    })
 }
 
 /// Fills what the search left open from the profile: the level and things to avoid.
@@ -1368,6 +1385,18 @@ mod tests {
         let (_, action) = parse_action(Some(r#"{"reply":"x","action":{"kind":"search"}}"#), "");
         let Action::Search(q) = action else { panic!() };
         assert_eq!(q.limit, 10);
+        // "Any level" is kept; a level left out comes from the profile.
+        let profile = store::Profile {
+            seniority: "junior".into(),
+            ..store::Profile::default()
+        };
+        assert_eq!(with_profile(q, &profile).seniority, "junior");
+        let (_, action) = parse_action(
+            Some(r#"{"reply":"x","action":{"kind":"search","seniority":""}}"#),
+            "",
+        );
+        let Action::Search(q) = action else { panic!() };
+        assert_eq!(with_profile(q, &profile).seniority, "any");
         // Missions are searched even when the search says not to use sites; one without a brief is dropped.
         let (_, action) = parse_action(
             Some(
@@ -2031,5 +2060,82 @@ mod real_chat {
         }
         assert!(!outcome.job_ids.is_empty() && outcome.job_ids.len() <= q.limit);
         let _ = client.delete_session(&session);
+    }
+
+    /// The Assistant and the profile, for real: it suggests without changing anything, makes a
+    /// change that was asked for, takes it out again, and keeps a fact from a document.
+    /// `JSA_DATA_DIR=<scratch> JSA_MODEL=<cheap model> JSA_VARIANT=low JSA_SHARED_LOGIN=1
+    /// cargo test -p job-search-assistant real_profile -- --ignored --nocapture`
+    #[test]
+    #[ignore = "starts the engine and spends model tokens"]
+    fn real_profile() {
+        assert!(
+            std::env::var_os("JSA_DATA_DIR").is_some(),
+            "set JSA_DATA_DIR to a scratch folder"
+        );
+        let paths = Paths::new();
+        paths.ensure().unwrap();
+        let cv = include_str!("../../tests/fixtures/cv.md")
+            .lines()
+            .map(|l| l.split_once("] ").map_or("", |(_, t)| t))
+            .collect::<Vec<_>>();
+        paths.save_cv(&cv.join("\n")).unwrap();
+        std::fs::copy(
+            "../tests/fixtures/profile.json",
+            paths.data.join("profile.json"),
+        )
+        .unwrap();
+        let certificate = paths.data.join("First aid certificate.txt");
+        std::fs::write(
+            &certificate,
+            "Certificate of Completion. Amara Okafor completed Emergency First Aid at Work, Level 3, with St John Ambulance on 14 March 2026.",
+        )
+        .unwrap();
+        let name = files::add(&paths, &certificate).unwrap();
+
+        let server = crate::opencode::start(&paths).unwrap();
+        let client = server.client.clone();
+        let model = client.model().unwrap();
+        let mut s = State::open(paths.clone(), None);
+        let mut session = None;
+        let mut ask = |text: &str| {
+            write_context(&paths).unwrap();
+            let a = converse(&client, &model, &paths, session.clone(), text, |_| {}).unwrap();
+            println!(
+                "\n> {text}\n{}\naction {:?}\nsuggest {:?}\nremember {:?}",
+                a.reply, a.action, a.suggest, a.remember
+            );
+            session = Some(a.session.clone());
+            a
+        };
+
+        let a = ask("Which other companies hire people like me? Don't search for jobs now.");
+        assert_eq!(a.action, Action::None, "nothing changes unasked");
+        let mut suggest = a.suggest.expect("employers to follow, as a suggestion");
+        let left_out = suggest.leave_out_unreadable();
+        println!("left out {left_out:?}, offered {:?}", suggest.items);
+        assert!(!suggest.items.is_empty(), "some the app can follow");
+
+        let Action::UpdateProfile(change) = ask("Add Leeds to where I can work").action else {
+            panic!("a change to the profile")
+        };
+        profile::apply(&mut s, &change).unwrap();
+        assert!(paths.load_profile().locations.iter().any(|l| l == "Leeds"));
+
+        let Action::UpdateProfile(change) = ask("Take Leeds out again").action else {
+            panic!("a change to the profile")
+        };
+        profile::apply(&mut s, &change).unwrap();
+        assert!(!paths.load_profile().locations.iter().any(|l| l == "Leeds"));
+
+        let text = with_attached(&paths, "Save what matters in this", &[name]);
+        let kept = ask(&text).remember;
+        assert!(
+            kept.iter().any(|(_, answer)| answer.contains("2026")),
+            "{kept:?}"
+        );
+        if let Some(session) = session {
+            let _ = client.delete_session(&session);
+        }
     }
 }

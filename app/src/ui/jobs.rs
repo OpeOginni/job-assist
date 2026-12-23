@@ -517,7 +517,7 @@ fn findings(s: &State, job: &Job, score: Option<&Score>, t: &Look) -> Vec<El> {
     match (job.status, score) {
         (Status::Unreadable, _) => out.push(unreadable(s, job, score, t)),
         (Status::Failed, _) => out.push(failed(job, t)),
-        (_, Some(score)) if score.error.is_none() => out.extend(verdict(s, score, t)),
+        (_, Some(score)) if score.error.is_none() => out.extend(verdict(s, job, score, t)),
         _ => out.push(not_checked(job, t)),
     }
     out
@@ -831,8 +831,8 @@ fn failed(job: &Job, t: &Look) -> El {
 }
 
 /// The result, most important first: the verdict in a word and why, what to know before
-/// applying, the job's asks against the CV, then what the assistant will ask.
-fn verdict(s: &State, score: &Score, t: &Look) -> Vec<El> {
+/// applying, the job's asks against the CV, then what the assistant will ask before it writes.
+fn verdict(s: &State, job: &Job, score: &Score, t: &Look) -> Vec<El> {
     let tone = band_tone(score);
     let color = if tone == Tone::Quiet {
         t.c.ink_2
@@ -892,7 +892,7 @@ fn verdict(s: &State, score: &Score, t: &Look) -> Vec<El> {
         out.push(look::section("asks", &title, None, rows, t).gap(space::XS));
     }
 
-    if !score.gaps.is_empty() {
+    if !score.gaps.is_empty() && matches!(job.status, Status::Scored | Status::Found) {
         let items = col()
             .w_full()
             .gap(space::M)

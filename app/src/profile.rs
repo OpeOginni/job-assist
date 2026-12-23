@@ -135,6 +135,7 @@ impl Change {
                     // The lists are kept as text split on commas; a link may hold one.
                     let values = match list {
                         List::Sites => vec![text.trim().to_owned()],
+                        List::Locations => vec![store::town(text)],
                         _ => store::split_list(text),
                     };
                     items.extend(values.into_iter().filter(|value| !value.is_empty()).map(
@@ -335,6 +336,7 @@ mod tests {
         let change = Change::from_value(&json!({
             "add_roles": ["staff nurse", "Ward Manager"],
             "add_other_titles": ["Registered Nurse, RGN"],
+            "add_locations": ["Leeds, UK"],
             "remove_companies": ["monzo", "Never There"],
             "add_sites": ["https://www.jobs.nhs.uk/candidate/search/results?keyword=nurse"],
             "remove_sites": ["reed.co.uk"],
@@ -344,6 +346,7 @@ mod tests {
         let p = s.paths.load_profile();
         assert_eq!(p.target_roles, ["Staff Nurse", "Ward Manager"]);
         assert_eq!(p.other_titles, ["Registered Nurse", "RGN"]);
+        assert_eq!(p.locations, ["Leeds"]);
         assert_eq!(p.companies, ["Wise"]);
         assert_eq!(p.sites.len(), 1);
         assert!(p.sites[0].contains("jobs.nhs.uk"));

@@ -793,6 +793,12 @@ impl Paths {
     }
 }
 
+/// The town of an address: "Lagos" of "Lagos, Nigeria". Lists are kept as text split on commas, so the
+/// whole address would become two places and widen the search to the country.
+pub fn town(address: &str) -> String {
+    address.split(',').next().unwrap_or_default().trim().into()
+}
+
 pub fn split_list(text: &str) -> Vec<String> {
     text.split([',', '\n'])
         .map(str::trim)

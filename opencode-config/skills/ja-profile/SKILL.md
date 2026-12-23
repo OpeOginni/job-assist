@@ -44,7 +44,7 @@ A starting point the person will edit. Take it from what the CV says:
   "Registered Nurse" or "Band 5 Nurse"; a Nigerian "Secondary School Teacher" as "Mathematics
   Teacher" or "Subject Teacher"; an HGV driver as "Class 1 Driver" or "LGV Driver". Real titles
   only, no more senior or junior ones, none that repeat a target role.
-- `locations`: where the contact line says they live.
+- `locations`: the town or city the contact line says they live in, without the country.
 - `seniority`: `junior` (starting out, trainee or a first job in this line of work), `mid`
   (some years of it) or `senior` (many years, or leading others in it), from the work the CV
   shows in the target kind of role.
