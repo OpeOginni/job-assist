@@ -290,6 +290,9 @@ fn read_list<T: DeserializeOwned>(path: &Path) -> Result<Vec<T>, String> {
     }
 }
 
+/// Said when `profile.json` is there but cannot be read.
+pub const PROFILE_UNREAD: &str = "Your saved job search could not be read, so nothing was changed. The file (profile.json, in your folder) is as it was.";
+
 /// Held around every read-change-write of a `job.json`, so two changes never undo each other.
 static JOB_LOCK: Mutex<()> = Mutex::new(());
 /// The same for `answers.json`.
@@ -302,8 +305,37 @@ fn lock(m: &Mutex<()>) -> MutexGuard<'_, ()> {
 }
 
 impl Paths {
+    /// The profile to read from. One that cannot be read shows as empty: before changing it, use
+    /// [`Self::profile_to_change`].
     pub fn load_profile(&self) -> Profile {
-        read_json(&self.data.join("profile.json")).unwrap_or_default()
+        self.profile_to_change().unwrap_or_default()
+    }
+
+    /// The profile to change and save again: empty only when there is none yet. One that cannot be
+    /// read is an error, so saving can never replace it with an empty one.
+    pub fn profile_to_change(&self) -> Result<Profile, String> {
+        let path = self.data.join("profile.json");
+        match std::fs::read_to_string(&path) {
+            Ok(text) => serde_json::from_str(&text).map_err(|_| PROFILE_UNREAD.to_owned()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Profile::default()),
+            Err(_) => Err(PROFILE_UNREAD.to_owned()),
+        }
+    }
+
+    /// Keeps a copy of the profile as it is on disk, beside it, before the person saves over one
+    /// the app could not read. Copies made before are never replaced.
+    pub fn keep_unread_profile(&self) -> Result<(), String> {
+        let path = self.data.join("profile.json");
+        if !path.exists() {
+            return Ok(());
+        }
+        let copy = (1..)
+            .map(|n| self.data.join(format!("profile (not read {n}).json")))
+            .find(|p| !p.exists())
+            .expect("there is always a next number");
+        std::fs::copy(&path, copy)
+            .map(drop)
+            .map_err(|e| format!("The old file could not be kept: {e}"))
     }
 
     pub fn save_profile(&self, profile: &Profile) -> Result<(), String> {
@@ -354,7 +386,10 @@ impl Paths {
             .filter_map(|a| a.id.strip_prefix('a')?.parse::<u64>().ok())
             .max()
             .unwrap_or(0)
+            // A deleted answer's id is never given to another: a CV may still name it as a source.
+            .max(read_json(&self.app_file("last-answer.json")).unwrap_or(0))
             + 1;
+        write_json(&self.app_file("last-answer.json"), &next)?;
         let id = format!("a{next}");
         answers.push(Answer {
             id: id.clone(),
@@ -373,10 +408,10 @@ impl Paths {
         let path = self.data.join("answers.json");
         let mut answers: Vec<Answer> = read_list(&path)?;
         match words {
-            Some(words) => answers
-                .iter_mut()
-                .filter(|a| a.id == id)
-                .for_each(|a| a.answer = words.to_owned()),
+            Some(words) => {
+                let answer = answers.iter_mut().find(|a| a.id == id);
+                answer.ok_or("That answer was deleted.")?.answer = words.to_owned();
+            }
             None => answers.retain(|a| a.id != id),
         }
         write_json(&path, &answers)
@@ -438,7 +473,7 @@ impl Paths {
         self.save_job(job)?;
         // Answers given while scoring point at the job they were given for.
         let _guard = lock(&ANSWERS_LOCK);
-        let mut answers = self.load_answers();
+        let mut answers: Vec<Answer> = read_list(&self.data.join("answers.json"))?;
         if answers
             .iter()
             .any(|a| a.job_id.as_deref() == Some(old.as_str()))

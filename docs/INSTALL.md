@@ -53,6 +53,19 @@ AI account and Chrome connection are kept.
 - **Mac:** quit the app, open the new `.dmg`, drag **J*b Assist** to **Applications** and choose
   **Replace**. If it is blocked when you open it, follow steps 4 to 6 above again.
 
+### Keep a copy first
+
+A new version may upgrade the app's own files, and an older version may not be able to open them
+afterwards. Before you update, quit the app and copy these two folders somewhere safe:
+
+- **Jb Assist** in your home folder: your CV, letters and job list.
+- **JobSearchAssistant**: the app's settings, sign-in and conversations.
+  - **Mac:** in Finder, choose **Go > Go to Folder** and enter `~/Library/Application Support`.
+  - **Windows:** paste `%APPDATA%` into the File Explorer address bar.
+
+To go back, quit the app, install the older version, and put both copies back in place of the
+folders that are there.
+
 ## Removing it
 
 - **Mac:** drag **J*b Assist** from Applications to the Bin.

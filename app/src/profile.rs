@@ -117,7 +117,7 @@ pub struct Change {
     pub items: Vec<Item>,
     /// `junior`, `mid`, `senior`, or empty for any level.
     pub level: Option<String>,
-    /// The level before, once the change is made.
+    /// The level this change replaces: set once it is made, and in an undo.
     pub level_was: Option<String>,
 }
 
@@ -207,7 +207,9 @@ impl Change {
                 _ => {}
             }
         }
-        if let Some(level) = self.level.as_ref().filter(|l| **l != p.seniority) {
+        // An undo takes back only the level it set: one picked since stays.
+        let since = self.level_was.as_ref().is_some_and(|l| *l != p.seniority);
+        if let Some(level) = self.level.as_ref().filter(|l| **l != p.seniority && !since) {
             done.level_was = Some(std::mem::replace(&mut p.seniority, level.clone()));
             done.level = Some(level.clone());
         }
@@ -227,23 +229,24 @@ impl Change {
                 })
                 .collect(),
             level: self.level_was.clone(),
-            level_was: None,
+            level_was: self.level.clone(),
         }
     }
 }
 
 /// A site must be an https link that is not on this computer or its network: the app opens it in
-/// the person's browser every day.
+/// the person's browser every day. Nor may it be LinkedIn, which is never searched every day.
 fn allowed(item: &Item) -> bool {
     item.list != List::Sites
         || (find::page_host(&item.value).is_some_and(|h| h.contains('.'))
-            && !crate::chat::is_local(&item.value))
+            && !crate::chat::is_local(&item.value)
+            && !find::only_when_asked(&item.value))
 }
 
 /// Makes a change to the saved profile and shows it on the Profile screen. Edits the person has
 /// not saved yet stay, in the changed lists too. Returns what really changed.
 pub fn apply(s: &mut State, change: &Change) -> Result<Change, String> {
-    let mut p = s.paths.load_profile();
+    let mut p = s.paths.profile_to_change()?;
     let done = change.make(&mut p);
     if done.is_empty() {
         return Ok(done);
@@ -276,7 +279,9 @@ pub fn apply(s: &mut State, change: &Change) -> Result<Change, String> {
         *saved = list.of(&p).join(", ");
     }
     if done.level.is_some() {
-        s.seniority = TextEdit::new(&p.seniority);
+        if s.seniority.text == s.saved.seniority {
+            s.seniority = TextEdit::new(&p.seniority);
+        }
         s.saved.seniority = p.seniority;
     }
     s.check_companies();
@@ -291,6 +296,8 @@ pub struct Card {
     pub state: CardState,
     /// The entries of a suggestion the person unticked.
     pub off: Vec<usize>,
+    /// The ones left unticked when they took the rest: turned down, like a declined card.
+    pub left_out: Vec<Item>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Default, PartialEq, Eq, Debug)]
@@ -321,6 +328,71 @@ mod tests {
 
     fn list(v: &[&str]) -> Vec<String> {
         v.iter().map(|x| x.to_string()).collect()
+    }
+
+    /// A `profile.json` that cannot be read used to be replaced by an empty one with only the
+    /// change in it.
+    #[test]
+    fn an_unreadable_profile_is_never_replaced() {
+        let mut s = state(Profile::default());
+        let file = s.paths.data.join("profile.json");
+        let broken = r#"{ "target_roles": ["Teacher"], "locations": ["#;
+        std::fs::write(&file, broken).unwrap();
+        let on_disk = || std::fs::read_to_string(&file).unwrap();
+
+        let change = Change::from_value(&json!({ "add_locations": ["Leeds"] }));
+        assert!(apply(&mut s, &change).is_err());
+        crate::state::add_employer(&mut s, "Monzo");
+        crate::state::toggle_site(&mut s, "https://www.reed.co.uk/jobs/nurse-jobs");
+        assert!(s.sites.is_empty() && s.profile_note.is_some());
+        assert_eq!(on_disk(), broken);
+
+        // The person is told, and what they save by hand keeps the old file beside it.
+        let mut s = State::open(s.paths.clone(), None);
+        assert!(s.error.is_some() && s.profile_unread);
+        s.locations = TextEdit::new("Leeds");
+        crate::state::save_profile(&mut s);
+        assert_eq!(s.paths.load_profile().locations, ["Leeds"]);
+        let kept = s.paths.data.join("profile (not read 1).json");
+        assert_eq!(std::fs::read_to_string(kept).unwrap(), broken);
+
+        // No file yet is an empty profile, not an error.
+        std::fs::remove_file(&file).unwrap();
+        assert!(!apply(&mut s, &change).unwrap().is_empty());
+    }
+
+    /// Undoing an old change of level used to take back a level picked since.
+    #[test]
+    fn undo_keeps_a_level_picked_since() {
+        let mut s = state(Profile {
+            seniority: "junior".into(),
+            ..Profile::default()
+        });
+        let change = Change::from_value(&json!({ "seniority": "mid" }));
+        let done = apply(&mut s, &change).unwrap();
+        s.seniority = TextEdit::new("senior");
+        crate::state::save_profile(&mut s);
+        assert!(apply(&mut s, &done.undo()).unwrap().is_empty());
+        assert_eq!(s.paths.load_profile().seniority, "senior");
+        assert_eq!(s.seniority.text, "senior");
+
+        // Picked and not saved yet: it stays on the screen too.
+        let done = apply(&mut s, &change).unwrap();
+        s.seniority = TextEdit::new("");
+        apply(&mut s, &done.undo()).unwrap();
+        assert_eq!(s.paths.load_profile().seniority, "senior");
+        assert!(s.seniority.text.is_empty() && s.profile_changed());
+    }
+
+    #[test]
+    fn linkedin_is_not_saved_as_a_site_to_watch() {
+        let mut s = state(Profile::default());
+        let link = "https://www.linkedin.com/jobs/search/?keywords=nurse";
+        let change = Change::from_value(&json!({ "add_sites": [link] }));
+        assert!(apply(&mut s, &change).unwrap().is_empty());
+        s.site_link = TextEdit::new(link);
+        crate::state::add_site_page(&mut s);
+        assert!(s.sites.is_empty() && s.paths.load_profile().sites.is_empty());
     }
 
     #[test]

@@ -348,7 +348,11 @@ fn finish_cv(paths: &Paths, raw: &str, tidy: Option<String>) -> Result<Imported,
     let cv = cv.trim().to_owned();
     paths.save_cv(&cv)?;
 
-    let mut profile = paths.load_profile();
+    // The CV is saved either way; a profile that cannot be read is left alone.
+    let (mut profile, suggested) = match paths.profile_to_change() {
+        Ok(profile) => (profile, suggested),
+        Err(_) => (Profile::default(), None),
+    };
     let mut filled = Filled::default();
     if let Some(suggested) = suggested.and_then(|v| serde_json::from_value::<Profile>(v).ok()) {
         if profile.target_roles.is_empty() && !suggested.target_roles.is_empty() {

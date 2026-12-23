@@ -16,7 +16,10 @@ const NEEDS_YOU: &str = "Needs you";
 /// The groups, in the order an application moves through them. Only jobs with one of these
 /// statuses are applications; the rest stay in Jobs.
 const GROUPS: &[(&str, &[Status])] = &[
-    (NEEDS_YOU, &[Status::Filled]),
+    (NEEDS_YOU, &[]),
+    // A filled form that waits for the person is under the first group; this is one being sent
+    // or filled again.
+    ("In progress", &[Status::Filled]),
     ("CV and letter ready", &[Status::Ready]),
     ("Sent", &[Status::Sent, Status::Applied]),
     ("Interview", &[Status::Interview]),
@@ -291,4 +294,33 @@ fn plain_words(part: &str, t: &Look) -> Vec<El> {
         rest = &rest[end..];
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::paths::Paths;
+    use crate::state::Run;
+
+    /// The first group and the sidebar's number count the same jobs: a form being sent is not
+    /// waiting for the person.
+    #[test]
+    fn needs_you_agrees_with_the_sidebar() {
+        let root = std::env::temp_dir().join(format!("jsa-apps-{}", uuid::Uuid::new_v4().simple()));
+        let mut s = State::open(Paths::under(root.join("data"), root), None);
+        let job = Job {
+            id: "j1".into(),
+            status: Status::Filled,
+            ..Job::default()
+        };
+        s.jobs = vec![(job, None)];
+        let titles = |s: &State| -> Vec<String> { groups(s).into_iter().map(|g| g.0).collect() };
+        assert_eq!(titles(&s), [NEEDS_YOU]);
+        s.per_job_mut("j1").run = Some(Run::new("Sending"));
+        assert_eq!(titles(&s), ["In progress"]);
+        // A job left behind leaves no menu open.
+        s.status_menu = Some("j1".into());
+        s.select(Some("j2".into()));
+        assert!(s.status_menu.is_none());
+    }
 }

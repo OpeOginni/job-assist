@@ -264,7 +264,7 @@ A search planned as missions:
    | `locations` | Where | cities, countries or `Remote` |
    | `avoid` | Avoid | things they get a warning about |
    | `companies` | Employers to follow | employers whose job boards are checked every day |
-   | `sites` | Job sites to watch | the full `https://` link of a search results page; to take one out, its host is enough (`reed.co.uk`) |
+   | `sites` | Job sites to watch | the full `https://` link of a search results page; to take one out, its host is enough (`reed.co.uk`). Never a LinkedIn page: it is searched only when they ask, not every day |
 
    - `seniority`: `"junior"`, `"mid"`, `"senior"` or `""` (any level), only when it changes.
    - Take something out only when they asked for that. Use the words `profile.json` has for it.

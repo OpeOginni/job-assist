@@ -61,7 +61,12 @@ The app is named **J*b Assist** (filesystem paths, folders and installer filenam
   got nothing. Indeed is now part of every search, and the person can name any other site, Google
   included, with no list of approved ones. LinkedIn's terms forbid automated browsing and it
   can restrict an account, so it is searched only when the person asks the Assistant for it by name,
-  never in the daily run.
+  never in the daily run. A LinkedIn search page cannot be saved as a site to watch, and one saved
+  before is skipped (checked again 2026-12-23, after the Assistant could add one).
+- **LinkedIn is searched openly, never in disguise (2026-12-23).** Its User Agreement (section 8.2)
+  forbids bots, browser add-ons that copy pages, and getting round its limits, and it has no public
+  way to read jobs. The app warns before such a search, stops at the first check LinkedIn shows, and
+  does nothing to look like a person: hiding would put the person's account at more risk.
 - **The finder may follow links off the named sites (changed 2026-12-16),** because postings found
   with Google are on employers' own pages. It still only reads, in tabs it opened. It opens the named
   sites by address and any other page only through a link that is on the page it shows (or, since
