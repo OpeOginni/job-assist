@@ -50,7 +50,7 @@ With an AI account, `cargo test real_account -- --ignored` (same variables as `r
 
 ## Verify
 
-Needs OpenCode 2.4.5 signed in with ChatGPT in its default data folder, and Browse with its
+Needs OpenCode 2.6.7 signed in with ChatGPT in its default data folder, and Browse with its
 extension connected.
 
 ```sh

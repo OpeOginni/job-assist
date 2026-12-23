@@ -213,7 +213,7 @@ fn screenshot(s: &State, job: &Job, shot: Option<&Pixels>, title: &str, t: &Look
         .small()
         .build(t)
         .key("open-shot")
-        .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+        .on_press(move |s: &mut State, tx: &mut Tx| {
             if !path.is_file() {
                 s.error = Some(format!("{} is missing.", path.display()));
             } else if let Err(e) = tx.open_path(&path) {
@@ -326,7 +326,7 @@ fn sent(s: &State, job: &Job, app: &Application, shot: Option<&Pixels>, t: &Look
         .small()
         .build(t)
         .key("open-sent")
-        .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+        .on_press(move |s: &mut State, tx: &mut Tx| {
             if !path.is_file() {
                 s.error = Some(format!("{} is missing.", path.display()));
             } else if let Err(e) = tx.open_path(&path) {
@@ -392,7 +392,7 @@ fn not_finished(job: &Job, app: &Application, t: &Look) -> El {
                 .icon(&icons::EXTERNAL_LINK)
                 .small()
                 .build(t)
-                .on_press_tx(move |_: &mut State, tx: &mut Tx| {
+                .on_press(move |_: &mut State, tx: &mut Tx| {
                     let _ = tx.open_url(&url);
                 })
         }))

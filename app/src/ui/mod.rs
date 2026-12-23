@@ -156,7 +156,7 @@ pub(crate) fn start_failed(e: &str, t: &Look) -> El {
                 .icon(&icons::COPY)
                 .build(t)
                 .key("copy-details")
-                .on_press_tx(move |_: &mut State, tx: &mut Tx| tx.copy(details.clone())),
+                .on_press(move |_: &mut State, tx: &mut Tx| tx.copy(details.clone())),
         );
     look::notice(
         &icons::CIRCLE_ALERT,

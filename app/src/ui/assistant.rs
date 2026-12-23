@@ -455,7 +455,7 @@ fn composer(s: &State, t: &Look) -> El {
     } else {
         attach
             .help("Give the assistant a document: a certificate, a reference, a spreadsheet, a picture")
-            .on_press_tx(|_: &mut State, tx: &mut Tx| files::pick(tx, true))
+            .on_press(|_: &mut State, tx: &mut Tx| files::pick(tx, true))
     };
     let model = look::secondary(chat::model_name(s), On::Sheet)
         .icon(look::provider_icon(

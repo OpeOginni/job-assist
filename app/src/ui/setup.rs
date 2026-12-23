@@ -183,7 +183,7 @@ fn cv(s: &State, t: &Look) -> El {
         .large()
         .build(t)
         .key("choose-cv")
-        .on_press_tx(|_: &mut State, tx: &mut Tx| super::profile::pick_cv(tx));
+        .on_press(|_: &mut State, tx: &mut Tx| super::profile::pick_cv(tx));
     let step = col()
         .w_full()
         .gap(space::M)

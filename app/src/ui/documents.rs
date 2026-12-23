@@ -93,7 +93,7 @@ fn documents(s: &State, job: &Job, t: &Look) -> El {
                 .key("doc-letter")
                 .on_press(|s: &mut State| s.showing_letter = true),
         );
-    let open = look::secondary("Open PDF", On::Sheet).icon(&icons::EXTERNAL_LINK).small().build(t).key("open-pdf").on_press_tx(move |s: &mut State, tx: &mut Tx| {
+    let open = look::secondary("Open PDF", On::Sheet).icon(&icons::EXTERNAL_LINK).small().build(t).key("open-pdf").on_press(move |s: &mut State, tx: &mut Tx| {
         if !pdf.is_file() {
             s.error = Some(format!("The PDF could not be opened: {} is missing. Prepare the application again to make it.", pdf.display()));
         } else if let Err(e) = tx.open_path(&pdf) {

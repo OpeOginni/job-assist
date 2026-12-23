@@ -90,12 +90,14 @@ fn docx_text(path: &Path) -> Result<String, String> {
     let mut zip = zip::ZipArchive::new(file).map_err(unreadable)?;
     let mut headers: Vec<String> = zip
         .file_names()
+        // A name that cannot be read is not one of Word's own.
+        .filter_map(Result::ok)
         .filter(|n| {
             n.strip_prefix("word/header")
                 .and_then(|r| r.strip_suffix(".xml"))
                 .is_some_and(|r| r.chars().all(|c| c.is_ascii_digit()))
         })
-        .map(str::to_owned)
+        .map(|n| n.into_owned())
         .collect();
     headers.sort();
     let mut out = String::new();

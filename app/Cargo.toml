@@ -10,7 +10,7 @@ rune-kit.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 ureq.workspace = true
-dirs = "6"
+dirs = "7"
 jsa-feeds = { path = "../crates/feeds" }
 jsa-doc = { path = "../crates/doc" }
 jsa-checks = { path = "../crates/checks" }
@@ -22,7 +22,7 @@ png = "0.18"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "ico"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 pdf-extract = "0.12"
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
 url = "2"
 
 [target.'cfg(windows)'.build-dependencies]

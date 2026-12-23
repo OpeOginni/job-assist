@@ -212,7 +212,7 @@ fn tags(name: &'static str, edit: &TextEdit, get: Field, example: &str, s: &Stat
         .child(if s.tag_adding == Some(name) {
             adder(name, get, example, s, t)
         } else {
-            add_button(name, t).on_press_tx(move |s: &mut State, tx: &mut Tx| {
+            add_button(name, t).on_press(move |s: &mut State, tx: &mut Tx| {
                 s.tag_adding = Some(name);
                 s.tag_text = TextEdit::default();
                 tx.focus_when_shown("tag-text", false);
@@ -238,7 +238,7 @@ fn adder(name: &'static str, get: Field, example: &str, s: &State, t: &Look) -> 
         .build(t)
         .key("tag-done")
         .self_center()
-        .on_press_tx(move |s: &mut State, tx: &mut Tx| keep_tag(s, get, tx));
+        .on_press(move |s: &mut State, tx: &mut Tx| keep_tag(s, get, tx));
     row()
         .key(format!("adding-{name}"))
         .gap(6.0)
@@ -370,7 +370,7 @@ fn documents(s: &State, t: &Look) -> El {
     let add = if s.adding_files {
         add
     } else {
-        add.on_press_tx(|_: &mut State, tx: &mut Tx| files::pick(tx, false))
+        add.on_press(|_: &mut State, tx: &mut Tx| files::pick(tx, false))
     };
     look::sheet(t).key("documents").child(look::section(
         "documents-section",
@@ -420,7 +420,7 @@ fn choose_file(s: &State, on: On, t: &Look) -> El {
         look::secondary("Choose a file", on)
             .icon(&icons::UPLOAD)
             .build(t)
-            .on_press_tx(|_: &mut State, tx: &mut Tx| pick_cv(tx))
+            .on_press(|_: &mut State, tx: &mut Tx| pick_cv(tx))
     };
     row()
         .w_full()
@@ -675,9 +675,8 @@ fn logins(s: &State, t: &Look) -> Option<El> {
                     .on_press(move |s: &mut State| state::toggle_password(s, &show)),
             )
             .child(
-                look::icon_button(copy_icon, copy_label, IconKind::Plain, t).on_press_tx(
-                    move |s: &mut State, tx: &mut Tx| state::copy_password(s, &copy, tx),
-                ),
+                look::icon_button(copy_icon, copy_label, IconKind::Plain, t)
+                    .on_press(move |s: &mut State, tx: &mut Tx| state::copy_password(s, &copy, tx)),
             )
             .child(
                 look::icon_button(&icons::TRASH_2, "Delete this login", IconKind::Danger, t)

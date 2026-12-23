@@ -99,9 +99,15 @@ The app is named **J*b Assist** (filesystem paths, folders and installer filenam
 
 ## 2. Starting, talking to and stopping OpenCode
 
-- **A pinned OpenCode (2.4.5) ships inside the app.** The app starts `opencode serve --stdio --port 0`
+- **A pinned OpenCode (2.6.7) ships inside the app.** The app starts `opencode serve --stdio --port 0`
   with a random password and reads the server address from its first output line. No install step, and
   the version the skills were tested on is the version that runs.
+- **Updating the pinned parts (last done 2026-12-23).** Rune takes the commit OpenCode's own desktop
+  app ships with, so it has been used in earnest. OpenCode, Browse and Deadbolt are pinned by version
+  and hash in `scripts/fetch-sidecars.sh`; compare Browse's tool list before and after, because the
+  submit gate refuses tools it does not know. Rust crates wait until a release is a week old.
+  OpenCode moves its database forward on first start and cannot go back, so an older app version
+  cannot open the data afterwards.
 - **It stops by itself.** In `--stdio` mode the server exits when the app's pipe closes, so quitting or
   crashing leaves nothing running.
 - **It is kept apart from any OpenCode the person already has.** The app sets its own config, data,

@@ -457,7 +457,7 @@ fn list_row(s: &State, job: &Job, score: Option<&Score>, t: &Look) -> El {
             .child(words.child(foot.mt(1.0)))
     };
     // The open job's row closes it again.
-    row.on_press_tx(move |s: &mut State, tx: &mut Tx| match selected {
+    row.on_press(move |s: &mut State, tx: &mut Tx| match selected {
         true => close_job(s, tx),
         false => open_job(s, tx, &id),
     })
@@ -583,7 +583,7 @@ fn detail_header(s: &State, job: &Job, t: &Look) -> El {
                         t,
                     )
                     .key("close-job")
-                    .on_press_tx(|s: &mut State, tx: &mut Tx| close_job(s, tx)),
+                    .on_press(|s: &mut State, tx: &mut Tx| close_job(s, tx)),
                 ),
         )
 }
@@ -604,11 +604,14 @@ fn actions(s: &State, job: &Job, score: Option<&Score>, t: &Look) -> El {
         .flex_wrap()
         .children(super::documents::prepare_button(s, job, score, t))
         .children(super::apply::apply_button(s, job, t))
-        .child(posting.build(t).key("open-posting").on_press_tx(
-            move |_: &mut State, tx: &mut Tx| {
-                let _ = tx.open_url(&url);
-            },
-        ))
+        .child(
+            posting
+                .build(t)
+                .key("open-posting")
+                .on_press(move |_: &mut State, tx: &mut Tx| {
+                    let _ = tx.open_url(&url);
+                }),
+        )
 }
 
 /// What floats above the screen: the open job's "More" menu.
