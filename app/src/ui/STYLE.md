@@ -8,21 +8,21 @@ The app is a well-set document about your job search: warm paper, a few white sh
 
 | | Light | Dark | Use |
 |---|---|---|---|
-| canvas | `#F5F3EE` | `#151412` | the window |
-| sheet | `#FFFFFF` | `#1E1D1A` | raised sheets |
-| rail / hover | `#ECE9E2` `#E3DFD6` | `#1C1B18` `#25241F` | the sidebar, set off by a hairline on its inner edge |
-| well / hover / press | `#EFECE6` `#E7E3DB` `#DFDAD0` | `#2A2925` `#33312D` `#3B3934` | inputs, secondary buttons on a sheet, hover, selection |
-| line / line strong | `#E7E3DC` `#D3CEC4` | `#2F2D29` `#46433D` | hairlines; an edge that must read (a choice at rest) |
-| ink / ink 2 / hint | `#1B1A17` `#5E5B54` `#8C887F` | `#EDEAE3` `#AAA69D` `#7F7B72` | text |
+| canvas | `#F7F5F1` | `#131210` | the window |
+| sheet | `#FFFFFF` | `#24221E` | raised sheets, the open job |
+| rail / hover | `#F0EDE7` `#E7E3DB` | `#1B1A17` `#26241F` | the sidebar, set off by a hairline on its inner edge |
+| well / hover / press | `#F0EDE7` `#E7E3DB` `#DFDAD0` | `#302E29` `#393731` `#423F39` | inputs, secondary buttons on a sheet, tags, hover, selection |
+| line / line strong | `#E4E0D8` `#D3CEC4` | `#3A3832` `#504D46` | hairlines; an edge that must read (a choice at rest) |
+| ink / ink 2 / hint | `#1B1A17` `#5E5B54` `#6F6A61` | `#EDEAE3` `#B3AFA6` `#9E998F` | text; every pair reads at 4.5:1 or better on canvas, sheet and well |
 | accent / tint | `#2F5BEA` `#EAEFFD` | `#86A2FF` `#222B45` | selection, focus, links, "this needs you" |
-| good, caution, bad, neutral | soft tint + ink each | same, dark | chips, the score, small icons only |
+| good, caution, bad, neutral | soft tint + ink each | same, dark | chips, the verdict, small icons only |
 
-- Radius: 10 controls, 18 sheets, fully round chips and choices.
-- Height: 38 controls, 30 small, 24 chips.
+- Radius: 8 controls, 12 sheets, fully round chips and choices.
+- Height: 34 controls, 28 small, 44 for a setup screen's choices, 24 chips.
 - Space: 4-point grid; gaps 8, 12, 20, 32; sheets pad 24.
 - Shadow: sheets in light mode get two soft layers (1/2 and 6/20, 5 %); in dark mode a hairline instead.
-- Type (Inter): title 26/600 tight, section 18/600, body 14.5/400 at 22 line height, label 13.5/520, meta 12.5, score 44/600 tabular.
-- Icons: Lucide, one stroke, 18 or 14. Brand marks: Simple Icons where it has them, else a lettered square.
+- Type (Inter): display 28/600 (setup only), title 24/600, headline 20/600 (the open job and its verdict), section 16/600, body 14/400 at 21 line height, label 13.5/520, meta 12.5.
+- Icons: Lucide, one stroke, 16 or 14. Brand marks: Simple Icons where it has them, else a lettered square.
 
 ## Components
 
@@ -32,15 +32,19 @@ The app is a well-set document about your job search: warm paper, a few white sh
 - `secondary(On::Canvas | On::Sheet)`: white + hairline + small shadow on the canvas; the well + hairline on a sheet. Every button has a visible fill and edge at rest.
 - `choice`: an answer option. Filled and outlined at rest; picked turns cobalt with a filled ring and a check.
 - `input`, `text_area`: kit editing in our frame. Well on a sheet, white on the canvas, cobalt ring on focus.
-- `chip`: tinted status, never pressable. `figure_chip` for a score in a list.
+- `chip`: tinted status, never pressable.
 - `status`: icon (or spinner) and words in a tone, for a single line of state.
-- `list_row`: rows on a surface; well on hover; selected is the well plus a 3 pt cobalt bar.
-- `icon_button(icon, label, Plain | On | Danger)`: a 30 pt square on a sheet, the well and a hairline at rest, a tooltip and accessible name from the label. `On` is the cobalt tint (pinned, menu open); `Danger` tints red on hover. For housekeeping beside a sheet's main actions, so they never wrap into a wall of pills.
+- `list_row`: rows on a surface; well on hover and while selected.
+- `icon_button(icon, label, Plain | On | Danger)`: a 28 pt square on a sheet, the well and a hairline at rest, a tooltip and accessible name from the label. `On` is the cobalt tint (pinned, menu open); `Danger` tints red on hover. Two or three at most; more go in a menu behind "More" (`menu`, `menu_action`).
 - `dotted`: facts on one line split by middots (`Moniepoint · Lagos, hybrid`), instead of an icon per fact.
-- `rail`, `rail_item`, `rail_icon_button`: the sidebar and its items. Collapses to an icon-only rail with hover tooltips. The selected item is a raised tab (white with a soft lift in light, the well in dark) with the cobalt bar. The app's mark and name sit on one line when expanded, with no tagline. On a Mac the window's buttons are pinned at the rail's top left (`TRAFFIC_LIGHTS`) in their own band, with the mark lined up under the close button; the collapsed rail is as wide as the three buttons.
+- `top_bar`: the bar across the top of Jobs and the Assistant. It stays put, text fades out as it scrolls under it, and dragging it moves the window.
+- `tabs`, `tab`: parts of one screen (Profile). Never a second sidebar.
+- `tag`, `tag_fixed`: one thing in a list the person keeps, with an × that takes it out. Never "separate with commas".
+- `rail`, `rail_item`, `rail_icon_button`: the sidebar and its items. Collapses to an icon-only rail with hover tooltips. The selected item is a raised tab (white in light, the well in dark) with a hairline. On a Mac the window's buttons are pinned at the rail's top left (`TRAFFIC_LIGHTS`) in their own band, beside the button that collapses the rail; the collapsed rail is as wide as the three buttons.
+- `need_count`: how many things wait for the person, a small cobalt pill.
 - `notice`: an icon in a tinted circle with words beside it. No coloured box.
 - `employer_logo` / `employer_tile`: the company's cached logo (`jobs/<id>/logo.png`) on a crisp light badge so dark marks read cleanly in dark mode, falling back to the company initial on a colour hashed from the name.
-- `brand_mark`, `app_mark`, `empty_state`, `page_header`, `section`, `meter`, `tile`.
+- `brand_mark`, `app_mark`, `empty_state`, `page_header`, `section`, `tile`.
 
 ## Rules a change must keep
 
@@ -48,7 +52,8 @@ The app is a well-set document about your job search: warm paper, a few white sh
 2. A control's fill always differs from the fill right behind it. Nothing interactive is transparent on a tint.
 3. Cobalt only for selection, focus, links and what needs the person. Status colours only as tints on chips, the score and small icons; the one solid red is Stop.
 4. Hierarchy from size, weight and space before boxes or colour.
-5. Reading screens are one column at most 760 wide. In Jobs, the list is rows on the canvas with inset hairlines; with no job open it fills the page, a row a line with where it stands on the right; beside an open job the rows are set a size smaller (label type, 24 pt logo) so titles wrap less. An open job is one sheet beside it (close with its ×, Escape, or its row); inside it, the header (employer, utilities, title, main actions on one row) ends in a hairline, then sections are separated by space and a title.
+5. Reading screens are one column at most 760 wide. In Jobs, the list is rows on the canvas; with no job open it fills the page, with where each stands on the right. An open job fills the right of the page: its name on top, the findings scrolling, and the next step always in reach at the foot. It says one thing once: the verdict in a word, then why.
 6. An icon always has a label or accessible name beside it, and colour is never the only signal.
 7. Brand marks only name the thing itself; never redraw a logo. Employer logos are fetched once off the UI thread and cached per job in `jobs/<id>/logo.png`; nothing is fetched while drawing.
-8. Light and dark follow the system; there is no theme setting.
+8. Light and dark follow the computer unless the person picks one under Profile > Accounts and settings.
+9. The people using this are not technical. One way to do a thing, one question a setup screen, one primary button in view. Detail stays folded until asked for. Every failure offers a next step they can take themselves, and nothing is deleted without asking.

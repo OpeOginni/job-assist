@@ -9,7 +9,9 @@ use crate::browse::BrowseStatus;
 use crate::chat::ChatMessage;
 use crate::logins::{Login, Logins};
 use crate::opencode::{Account, ModelRef};
-use crate::state::{Phase, ProfileTexts, Question, QuestionField, Run, Screen, SignIn, State};
+use crate::state::{
+    Phase, ProfileTab, ProfileTexts, Question, QuestionField, Run, Screen, SignIn, State,
+};
 use crate::store::{Answer, Application, HistoryEntry, Job, LeftField, Score, Status};
 
 pub type Scene = (&'static str, fn(&mut State));
@@ -50,6 +52,7 @@ pub const SCENES: &[Scene] = &[
     ("profile-accounts", |s| {
         base(s);
         s.screen = Screen::Profile;
+        s.profile_tab = ProfileTab::Accounts;
         s.connected = vec!["openai".into(), "openrouter".into()];
         s.accounts = vec![
             account("cred_1", "openai", false),
@@ -72,6 +75,45 @@ pub const SCENES: &[Scene] = &[
         s.phase = Phase::Failed("The bundled server did not answer within 30 seconds.".into());
         s.connected.clear();
         with_jobs(s);
+    }),
+    ("profile-search", |s| {
+        base(s);
+        s.screen = Screen::Profile;
+        s.profile_tab = ProfileTab::Search;
+        s.tag_adding = Some("Where");
+    }),
+    ("setup-failed", |s| {
+        base(s);
+        s.phase = Phase::Failed("The bundled server did not answer within 30 seconds.".into());
+        s.connected.clear();
+        set_cv(s, "", true);
+        s.setup_open = true;
+    }),
+    ("setup-cv-paste", |s| {
+        base(s);
+        set_cv(s, "", true);
+        s.setup_open = true;
+        s.cv_paste = true;
+    }),
+    ("job-menu", |s| {
+        base(s);
+        with_jobs(s);
+        s.selected = Some("g1".into());
+        s.job_menu = true;
+        s.open_asks = vec![0];
+    }),
+    ("assistant-new-chat", |s| {
+        with_chat(s);
+        s.chat_busy = false;
+        s.confirm_new_chat = true;
+    }),
+    ("applications-need-you", |s| {
+        base(s);
+        with_jobs(s);
+        s.jobs[0].0.status = Status::Filled;
+        s.jobs[1].0.status = Status::Ready;
+        s.jobs[2].0.status = Status::Interview;
+        s.screen = Screen::Applications;
     }),
     ("signed-out", |s| {
         base(s);
@@ -166,6 +208,7 @@ pub const SCENES: &[Scene] = &[
     ("profile-unsaved", |s| {
         base(s);
         s.screen = Screen::Profile;
+        s.profile_tab = ProfileTab::Search;
         s.avoid = TextEdit::new("sales roles, on-site outside Lagos or London, night shifts");
     }),
     ("applications", |s| {
@@ -237,6 +280,7 @@ pub const SCENES: &[Scene] = &[
     ("profile-find", |s| {
         base(s);
         s.screen = Screen::Profile;
+        s.profile_tab = ProfileTab::Search;
         s.roles = TextEdit::new("Staff Nurse");
         s.other_titles = TextEdit::new("Registered Nurse, Ward Nurse");
         s.companies = TextEdit::new("Monzo, Leeds Teaching Hospitals");
@@ -319,6 +363,7 @@ pub const SCENES: &[Scene] = &[
         base(s);
         with_jobs(s);
         s.screen = Screen::Profile;
+        s.profile_tab = ProfileTab::Answers;
         s.answers = vec![
             Answer {
                 id: "a1".into(),
@@ -340,6 +385,7 @@ pub const SCENES: &[Scene] = &[
     ("profile-logins", |s| {
         base(s);
         s.screen = Screen::Profile;
+        s.profile_tab = ProfileTab::Accounts;
         s.logins = Some(Logins::unopened(&s.paths));
         s.login_list = vec![
             Login {
@@ -365,6 +411,7 @@ pub const SCENES: &[Scene] = &[
     ("profile-logins-empty", |s| {
         base(s);
         s.screen = Screen::Profile;
+        s.profile_tab = ProfileTab::Accounts;
         s.logins = Some(Logins::unopened(&s.paths));
         s.login_list.clear();
     }),

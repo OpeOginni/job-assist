@@ -4,7 +4,7 @@
 use rune::{El, Tx, col, row, text};
 
 use super::icons;
-use super::jobs::{busy, employer, job_name, score_chip, standing};
+use super::jobs::{busy, employer, job_name, standing};
 use super::look::{self, Look, On, READ_W, Tone, space, ty};
 use super::notices;
 use crate::chat::{self, ChatMessage};
@@ -21,17 +21,13 @@ const STARTERS: &[&str] = &[
 ];
 
 pub fn page(s: &State, t: &Look) -> El {
-    // Once the chat has started, the conversation needs the room: the title goes.
-    let header = s.chat_messages.is_empty().then(|| {
-        look::page_header("Assistant", "Ask in plain words to find jobs by role, place or employer, check a job link, or talk through your search.", None, t)
-    });
-
     let conversation = col()
         .key("conversation")
         .role("log")
         .label("Conversation with the assistant")
         .w_full()
         .gap(space::L)
+        .pt(space::M)
         .pb(space::L)
         .children(notices(s, t))
         .children(s.chat_messages.is_empty().then(|| empty(s, t)))
@@ -42,29 +38,90 @@ pub fn page(s: &State, t: &Look) -> El {
                 .map(|(i, m)| message(s, i, m, t)),
         )
         .children(s.chat_busy.then(|| progress(s, t)));
+    let column = |e: El| e.w_full().max_w(READ_W).self_center().px(space::XL);
 
     col()
         .key("assistant")
         .w_full()
-        .max_w(READ_W)
-        .self_center()
         .h_full()
         .min_h(0.0)
+        .child(header(s, t))
+        .child(
+            column(col())
+                .grow(1.0)
+                .shrink()
+                .min_h(0.0)
+                .pb(space::L)
+                .gap(space::S)
+                .child(look::scroll_area_at_end(
+                    "assistant-scroll",
+                    conversation,
+                    t,
+                ))
+                .child(composer(s, t)),
+        )
+}
+
+/// The bar over the conversation. It stays put, so a message that scrolls up fades out under it
+/// instead of meeting the window's edge.
+fn header(s: &State, t: &Look) -> El {
+    let new_chat = (!s.chat_messages.is_empty()).then(|| {
+        look::secondary("New chat", On::Canvas)
+            .icon(&icons::PLUS)
+            .small()
+            .build(t)
+            .key("new-chat")
+            .self_center()
+            .on_press(|s: &mut State| s.confirm_new_chat = true)
+    });
+    look::top_bar("assistant-header")
         .px(space::XL)
-        .pt(if header.is_some() {
-            space::L + space::S
-        } else {
-            space::S
-        })
-        .pb(space::L)
-        .gap(space::L)
-        .children(header)
-        .child(look::scroll_area_at_end(
-            "assistant-scroll",
-            conversation,
+        .border_sides([0.0, 0.0, 1.0, 0.0], t.c.line)
+        .child(
+            look::line("Assistant", ty::SECTION, t.c.ink)
+                .role("heading")
+                .level(1)
+                .grow(1.0),
+        )
+        .children(new_chat)
+}
+
+/// Asks before "New chat", because the conversation on screen is deleted.
+fn confirm_new_chat(t: &Look) -> El {
+    look::menu(280.0, t)
+        .key("confirm-new-chat")
+        .role("dialog")
+        .label("Start a new chat?")
+        .padding(space::L - space::XS)
+        .gap(space::XS)
+        .anchored("new-chat", rune::Side::Bottom, rune::Align::End, 6.0)
+        .modal(true, |s: &mut State| s.confirm_new_chat = false)
+        .child(look::words("Start a new chat?", ty::BODY_STRONG, t.c.ink))
+        .child(look::meta(
+            "This conversation will be deleted. Your jobs and documents stay.",
             t,
         ))
-        .child(composer(s, t))
+        .child(
+            row()
+                .w_full()
+                .mt(space::M)
+                .gap(space::S)
+                .justify_end()
+                .child(
+                    look::secondary("Cancel", On::Sheet)
+                        .small()
+                        .build(t)
+                        .autofocus()
+                        .on_press(|s: &mut State| s.confirm_new_chat = false),
+                )
+                .child(
+                    look::primary("New chat")
+                        .small()
+                        .build(t)
+                        .key("confirm-new-chat-go")
+                        .on_press(chat::clear),
+                ),
+        )
 }
 
 fn empty(s: &State, t: &Look) -> El {
@@ -295,15 +352,18 @@ fn job_row(
 ) -> El {
     let id = job.id.clone();
     let (tone, i, words) = standing(s, job, score);
-    let scored = score.filter(|sc| {
-        sc.error.is_none()
-            && !matches!(job.status, Status::New | Status::Found)
-            && s.run_for(&job.id).is_none()
-            && sc.score > 0.0
-    });
-    let end = match scored {
-        Some(sc) => score_chip(sc, t),
-        None => look::status(tone, busy(s, job), i, &words, t),
+    let scored = score.is_some_and(|sc| sc.error.is_none())
+        && job.status == Status::Scored
+        && s.run_for(&job.id).is_none();
+    let end = if scored {
+        let color = if tone == Tone::Quiet {
+            t.c.hint
+        } else {
+            tone.tint(t).fg
+        };
+        look::line(words, ty::META_STRONG, color)
+    } else {
+        look::status(tone, busy(s, job), i, &words, t)
     };
     let place = [job.company.as_str(), job.location.as_str()]
         .into_iter()
@@ -358,7 +418,7 @@ fn progress(s: &State, t: &Look) -> El {
         )))
 }
 
-/// The T3-style composer: the message on top; New chat, Attach, the model and Send underneath.
+/// The composer: the message on top; Attach, the model and Send underneath.
 /// While the assistant works there is Stop, and a new message stops what it was doing.
 fn composer(s: &State, t: &Look) -> El {
     let written = !s.chat_input.text.trim().is_empty() || !s.chat_files.is_empty();
@@ -408,14 +468,6 @@ fn composer(s: &State, t: &Look) -> El {
         .key("model-picker")
         .help("The model the assistant uses for everything it does")
         .on_press(|s: &mut State| s.model_menu = !s.model_menu);
-    let new_chat = (!s.chat_messages.is_empty()).then(|| {
-        let b = look::secondary("New chat", On::Sheet)
-            .icon(&icons::PLUS)
-            .small()
-            .build(t)
-            .key("new-chat");
-        b.on_press(|s: &mut State| chat::clear(s))
-    });
     let waiting = row()
         .key("chat-files")
         .w_full()
@@ -448,16 +500,20 @@ fn composer(s: &State, t: &Look) -> El {
             }
         }),
         above,
-        new_chat.into_iter().chain([attach]).collect(),
+        vec![attach],
         [model].into_iter().chain(stop).chain(send).collect(),
         t,
     );
     col().key("composer").w_full().child(field)
 }
 
-/// What floats above the screen: the model menu while it is open, and a document's preview.
+/// What floats above the screen: the model menu, the question before a new chat, and a
+/// document's preview.
 pub fn overlays(s: &State, t: &Look) -> Vec<El> {
     let mut layer: Vec<El> = s.model_menu.then(|| model_menu(s, t)).into_iter().collect();
+    if s.confirm_new_chat && !s.chat_messages.is_empty() {
+        layer.push(confirm_new_chat(t));
+    }
     if let Some(p) = &s.doc_preview {
         preview(s, p, t, &mut layer);
     }

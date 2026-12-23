@@ -1,127 +1,245 @@
-//! First run: two steps that tick themselves off, then the person lands on Jobs. The browser
-//! extension is asked for later, when a job site search or a form first needs it.
+//! First run: one question a screen. Connect an AI account, add the CV, then the person lands on
+//! Jobs. The browser extension is asked for later, when a job site search or a form first needs
+//! it.
 
-use rune::{El, Tx, col, row, text};
+use rune::{Align, El, Tx, col, el, row, text};
 
 use super::icons;
-use super::look::{self, Brand, Look, On, READ_W, Tone, space, ty};
-use super::notices;
+use super::look::{self, Brand, Look, On, Tone, space, ty};
 use crate::browse::BrowseStatus;
 use crate::opencode::{self, Connect, PROVIDERS};
-use crate::paths::APP_NAME;
 use crate::state::{self, Phase, SignIn, State};
 
-/// Where a step stands.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Step {
-    Done,
-    ToDo,
-}
+/// The width of a step's buttons and words.
+const STEP_W: f32 = 400.0;
 
 pub fn page(s: &State, t: &Look) -> El {
-    let steps = look::sheet(t)
-        .key("steps")
-        .py(space::S)
-        .gap(0.0)
-        .child(step_with(
-            1,
-            mark_icon(&icons::LOG_IN, t),
-            "Connect your AI account",
-            "The assistant runs on an AI account you already have. Signing in opens your browser; come back here when you are done.",
-            sign_in_status(s),
-            sign_in_action(s, t),
-            t,
-        ))
-        .child(look::rule(t))
-        .child(cv_step(s, t));
-
-    let finish = if s.setup_complete() {
-        look::primary("Start finding jobs")
-            .icon_end(&icons::ARROW_RIGHT)
-            .build(t)
-            .on_press(|s: &mut State| s.finish_setup())
-    } else {
-        look::hint(
-            match (s.signed_in(), s.cv_saved()) {
-                (false, false) => "Connect an AI account and add your CV to continue.",
-                (false, true) => "Connect an AI account to continue.",
-                _ => "Add your CV to continue.",
-            },
-            t,
+    let cv_done = s.cv_saved() && !s.profile_changed();
+    // Which step, how many there are, what it asks, and what to do about it.
+    let (step, title, about, action) = if let Phase::Failed(e) = &s.phase {
+        (
+            0,
+            None,
+            None,
+            look::sheet(t).child(super::start_failed(e, t)),
         )
-        .w_fit()
+    } else if !s.signed_in() {
+        (
+            1,
+            Some("Connect your AI account"),
+            Some(
+                "The assistant uses the plan you already pay for. Your browser opens so you can sign in.",
+            ),
+            sign_in(s, t),
+        )
+    } else if !cv_done {
+        (
+            2,
+            Some("Add your CV"),
+            Some(
+                "Every job is compared with it, and the assistant only says what your CV backs up.",
+            ),
+            cv(s, t),
+        )
+    } else {
+        (3, Some("You're all set"), None, done(s, t))
     };
 
+    let words = |w: &str, style, color| look::words(w, style, color).align(Align::Center);
     let content = col()
         .key("setup")
         .w_full()
-        .max_w(READ_W)
+        .max_w(STEP_W + space::XL * 2.0)
         .self_center()
+        .items_center()
         .px(space::XL)
-        .py(space::XL)
-        .gap(space::L)
-        .child(
+        .pt(space::XL)
+        .pb(space::XL)
+        .gap(space::XL)
+        .child(look::app_mark(84.0))
+        .children(title.map(|title| {
             col()
                 .w_full()
                 .gap(space::S)
-                .mb(space::S)
-                .child(row().gap(10.0).center_y().child(look::app_mark(24.0)).child(text(APP_NAME).font(ty::META_STRONG).color(t.c.ink_2)))
-                .child(look::words("Two things before your first job", ty::TITLE, t.c.ink).role("heading").level(1).mt(space::S))
-                .child(look::body_2(
-                    "The assistant reads job postings, tells you which ones fit your CV, and helps you apply. It needs two things from you first. Each step ticks itself off when it is done.",
-                    t,
-                )),
-        )
-        .children(notices(s, t))
-        .child(steps)
-        .child(row().w_full().justify_end().center_y().child(finish));
+                .child(words(title, ty::DISPLAY, t.c.ink).role("heading").level(1))
+                .children(about.map(|a| words(a, ty::BODY, t.c.ink_2)))
+        }))
+        .children(s.error.as_ref().map(|e| problem(e, t)))
+        .child(col().key(format!("step-{step}")).w_full().child(action))
+        .children((step > 0).then(|| progress(step, t)));
 
     col()
         .key("window")
         .w_full()
         .h_full()
         .fill(t.c.canvas)
-        .child(look::scroll_area("setup-scroll", content, t))
+        // The window's top edge moves it, as a title bar does.
+        .child(el().w_full().h(36.0).window_drag())
+        .child(look::scroll_area(
+            "setup-scroll",
+            col().w_full().py(space::XL).child(content),
+            t,
+        ))
 }
 
-fn sign_in_status(s: &State) -> Step {
-    if s.signed_in() {
-        Step::Done
-    } else {
-        Step::ToDo
-    }
+/// How far along the steps are, as two short bars.
+fn progress(step: usize, t: &Look) -> El {
+    row()
+        .role("group")
+        .label(format!("Step {} of 2", step.min(2)))
+        .gap(6.0)
+        .children((1..=2).map(|n| {
+            el().w(28.0).h(4.0).radius(2.0).fill(if n <= step {
+                t.c.accent
+            } else {
+                t.c.line_strong
+            })
+        }))
 }
 
-fn sign_in_action(s: &State, t: &Look) -> Option<El> {
-    if s.signed_in() {
-        return Some(look::with_icon(
-            &icons::CIRCLE_CHECK,
-            format!(
-                "Connected: {}. You can add another in Profile.",
-                connected_names(s)
-            ),
-            ty::META,
-            t.c.ink_2,
-            t.c.ink_2,
-        ));
-    }
-    Some(match &s.phase {
-        Phase::Starting => look::status(
+/// What went wrong, wrapping under its icon.
+fn problem(words: &str, t: &Look) -> El {
+    row()
+        .role("alert")
+        .w_full()
+        .gap(space::S)
+        .items_start()
+        .child(look::glyph(&icons::CIRCLE_ALERT, look::ICON_SMALL, t.c.bad.fg).mt(2.0))
+        .child(look::words(words, ty::META_STRONG, t.c.bad.fg).shrink())
+}
+
+fn sign_in(s: &State, t: &Look) -> El {
+    match &s.phase {
+        Phase::Ready => connect(s, true, t),
+        _ => row().w_full().justify_center().child(look::status(
             Tone::Quiet,
             true,
             &icons::CLOCK,
             "Getting ready, this takes a few seconds",
             t,
-        ),
-        Phase::Failed(_) => look::status(
-            Tone::Bad,
-            false,
-            &icons::CIRCLE_ALERT,
-            "The assistant could not start, see above",
-            t,
-        ),
-        Phase::Ready => connect(s, t),
+        )),
+    }
+}
+
+/// Both steps are done: what the app has, and the way in.
+fn done(s: &State, t: &Look) -> El {
+    let first =
+        s.cv.text
+            .lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .unwrap_or_default();
+    let have = |words: String| {
+        look::with_icon(
+            &icons::CIRCLE_CHECK,
+            words,
+            ty::BODY,
+            t.c.ink_2,
+            t.c.good.fg,
+        )
+    };
+    col()
+        .w_full()
+        .items_center()
+        .gap(space::S)
+        .child(have(format!("Connected to {}", connected_names(s))))
+        .child(have(format!("CV saved for {first}")))
+        .child(
+            look::primary("Start finding jobs")
+                .icon_end(&icons::ARROW_RIGHT)
+                .large()
+                .build(t)
+                .key("finish-setup")
+                .mt(space::L)
+                .on_press(|s: &mut State| s.finish_setup()),
+        )
+}
+
+/// The CV step: choose a file, or paste the text.
+fn cv(s: &State, t: &Look) -> El {
+    if s.importing {
+        return col()
+            .w_full()
+            .items_center()
+            .gap(space::S)
+            .child(look::status(
+                Tone::Quiet,
+                true,
+                &icons::CLOCK,
+                "Reading your CV",
+                t,
+            ))
+            .child(
+                look::hint(
+                    "The assistant tidies its lines without changing a word. This takes a minute.",
+                    t,
+                )
+                .align(Align::Center),
+            );
+    }
+    let paste = s.cv_paste || s.has_cv();
+    let choose = look::primary("Choose your CV file")
+        .icon(&icons::UPLOAD)
+        .large()
+        .build(t)
+        .key("choose-cv")
+        .on_press_tx(|_: &mut State, tx: &mut Tx| super::profile::pick_cv(tx));
+    let step = col()
+        .w_full()
+        .gap(space::M)
+        .children(
+            s.import_note
+                .as_ref()
+                .or(s.profile_note.as_ref())
+                .map(|e| problem(e, t)),
+        )
+        .child(choose)
+        .child(look::hint("PDF, Word (.docx) or text", t).align(Align::Center));
+    if !paste {
+        return step.child(
+            quiet("Paste the text instead", t)
+                .key("paste-cv")
+                .on_press(|s: &mut State| s.cv_paste = true),
+        );
+    }
+    let written = s.has_cv();
+    let save = look::secondary("Save my CV", On::Canvas)
+        .large()
+        .disabled(!written)
+        .build(t)
+        .key("save-cv");
+    step.child(col().key("setup-cv").w_full().child(look::text_area(
+        &s.cv,
+        "Your CV",
+        "Paste the text of your CV here",
+        9,
+        |s: &mut State| &mut s.cv,
+        t,
+    )))
+    .child(if written {
+        save.on_press(|s: &mut State| state::import_text(s, s.cv.text.clone()))
+    } else {
+        save
     })
+}
+
+/// A quiet way out of a step's main choice: words that fill in on hover.
+fn quiet(label: &str, t: &Look) -> El {
+    let c = &t.c;
+    row()
+        .role("button")
+        .label(label.to_owned())
+        .focusable(true)
+        .focus_ring(2.0, 0.0, c.accent)
+        .self_center()
+        .h(look::CONTROL_H)
+        .px(space::M)
+        .center_y()
+        .radius(look::radius::CONTROL)
+        .fill(c.well.alpha(0.0))
+        .hover_fill(c.well)
+        .press_fill(c.well_press)
+        .child(look::line(label.to_owned(), ty::LABEL, c.ink_2))
 }
 
 /// The connected accounts' names, in the app's order: "ChatGPT, OpenRouter, OpenCode".
@@ -133,11 +251,12 @@ fn connected_names(s: &State) -> String {
         .join(", ")
 }
 
-/// Connect an AI account: "Sign in with ChatGPT" first, and the accounts that take a pasted key
-/// behind a quieter "Other AI accounts". Used by the first-run step and Profile. Providers
+/// Connect an AI account: "Continue with ChatGPT" first, and the accounts that take a pasted key
+/// behind a quieter "Use something else". `large` stacks big buttons for the first-run step;
+/// Profile sets them side by side. Providers
 /// already signed in to are left out (Profile adds another account of its own); another key adds
 /// another account.
-pub fn connect(s: &State, t: &Look) -> El {
+pub fn connect(s: &State, large: bool, t: &Look) -> El {
     let waiting = match &s.sign_in {
         SignIn::Waiting { provider, code } => Some((*provider, code.as_deref())),
         _ => None,
@@ -156,17 +275,29 @@ pub fn connect(s: &State, t: &Look) -> El {
         .collect();
     let has_oauth = !oauth_providers.is_empty();
     let oauth = has_oauth.then(|| {
-        let mut r = row().w_full().gap(space::M).center_y().flex_wrap();
+        let mut r = if large {
+            col().w_full().gap(space::S + 2.0)
+        } else {
+            row().w_full().gap(space::S).center_y().flex_wrap()
+        };
         for (i, p) in oauth_providers.into_iter().enumerate() {
-            let label = format!("Sign in with {}", p.name);
-            let button = if i == 0 { look::primary(label) } else { look::secondary(label, On::Sheet) };
+            let label = format!("Continue with {}", p.name);
+            let button = match (i, large) {
+                (0, true) => look::primary(label).large(),
+                (0, false) => look::primary(label),
+                (_, true) => look::secondary(label, On::Canvas).large(),
+                (_, false) => look::secondary(label, On::Sheet),
+            };
             let id = p.id;
             let button = button.icon(look::provider_icon(id));
             let busy = waiting.is_some_and(|(w, _)| w == id);
             let button = button.busy(busy).disabled(waiting.is_some() && !busy).build(t).key(format!("connect-{id}"));
             r = r.child(if waiting.is_some() { button } else { button.on_press(move |s: &mut State| state::connect_oauth(s, id)) });
         }
-        col().w_full().gap(space::S).child(r).child(look::meta("Works with a paid ChatGPT or Claude plan, such as Plus, Pro or Max. The assistant uses your plan, so there is nothing extra to pay. Claude also needs the Claude Code app on this computer.", t))
+        col().w_full().gap(space::S).child(r).child({
+            let needs = look::hint("Works with paid plans such as Plus, Pro or Max. Claude also needs the Claude Code app.", t);
+            if large { needs.align(Align::Center).mt(space::XS) } else { needs }
+        })
     });
     let browser = waiting.filter(|(p, _)| browser_signin(p)).map(|(p, code)| {
         col()
@@ -181,7 +312,8 @@ pub fn connect(s: &State, t: &Look) -> El {
                     "Finish signing in in the browser, then come back."
                 },
                 t,
-            ))
+            )
+            .align(if large { Align::Center } else { Align::Start }))
             .children(code.map(|code| {
                 let code = code.strip_prefix("Enter code:").map_or(code, str::trim);
                 row()
@@ -201,16 +333,27 @@ pub fn connect(s: &State, t: &Look) -> El {
     let saving = waiting.is_some_and(|(p, _)| !browser_signin(p));
     let open = s.other_accounts || !has_oauth || saving;
     let toggle = has_oauth.then(|| {
-        look::secondary("Other AI accounts", On::Sheet)
-            .icon(&icons::KEY_ROUND)
-            .icon_end(if open {
-                &icons::CHEVRON_UP
-            } else {
-                &icons::CHEVRON_DOWN
-            })
-            .small()
-            .build(t)
-            .key("other-accounts")
+        let b = if large {
+            quiet(
+                if open {
+                    "Hide the other accounts"
+                } else {
+                    "Use something else"
+                },
+                t,
+            )
+        } else {
+            look::secondary("Other AI accounts", On::Sheet)
+                .icon(&icons::KEY_ROUND)
+                .icon_end(if open {
+                    &icons::CHEVRON_UP
+                } else {
+                    &icons::CHEVRON_DOWN
+                })
+                .small()
+                .build(t)
+        };
+        b.key("other-accounts")
             .on_press(move |s: &mut State| s.other_accounts = !open)
     });
 
@@ -219,10 +362,10 @@ pub fn connect(s: &State, t: &Look) -> El {
         .gap(space::M)
         .children(oauth)
         .children(browser)
-        .children(toggle.map(|b| row().w_full().mt(space::XS).child(b)))
+        .children(toggle)
         .children(open.then(|| key_accounts(s, waiting.is_none(), saving, t)))
         .children(match &s.sign_in {
-            SignIn::Failed(e) => Some(look::status(Tone::Bad, false, &icons::CIRCLE_ALERT, e, t)),
+            SignIn::Failed(e) => Some(problem(e, t)),
             _ => None,
         })
 }
@@ -350,126 +493,5 @@ pub fn extension_help(s: &State, about: &str, t: &Look) -> El {
                 .child(look::line(title, ty::SECTION, t.c.ink))
                 .child(look::body_2(about, t))
                 .children(next),
-        )
-}
-
-fn cv_step(s: &State, t: &Look) -> El {
-    let status = if s.cv_saved() { Step::Done } else { Step::ToDo };
-    let about = "Choose your CV file, or paste its text. Every job is compared against it, and the assistant only says what your CV backs up.";
-    if s.cv_saved() && !s.profile_changed() {
-        let lines = s.cv.text.lines().filter(|l| !l.trim().is_empty()).count();
-        let first =
-            s.cv.text
-                .lines()
-                .map(str::trim)
-                .find(|l| !l.is_empty())
-                .unwrap_or_default();
-        let saved = look::with_icon(
-            &icons::FILE_USER,
-            format!("Saved: {first}, {lines} lines. You can change it any time in Profile."),
-            ty::META,
-            t.c.ink_2,
-            t.c.ink_2,
-        );
-        return step_with(
-            2,
-            mark_icon(&icons::FILE_USER, t),
-            "Add your CV",
-            about,
-            status,
-            Some(saved),
-            t,
-        );
-    }
-    let action = col()
-        .w_full()
-        .gap(space::M)
-        .child(super::profile::choose_file(s, On::Sheet, t))
-        .child(col().key("setup-cv").w_full().child(look::text_area(
-            &s.cv,
-            "Your CV",
-            "Paste the text of your CV here",
-            7,
-            |s: &mut State| &mut s.cv,
-            t,
-        )))
-        .child(
-            row()
-                .gap(space::M)
-                .center_y()
-                .child(
-                    look::primary("Save my CV")
-                        .icon(&icons::SAVE)
-                        .build(t)
-                        .on_press(|s: &mut State| {
-                            if s.has_cv() {
-                                state::import_text(s, s.cv.text.clone());
-                            }
-                        }),
-                )
-                .children(
-                    s.profile_note
-                        .as_ref()
-                        .map(|e| look::status(Tone::Bad, false, &icons::CIRCLE_ALERT, e, t)),
-                ),
-        );
-    step_with(
-        2,
-        mark_icon(&icons::FILE_USER, t),
-        "Add your CV",
-        about,
-        status,
-        Some(action),
-        t,
-    )
-}
-
-fn mark_icon(i: &'static rune::Icon, t: &Look) -> El {
-    look::glyph(i, look::ICON, t.c.ink_2)
-}
-
-/// One step: its mark (the product it uses, or an icon), title and state, what it is for, and
-/// what to do. The number shows in the label so the order reads without colour.
-fn step_with(
-    n: u8,
-    mark: El,
-    title: &str,
-    about: &str,
-    status: Step,
-    action: Option<El>,
-    t: &Look,
-) -> El {
-    let tile = look::tile(mark, 40.0, t.c.well);
-    let label = match status {
-        Step::Done => look::chip("Done", Tone::Good, Some(&icons::CHECK), t),
-        Step::ToDo => look::chip(&format!("Step {n}"), Tone::Accent, None, t),
-    };
-    let show_action = status != Step::Done || action.is_some();
-    row()
-        .key(format!("step-{n}"))
-        .role("group")
-        .label(title)
-        .w_full()
-        .py(space::L)
-        .gap(space::L)
-        .items_start()
-        .child(tile)
-        .child(
-            col()
-                .grow(1.0)
-                .shrink()
-                .min_w(0.0)
-                .gap(6.0)
-                .child(
-                    row()
-                        .w_full()
-                        .gap(space::M)
-                        .center_y()
-                        .min_h(28.0)
-                        .child(look::line(title, ty::SECTION, t.c.ink).grow(1.0))
-                        .child(label),
-                )
-                .child(look::body_2(about, t))
-                .children(action.filter(|_| show_action).map(|a| a.mt(space::S))),
         )
 }

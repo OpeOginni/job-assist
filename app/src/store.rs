@@ -205,7 +205,7 @@ impl Score {
             s if s >= 4.5 => "Strong match",
             s if s >= 4.0 => "Worth applying",
             s if s >= 3.0 => "Maybe",
-            _ => "Skip",
+            _ => "Not a fit",
         }
     }
 

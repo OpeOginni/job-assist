@@ -4,17 +4,20 @@
 use rune::{El, Tx, col, row, text};
 
 use super::icons;
-use super::jobs::{busy, job_name, score_chip, source, standing};
+use super::jobs::{busy, job_name, standing};
 use super::look::{self, Look, On, READ_W, space, ty};
 use super::notices;
 use crate::state::{self, Screen, State};
 use crate::store::{Job, Score, SearchHit, Status};
 
+/// The first group: filled forms to review, and any job with a question waiting.
+const NEEDS_YOU: &str = "Needs you";
+
 /// The groups, in the order an application moves through them. Only jobs with one of these
 /// statuses are applications; the rest stay in Jobs.
 const GROUPS: &[(&str, &[Status])] = &[
+    (NEEDS_YOU, &[Status::Filled]),
     ("CV and letter ready", &[Status::Ready]),
-    ("Waiting for you to review", &[Status::Filled]),
     ("Sent", &[Status::Sent, Status::Applied]),
     ("Interview", &[Status::Interview]),
     ("Offer", &[Status::Offer]),
@@ -30,10 +33,10 @@ pub fn page(s: &State, t: &Look) -> El {
         .self_center()
         .pl(space::XL)
         .pr(space::XL)
-        .pt(space::L + space::S)
+        .pt(space::L)
         .pb(space::XL)
-        .gap(space::XL)
-        .child(look::page_header("Applications", "Only the jobs you have started applying to, grouped by where each stands, so you can follow them up. New jobs wait in Jobs.", None, t))
+        .gap(space::L)
+        .child(look::page_header("Applications", None, t))
         .child(search_box(s, t))
         .children(notices(s, t));
 
@@ -70,10 +73,14 @@ fn groups(s: &State) -> Vec<(String, Vec<Entry<'_>>)> {
         .map(|(title, _)| (title.to_string(), Vec::new()))
         .collect();
     for (job, score) in &s.jobs {
-        if let Some(i) = GROUPS
-            .iter()
-            .position(|(_, statuses)| statuses.contains(&job.status))
-        {
+        let at = if s.needs_person(job) {
+            Some(0)
+        } else {
+            GROUPS
+                .iter()
+                .position(|(_, statuses)| statuses.contains(&job.status))
+        };
+        if let Some(i) = at {
             out[i].1.push((job, score.as_ref()));
         }
     }
@@ -104,11 +111,13 @@ fn group(title: &str, jobs: &[Entry], s: &State, t: &Look) -> El {
                         .role("heading")
                         .level(2),
                 )
-                .child(
+                .child(if title == NEEDS_YOU {
+                    look::need_count(jobs.len(), t)
+                } else {
                     text(jobs.len().to_string())
                         .font(ty::FIGURE)
-                        .color(t.c.hint),
-                ),
+                        .color(t.c.hint)
+                }),
         )
         .child(rows)
 }
@@ -121,29 +130,10 @@ fn entry(job: &Job, score: Option<&Score>, s: &State, t: &Look) -> El {
         .last()
         .map(|h| look::short_date(&h.date))
         .or_else(|| (!job.added.is_empty()).then(|| look::short_date(&job.added)));
-    let scored = score.filter(|sc| {
-        sc.error.is_none() && job.status == Status::Scored && s.run_for(&job.id).is_none()
-    });
-    let company = if job.company.is_empty() {
-        None
-    } else {
-        Some(job.company.clone())
-    };
-    let meta = row()
-        .w_full()
-        .gap(space::M)
-        .center_y()
-        .children(company.map(|c| look::line(c, ty::META, t.c.ink_2)))
-        .children(last.map(|d| {
-            look::with_icon(
-                &icons::CALENDAR,
-                format!("Updated {d}"),
-                ty::META,
-                t.c.ink_2,
-                t.c.hint,
-            )
-        }))
-        .child(source(job, t));
+    let meta = look::dotted([
+        job.company.clone(),
+        last.map(|d| format!("Updated {d}")).unwrap_or_default(),
+    ]);
     let employer = if job.company.is_empty() {
         job_name(job)
     } else {
@@ -163,12 +153,11 @@ fn entry(job: &Job, score: Option<&Score>, s: &State, t: &Look) -> El {
                 .grow(1.0)
                 .shrink()
                 .min_w(0.0)
-                .gap(3.0)
+                .gap(1.0)
                 .child(look::line(job_name(job), ty::BODY_STRONG, t.c.ink).w_full())
-                .child(meta),
+                .children((!meta.is_empty()).then(|| look::line(meta, ty::META, t.c.ink_2))),
         )
         .child(look::status(tone, busy(s, job), i, &words, t).max_w(200.0))
-        .children(scored.map(|sc| score_chip(sc, t)))
         .on_press(move |s: &mut State| s.open_job(&id))
 }
 

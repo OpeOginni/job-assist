@@ -154,8 +154,8 @@ The app is named **J*b Assist** (filesystem paths, folders and installer filenam
 
 - **One installer carries everything**: the app, OpenCode and the Browse helper.
 - **Two steps on the first screen, each ticked off by the app itself:**
-  1. "Sign in with ChatGPT" opens the browser. The app starts the sign-in through OpenCode's local API
-     and waits for it to finish. No terminal. The key accounts sit under a quieter "Other AI accounts".
+  1. "Continue with ChatGPT" opens the browser. The app starts the sign-in through OpenCode's local API
+     and waits for it to finish. No terminal. The key accounts sit under a quieter "Use something else".
   2. "Add your CV": choose a PDF or Word file, or paste text. The assistant drafts the profile from it
      and asks about what is missing.
 - **The browser extension is asked for where it is needed:** on Jobs and Assistant until Chrome was
@@ -214,6 +214,12 @@ The app is named **J*b Assist** (filesystem paths, folders and installer filenam
   through the search), Applications (status of each and search), Profile (CV, targets and saved
   answers, which can be changed or deleted). Questions
   appear as a card on whichever screen is open.
+- **Made calmer for a public release (2026-12-23).** The people using this are not technical, so each
+  screen says one thing once: a verdict in a word instead of a number, a bar and a chip; one box and
+  one button on Jobs; one question a screen in Setup; Profile in tabs, not a second sidebar;
+  "Needs you" first in Applications. The conversation scrolls under a fixed header. The person can
+  pick light or dark. A posting that cannot be opened can be pasted as text, a failed start can be
+  tried again from the app, and "New chat" asks before it deletes. `app/src/ui/STYLE.md` has the rules.
 - **Checks before a document shows as ready:** the claim check (every line cites a CV line, profile
   field or saved answer, and its numbers, names and dates appear in what it cites), then a second
   reading by the model in a fresh session, then the claim check again before the PDFs. The writer
@@ -233,7 +239,7 @@ The app is named **J*b Assist** (filesystem paths, folders and installer filenam
   `opencode::PROVIDERS`:
   - ChatGPT (`openai`): sign in in the browser (`chatgpt-token-sharing`).
   - Claude (`claude-agent`, added 2026-12-17): OpenCode's Claude Agent runs the person's own Claude
-    Code with its sign-in (method `claude-login`, `connect/external`). "Sign in with Claude" finds
+    Code with its sign-in (method `claude-login`, `connect/external`). "Continue with Claude" finds
     Claude Code (PATH plus its installers' folders, since an app opened from the Finder or Start
     menu has a short PATH), opens its install page when it is missing, runs `claude auth login
     --claudeai` when `claude auth status` says it is signed out, then connects. OpenCode gets the

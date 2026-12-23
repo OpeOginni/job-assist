@@ -98,7 +98,33 @@ pub enum Screen {
     Assistant,
 }
 
+/// The parts of the Profile screen.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum ProfileTab {
+    #[default]
+    Cv,
+    Search,
+    Answers,
+    Accounts,
+}
+
 pub struct State {
+    /// Light, dark, or as the computer is set.
+    pub theme: chat::Theme,
+    /// The part of the Profile screen that is open.
+    pub profile_tab: ProfileTab,
+    /// The Profile list being added to, by its label, and what is typed for it.
+    pub tag_adding: Option<&'static str>,
+    pub tag_text: TextEdit,
+    /// Setup shows the box for pasting a CV, not only "Choose your CV file".
+    pub cv_paste: bool,
+    /// The open job's "More" menu, and which of the things it asks for show their detail.
+    pub job_menu: bool,
+    pub open_asks: Vec<usize>,
+    /// The text of a posting the assistant could not open, pasted by the person.
+    pub posting_text: TextEdit,
+    /// "New chat" was pressed and waits for the person to confirm.
+    pub confirm_new_chat: bool,
     pub handle: Option<AppHandle<State>>,
     pub paths: Paths,
     pub server: Option<Server>,
@@ -269,6 +295,15 @@ impl State {
         let cv = paths.load_cv();
         let mut s = State {
             handle,
+            theme: chat::saved_theme(&paths),
+            profile_tab: ProfileTab::default(),
+            tag_adding: None,
+            tag_text: TextEdit::default(),
+            cv_paste: false,
+            job_menu: false,
+            open_asks: Vec::new(),
+            posting_text: TextEdit::default(),
+            confirm_new_chat: false,
             server: None,
             phase: Phase::Starting,
             connected: Vec::new(),
@@ -407,11 +442,6 @@ impl State {
         !self.connected.is_empty()
     }
 
-    /// Signed in with a CV saved. The browser extension is optional.
-    pub fn setup_complete(&self) -> bool {
-        self.signed_in() && self.cv_saved()
-    }
-
     pub fn finish_setup(&mut self) {
         self.setup_open = false;
         self.screen = Screen::Jobs;
@@ -431,7 +461,10 @@ impl State {
             self.preview_error = None;
             self.submit_for_me = false;
             self.line_edit = None;
+            self.open_asks.clear();
+            self.posting_text = TextEdit::default();
         }
+        self.job_menu = false;
         self.selected = id;
         match self.selected.clone() {
             Some(id) => {
@@ -457,6 +490,16 @@ impl State {
         } else {
             run.status.clone()
         }
+    }
+
+    /// Whether an application is waiting for the person: a question to answer, or a filled form
+    /// to review.
+    pub fn needs_person(&self, job: &Job) -> bool {
+        job.status == Status::Filled && self.run_for(&job.id).is_none()
+            || self.questions.iter().any(|q| {
+                self.job_for_session(&q.session)
+                    .is_some_and(|j| j.id == job.id)
+            })
     }
 
     pub fn selected_job(&self) -> Option<&(Job, Option<Score>)> {
@@ -527,6 +570,14 @@ impl State {
 }
 
 /// Start OpenCode and find out whether the person is signed in. Called once the window is up.
+/// Starts the assistant again after it could not start.
+pub fn retry_start(s: &mut State) {
+    if let (Phase::Failed(_), Some(handle)) = (&s.phase, s.handle.clone()) {
+        s.phase = Phase::Starting;
+        boot(handle);
+    }
+}
+
 pub fn boot(handle: AppHandle<State>) {
     let paths = Paths::new();
     std::thread::spawn(move || match opencode::start(&paths) {
@@ -960,6 +1011,27 @@ pub fn score_job(s: &mut State, job_id: &str) {
     std::thread::spawn(move || score_now(&handle, &client, &paths, &model, &job_id));
 }
 
+/// The person pasted the text of a posting the assistant could not open: kept with the job, then
+/// checked like any other.
+pub fn use_posting_text(s: &mut State, job_id: &str) {
+    let text = s.posting_text.text.trim().to_owned();
+    if text.is_empty() || s.run_for(job_id).is_some() {
+        return;
+    }
+    let kept = s
+        .paths
+        .update_job(job_id, |job| job.description = text)
+        .and_then(|job| s.paths.write_posting(&job));
+    match kept {
+        Ok(()) => {
+            s.posting_text = TextEdit::default();
+            s.reload_jobs();
+            score_job(s, job_id);
+        }
+        Err(e) => s.error = Some(e),
+    }
+}
+
 /// How many jobs are checked at once.
 const SCORE_TOGETHER: usize = 3;
 
@@ -1360,6 +1432,41 @@ mod tests {
             summary: "Good fit.".into(),
             ..Score::default()
         }
+    }
+
+    /// Text pasted for a posting that could not be opened is what the next check reads.
+    #[test]
+    fn pasted_posting_text_is_kept_for_the_check() {
+        let mut s = temp_state();
+        let job = Job {
+            id: "Acme-Data-Analyst".into(),
+            url: "https://jobs.example.com/1".into(),
+            status: Status::Unreadable,
+            ..Job::default()
+        };
+        s.paths.save_job(&job).unwrap();
+        s.reload_jobs();
+        s.posting_text = TextEdit::new("  Data Analyst. You must know SQL.  ");
+        use_posting_text(&mut s, &job.id);
+        assert!(s.posting_text.text.is_empty());
+        let prompt = score_prompt(&s.paths, &job.id).unwrap();
+        assert!(prompt.contains("You must know SQL."), "{prompt}");
+        assert!(!prompt.contains("Read it at"), "the link is not opened");
+    }
+
+    /// Only a question or a filled form counts as waiting for the person.
+    #[test]
+    fn filled_forms_need_the_person() {
+        let mut s = temp_state();
+        let job = |status| Job {
+            id: "j1".into(),
+            status,
+            ..Job::default()
+        };
+        assert!(s.needs_person(&job(Status::Filled)));
+        assert!(!s.needs_person(&job(Status::Ready)));
+        s.per_job_mut("j1").run = Some(Run::new("Sending"));
+        assert!(!s.needs_person(&job(Status::Filled)), "being worked on");
     }
 
     #[test]

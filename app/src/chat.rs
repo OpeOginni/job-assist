@@ -75,6 +75,51 @@ struct Settings {
     model: Option<String>,
     /// Models picked before, the latest first.
     recent: Vec<SavedModel>,
+    theme: Theme,
+}
+
+/// Light, dark, or as the computer is set.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Theme {
+    Light,
+    Dark,
+    /// Also what a value this version does not know reads as.
+    #[default]
+    #[serde(other)]
+    System,
+}
+
+impl Theme {
+    pub fn scheme(self) -> rune::ColorScheme {
+        match self {
+            Theme::System => rune::ColorScheme::System,
+            Theme::Light => rune::ColorScheme::Light,
+            Theme::Dark => rune::ColorScheme::Dark,
+        }
+    }
+}
+
+pub fn saved_theme(paths: &Paths) -> Theme {
+    read_json::<Settings>(&paths.app_file("settings.json"))
+        .map(|s| s.theme)
+        .unwrap_or_default()
+}
+
+/// The person picked light, dark or the computer's setting: shown at once, and kept.
+pub fn set_theme(s: &mut State, theme: Theme) {
+    s.theme = theme;
+    if let Some(handle) = &s.handle {
+        handle.set_color_scheme(theme.scheme());
+    }
+    let file = s.paths.app_file("settings.json");
+    let settings = Settings {
+        theme,
+        ..read_json(&file).unwrap_or_default()
+    };
+    if let Err(e) = write_json(&file, &settings) {
+        eprintln!("Could not save the theme: {e}");
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -181,6 +226,7 @@ pub fn set_model(s: &mut State, model: &ModelRef) {
                 model: m.id.clone(),
             })
             .collect(),
+        theme: s.theme,
     };
     if let Err(e) = write_json(&s.paths.app_file("settings.json"), &settings) {
         eprintln!("Could not save the model: {e}");
@@ -1034,6 +1080,7 @@ pub fn update_profile(
 
 /// "New chat": forgets the conversation and deletes its session.
 pub fn clear(s: &mut State) {
+    s.confirm_new_chat = false;
     stop(s);
     if let (Some(session), Some(client)) = (s.chat_session.take(), s.client()) {
         std::thread::spawn(move || {
@@ -1154,6 +1201,20 @@ mod tests {
             "kept in settings.json"
         );
         assert_eq!(saved_model(&s.paths), Some(m("opencode/c")));
+    }
+
+    #[test]
+    fn the_theme_and_the_model_keep_each_other() {
+        let mut s = State::open(temp_paths(), None);
+        assert_eq!(s.theme, Theme::System);
+        set_theme(&mut s, Theme::Dark);
+        set_model(&mut s, &ModelRef::parse("opencode/c"));
+        assert_eq!(saved_theme(&s.paths), Theme::Dark);
+        set_theme(&mut s, Theme::Light);
+        assert_eq!(saved_theme(&s.paths), Theme::Light);
+        assert_eq!(saved_model(&s.paths), Some(ModelRef::parse("opencode/c")));
+        std::fs::write(s.paths.app_file("settings.json"), r#"{"theme":"sepia"}"#).unwrap();
+        assert_eq!(saved_theme(&s.paths), Theme::System);
     }
 
     #[test]

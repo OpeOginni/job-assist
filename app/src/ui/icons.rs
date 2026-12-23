@@ -14,6 +14,11 @@ pub static BRIEFCASE: Icon = Icon {
     view: 24.0,
     body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 20V4a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16" /><rect width="20" height="14" x="2" y="6" rx="2" /></g>"#,
 };
+pub static ELLIPSIS: Icon = Icon {
+    name: "lucide-ellipsis",
+    view: 24.0,
+    body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="1" /><circle cx="19" cy="12" r="1" /><circle cx="5" cy="12" r="1" /></g>"#,
+};
 pub static LIST_CHECKS: Icon = Icon {
     name: "lucide-list-checks",
     view: 24.0,
@@ -23,11 +28,6 @@ pub static USER_ROUND: Icon = Icon {
     name: "lucide-user-round",
     view: 24.0,
     body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="5" /><path d="M20 21a8 8 0 0 0-16 0" /></g>"#,
-};
-pub static CALENDAR: Icon = Icon {
-    name: "lucide-calendar",
-    view: 24.0,
-    body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2v3" /><path d="M16 2v3" /><rect x="3" y="3" width="18" height="18" rx="2" /><path d="M3 9h18" /></g>"#,
 };
 pub static CIRCLE_CHECK: Icon = Icon {
     name: "lucide-circle-check",

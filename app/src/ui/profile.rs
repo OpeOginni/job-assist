@@ -1,4 +1,5 @@
-//! Profile: the CV and what the person is looking for, each field saying what it is used for.
+//! Profile: what the assistant knows about the person, in four parts under tabs: the CV and
+//! documents, the job search, the saved answers, and accounts and settings.
 
 use rune::{El, FileDialogOptions, TextEdit, Tx, col, row};
 
@@ -9,7 +10,8 @@ use crate::chat;
 use crate::files;
 use crate::find;
 use crate::opencode;
-use crate::state::{self, State};
+use crate::state::{self, ProfileTab, State};
+use crate::store;
 
 /// The level choices and what each keeps in `profile.json` for the title filter.
 const LEVELS: [(&str, &str); 4] = [
@@ -19,135 +21,304 @@ const LEVELS: [(&str, &str); 4] = [
     ("Any level", ""),
 ];
 
+const TABS: [(ProfileTab, &str); 4] = [
+    (ProfileTab::Cv, "CV and documents"),
+    (ProfileTab::Search, "Job search"),
+    (ProfileTab::Answers, "Saved answers"),
+    (ProfileTab::Accounts, "Accounts and settings"),
+];
+
 pub fn page(s: &State, t: &Look) -> El {
-    let cv = look::sheet(t).key("cv").child(look::section(
-        "cv-section",
-        "Your CV",
-        Some("Every job is compared against this, and the assistant only claims what it says. Choose your CV file, or paste the whole thing as text."),
-        col()
-            .w_full()
-            .gap(space::M)
-            .child(choose_file(s, On::Sheet, t))
-            .child(col().key("cv-field").w_full().child(look::text_area(&s.cv, "Your CV", "Paste the text of your CV here", 12, |s: &mut State| &mut s.cv, t))),
-        t,
-    ));
-
-    let fields = col()
-        .w_full()
-        .gap(space::L)
-        .child(field(
-            "Roles you want",
-            "Jobs with titles like these score higher.",
-            "Staff nurse, Primary school teacher",
-            &s.roles,
-            |s| &mut s.roles,
-            None,
-            t,
-        ))
-        .child(field(
-            "Other names for these roles",
-            "Employers call the same job different things. Jobs with these titles are found too.",
-            "Registered nurse, Class teacher",
-            &s.other_titles,
-            |s| &mut s.other_titles,
-            None,
-            t,
-        ))
-        .child(field(
-            "Where you can work",
-            "Cities, countries, or Remote.",
-            "Manchester, Lagos, Remote",
-            &s.locations,
-            |s| &mut s.locations,
-            None,
-            t,
-        ))
-        .child(level(s, t))
-        .child(
-            col()
-                .w_full()
-                .gap(space::S)
-                .child(field(
-                    "Companies you would like to work for",
-                    "Find jobs looks at their job boards every day.",
-                    "Bupa, Ocado, Moniepoint",
-                    &s.companies,
-                    |s| &mut s.companies,
-                    Some(Box::new(|s: &mut State, _: &mut Tx| s.check_companies())),
-                    t,
-                ))
-                .children(
-                    s.company_checks
-                        .iter()
-                        .enumerate()
-                        .map(|(i, (name, known))| company_check(i, name, *known, t)),
-                ),
-        )
-        .child(field(
-            "Things to avoid",
-            "The assistant warns you when a job involves these.",
-            "Night shifts, Sales roles",
-            &s.avoid,
-            |s| &mut s.avoid,
-            None,
-            t,
-        ));
-    let targets = look::sheet(t).key("targets").child(look::section(
-        "targets-section",
-        "What you are looking for",
-        Some("The assistant uses these to judge each job. Separate several with commas."),
-        fields,
-        t,
-    ));
-
-    let content = col()
-        .key("profile")
-        .w_full()
-        .max_w(READ_W)
-        .self_center()
-        .pl(space::XL)
-        .pr(space::XL)
-        .pt(space::M)
+    let column = |e: El| {
+        e.w_full()
+            .max_w(READ_W)
+            .self_center()
+            .px(space::XL)
+            .gap(space::L)
+    };
+    let part = match s.profile_tab {
+        ProfileTab::Cv => vec![cv(s, t), documents(s, t)],
+        ProfileTab::Search => vec![search(s, t)],
+        ProfileTab::Answers => vec![super::answers::sheet(s, t)],
+        ProfileTab::Accounts => [Some(accounts(s, t)), logins(s, t), Some(settings(s, t))]
+            .into_iter()
+            .flatten()
+            .collect(),
+    };
+    let content = column(col().key("profile"))
+        .pt(space::L)
         .pb(space::XL)
-        .gap(space::L)
         .children(notices(s, t))
-        .child(cv)
-        .child(documents(s, t))
-        .child(targets)
-        .child(employers(s, t))
-        .child(sites(s, t))
-        .children(logins(s, t))
-        .child(super::answers::sheet(s, t))
-        .child(accounts(s, t))
-        .child(
-            row().w_full().child(
-                look::secondary("Open my folder", On::Canvas)
-                    .icon(&icons::FOLDER_OPEN)
-                    .small()
-                    .build(t)
-                    .on_press(|s: &mut State| state::reveal_data(s)),
-            ),
-        );
+        .children(part);
+    let tabs = look::tabs("Parts of your profile", t).children(TABS.map(|(tab, name)| {
+        look::tab(name, s.profile_tab == tab, t)
+            .key(format!("tab-{name}"))
+            .on_press(move |s: &mut State| s.profile_tab = tab)
+    }));
     // Stays in place while the rest scrolls, so Save is always in reach.
-    let top = col()
-        .key("profile-top")
-        .w_full()
-        .max_w(READ_W)
-        .self_center()
-        .px(space::XL)
-        .pt(space::L + space::S)
-        .pb(space::M)
+    let top = column(col().key("profile-top"))
+        .pt(space::L)
         .gap(space::M)
-        .child(look::page_header("Profile", "What the assistant knows about you. It uses this to judge jobs and, later, to write your applications.", Some(save_bar(s, t)), t))
-        .children(s.profile_note.as_ref().map(|e| look::notice(&icons::CIRCLE_ALERT, Tone::Bad, e, None, None, t)));
+        .window_drag()
+        .child(look::page_header("Profile", save_bar(s, t), t))
+        .children(
+            s.profile_note
+                .as_ref()
+                .map(|e| look::notice(&icons::CIRCLE_ALERT, Tone::Bad, e, None, None, t)),
+        )
+        .child(tabs);
     col()
         .key("profile-page")
         .w_full()
         .h_full()
         .min_h(0.0)
         .child(top)
+        .child(look::scroll_area(
+            &format!("profile-scroll-{:?}", s.profile_tab),
+            content,
+            t,
+        ))
+}
+
+fn cv(s: &State, t: &Look) -> El {
+    look::sheet(t).key("cv").child(look::section(
+        "cv-section",
+        "Your CV",
+        Some("Every job is compared with this, and the assistant only says what it backs up."),
+        col()
+            .w_full()
+            .gap(space::M)
+            .child(choose_file(s, On::Sheet, t))
+            .child(col().key("cv-field").w_full().child(look::text_area(
+                &s.cv,
+                "Your CV",
+                "Paste the text of your CV here",
+                14,
+                |s: &mut State| &mut s.cv,
+                t,
+            ))),
+        t,
+    ))
+}
+
+/// What the person is looking for: a line each, with the things they keep as tags.
+fn search(s: &State, t: &Look) -> El {
+    let lines = [
+        line(
+            "Roles",
+            "",
+            tags("Roles", &s.roles, |s| &mut s.roles, "Staff nurse", s, t),
+            t,
+        ),
+        line(
+            "Also called",
+            "Other names employers use",
+            tags(
+                "Also called",
+                &s.other_titles,
+                |s| &mut s.other_titles,
+                "Registered nurse",
+                s,
+                t,
+            ),
+            t,
+        ),
+        line(
+            "Where",
+            "Cities, countries or Remote",
+            tags(
+                "Where",
+                &s.locations,
+                |s| &mut s.locations,
+                "Manchester",
+                s,
+                t,
+            ),
+            t,
+        ),
+        line("Level", "", level(s, t), t),
+        line(
+            "Avoid",
+            "You get a warning when a job has these",
+            tags("Avoid", &s.avoid, |s| &mut s.avoid, "Night shifts", s, t),
+            t,
+        ),
+        line(
+            "Employers to follow",
+            "Their jobs are checked every day",
+            employers(s, t),
+            t,
+        ),
+        line(
+            "Job sites to watch",
+            "Searched every day in your own Chrome",
+            sites(s, t),
+            t,
+        ),
+    ];
+    let mut sheet = look::sheet(t).key("search").py(space::XS).gap(0.0);
+    for (i, l) in lines.into_iter().enumerate() {
+        if i > 0 {
+            sheet = sheet.child(look::rule(t));
+        }
+        sheet = sheet.child(l);
+    }
+    sheet
+}
+
+/// A setting on one line: its name and a word about it on the left, the setting on the right.
+fn line(name: &str, about: &str, setting: El, t: &Look) -> El {
+    row()
+        .key(format!("line-{name}"))
+        .role("group")
+        .label(name.to_owned())
+        .w_full()
+        .py(space::M + 2.0)
+        .gap(space::L)
+        .items_start()
+        .child(
+            col()
+                .w(168.0)
+                .pt(4.0)
+                .child(look::words(name, ty::BODY_STRONG, t.c.ink))
+                .children((!about.is_empty()).then(|| look::hint(about, t))),
+        )
+        .child(setting.grow(1.0).shrink().min_w(0.0))
+}
+
+type Field = fn(&mut State) -> &mut TextEdit;
+
+/// A list kept as comma separated text, shown as tags with an × each and "Add" at the end.
+fn tags(name: &'static str, edit: &TextEdit, get: Field, example: &str, s: &State, t: &Look) -> El {
+    let kept = store::split_list(&edit.text);
+    let tags = kept.iter().enumerate().map(|(i, words)| {
+        look::tag(words, t)
+            .key(format!("tag-{name}-{i}"))
+            .on_press(move |s: &mut State| {
+                let mut kept = store::split_list(&get(s).text);
+                if i < kept.len() {
+                    kept.remove(i);
+                }
+                *get(s) = TextEdit::new(kept.join(", "));
+                s.check_companies();
+            })
+    });
+    row()
+        .w_full()
+        .gap(6.0)
+        .center_y()
+        .flex_wrap()
+        .children(tags)
+        .child(if s.tag_adding == Some(name) {
+            adder(name, get, example, s, t)
+        } else {
+            add_button(name, t).on_press_tx(move |s: &mut State, tx: &mut Tx| {
+                s.tag_adding = Some(name);
+                s.tag_text = TextEdit::default();
+                tx.focus_when_shown("tag-text", false);
+            })
+        })
+}
+
+fn add_button(name: &str, t: &Look) -> El {
+    look::secondary("Add", On::Sheet)
+        .icon(&icons::PLUS)
+        .small()
+        .build(t)
+        .key(format!("add-{name}"))
+        .label(format!("Add to {name}"))
+}
+
+/// The box "Add" turns into. Return keeps what is typed and leaves the box open for the next
+/// one; Escape closes it.
+fn adder(name: &'static str, get: Field, example: &str, s: &State, t: &Look) -> El {
+    let written = !s.tag_text.text.trim().is_empty();
+    let done = look::secondary(if written { "Add" } else { "Done" }, On::Sheet)
+        .small()
+        .build(t)
+        .key("tag-done")
+        .self_center()
+        .on_press_tx(move |s: &mut State, tx: &mut Tx| keep_tag(s, get, tx));
+    row()
+        .key(format!("adding-{name}"))
+        .gap(6.0)
+        .center_y()
+        .child(col().key("tag-text").w(200.0).child(
+            look::input(&s.tag_text, format!("Add to {name}"), example, On::Sheet).build(
+                |s: &mut State| &mut s.tag_text,
+                Some(Box::new(move |s: &mut State, tx: &mut Tx| {
+                    keep_tag(s, get, tx)
+                })),
+                t,
+            ),
+        ))
+        .child(done)
+        .on_key(|s: &mut State, ev: &rune::KeyEvent, _: &mut Tx| {
+            let close = matches!(ev.key, rune::Key::Escape);
+            if close {
+                s.tag_adding = None;
+            }
+            close
+        })
+}
+
+/// Adds what is typed to a list, or closes the box when nothing is.
+fn keep_tag(s: &mut State, get: Field, tx: &mut Tx) {
+    let mut kept = store::split_list(&get(s).text);
+    let new = store::split_list(&s.tag_text.text);
+    if new.is_empty() {
+        s.tag_adding = None;
+        return;
+    }
+    for words in new {
+        if !kept.iter().any(|k| k.eq_ignore_ascii_case(&words)) {
+            kept.push(words);
+        }
+    }
+    *get(s) = TextEdit::new(kept.join(", "));
+    s.tag_text = TextEdit::default();
+    s.check_companies();
+    tx.focus("tag-text", false);
+}
+
+/// How the app looks, and the person's own folder.
+fn settings(s: &State, t: &Look) -> El {
+    let look_like = row()
+        .role("radiogroup")
+        .label("Appearance")
+        .gap(space::S)
+        .flex_wrap()
+        .children(
+            [
+                (chat::Theme::System, "Same as my computer"),
+                (chat::Theme::Light, "Light"),
+                (chat::Theme::Dark, "Dark"),
+            ]
+            .map(|(theme, name)| {
+                look::choice(name, s.theme == theme, t)
+                    .key(format!("theme-{name}"))
+                    .on_press(move |s: &mut State| chat::set_theme(s, theme))
+            }),
+        );
+    let folder = row().child(
+        look::secondary("Open my folder", On::Sheet)
+            .icon(&icons::FOLDER_OPEN)
+            .small()
+            .build(t)
+            .on_press(|s: &mut State| state::reveal_data(s)),
+    );
+    look::sheet(t)
+        .key("settings")
+        .py(space::XS)
+        .gap(0.0)
+        .child(line("Appearance", "", look_like, t))
         .child(look::rule(t))
-        .child(look::scroll_area("profile-scroll", content, t))
+        .child(line(
+            "Your files",
+            "Everything is kept on this computer",
+            folder,
+            t,
+        ))
 }
 
 /// The other documents the assistant can use, and the ones it made.
@@ -204,7 +375,7 @@ fn documents(s: &State, t: &Look) -> El {
     look::sheet(t).key("documents").child(look::section(
         "documents-section",
         "Your other documents",
-        Some("Certificates, references, an older CV, a spreadsheet. The assistant can read these when you ask about them, and what it makes for you is kept here too."),
+        Some("Certificates, references, an older CV. The assistant reads these when you ask about them, and keeps what it makes for you here."),
         col()
             .w_full()
             .gap(space::M)
@@ -227,26 +398,29 @@ fn documents(s: &State, t: &Look) -> El {
     ))
 }
 
-/// "Choose a file": a PDF, Word or text file, read into the CV box. Also used by the first-run step.
-pub fn choose_file(s: &State, on: On, t: &Look) -> El {
+/// Asks for the CV: a PDF, Word or text file, read into the CV box.
+pub fn pick_cv(tx: &mut Tx) {
+    let options = FileDialogOptions {
+        title: "Choose your CV".into(),
+        ..Default::default()
+    }
+    .filter("CV (PDF, Word or text)", &["pdf", "docx", "txt", "md"]);
+    tx.open_file(options, |s: &mut State, picked, _| match picked {
+        Ok(Some(path)) => state::import_file(s, &path),
+        Ok(None) => {}
+        Err(e) => s.import_note = Some(format!("The file could not be opened: {e}")),
+    });
+}
+
+/// "Choose a file", and what reading it came to.
+fn choose_file(s: &State, on: On, t: &Look) -> El {
     let button = if s.importing {
         look::secondary("Reading your CV", on).busy(true).build(t)
     } else {
         look::secondary("Choose a file", on)
             .icon(&icons::UPLOAD)
             .build(t)
-            .on_press_tx(|_: &mut State, tx: &mut Tx| {
-                let options = FileDialogOptions {
-                    title: "Choose your CV".into(),
-                    ..Default::default()
-                }
-                .filter("CV (PDF, Word or text)", &["pdf", "docx", "txt", "md"]);
-                tx.open_file(options, |s: &mut State, picked, _| match picked {
-                    Ok(Some(path)) => state::import_file(s, &path),
-                    Ok(None) => {}
-                    Err(e) => s.import_note = Some(format!("The file could not be opened: {e}")),
-                });
-            })
+            .on_press_tx(|_: &mut State, tx: &mut Tx| pick_cv(tx))
     };
     row()
         .w_full()
@@ -277,7 +451,6 @@ fn level(s: &State, t: &Look) -> El {
         .w_full()
         .gap(space::S)
         .flex_wrap()
-        .mt(space::S - 4.0)
         .children(LEVELS.iter().enumerate().map(|(i, (label, value))| {
             look::choice(label, picked == Some(i), t)
                 .key(format!("level-{value}"))
@@ -286,12 +459,7 @@ fn level(s: &State, t: &Look) -> El {
     col()
         .key("field-Level")
         .w_full()
-        .gap(4.0)
-        .child(look::words("Level", ty::BODY_STRONG, t.c.ink))
-        .child(look::meta(
-            "Jobs whose titles ask for another level are left out.",
-            t,
-        ))
+        .gap(space::S)
         .child(choices)
         .children(picked.is_none().then(|| {
             look::meta(
@@ -301,30 +469,20 @@ fn level(s: &State, t: &Look) -> El {
         }))
 }
 
-/// Whether the app can follow an employer, said plainly under the companies.
-fn company_check(i: usize, name: &str, known: bool, t: &Look) -> El {
-    let (tone, icon, words) = if !known {
-        (
-            Tone::Caution,
-            &icons::CIRCLE_ALERT,
-            format!("{name}: we can't follow them yet. Add their job search page below instead."),
-        )
-    } else {
-        (
-            Tone::Good,
-            &icons::CIRCLE_CHECK,
-            format!("{name}: we'll check their jobs daily."),
-        )
-    };
+/// An employer the app cannot follow, said plainly under the tags.
+fn cannot_follow(i: usize, name: &str, t: &Look) -> El {
+    let words =
+        format!("{name}: we can't follow them yet. Add their jobs page to Job sites to watch.");
     row()
         .key(format!("company-{i}"))
         .w_full()
         .gap(6.0)
-        .child(look::status_mark(tone, false, icon, t).mt(4.0))
+        .child(look::status_mark(Tone::Caution, false, &icons::CIRCLE_ALERT, t).mt(2.0))
         .child(look::words(words, ty::META, t.c.ink_2).shrink())
 }
 
-/// Employers worth following, suggested by the assistant, each with an Add button.
+/// The employers followed, the ones the app cannot follow, and the assistant's suggestions, each
+/// with an Add button.
 fn employers(s: &State, t: &Look) -> El {
     let suggest = if s.suggesting {
         look::secondary("Thinking of employers", On::Sheet)
@@ -332,7 +490,7 @@ fn employers(s: &State, t: &Look) -> El {
             .small()
             .build(t)
     } else {
-        look::secondary("Suggest employers", On::Sheet)
+        look::secondary("Suggest some", On::Sheet)
             .icon(&icons::SEARCH)
             .small()
             .build(t)
@@ -366,102 +524,104 @@ fn employers(s: &State, t: &Look) -> El {
                         .icon(&icons::PLUS)
                         .small()
                         .build(t)
+                        .self_center()
                         .on_press(move |s: &mut State| state::add_employer(s, &add)),
                 ),
         );
     }
-    look::sheet(t).key("employers").child(look::section(
-        "employers-section",
-        "Employers to follow",
-        Some("The assistant suggests employers that hire for your roles and whose job boards the app can read. Add the ones you like."),
-        col().w_full().gap(space::S).child(row().child(suggest)).children((!s.suggestions.is_empty()).then_some(rows)),
-        t,
-    ))
+    col()
+        .w_full()
+        .gap(space::S)
+        .child(
+            tags(
+                "Employers to follow",
+                &s.companies,
+                |s| &mut s.companies,
+                "Moniepoint",
+                s,
+                t,
+            )
+            .child(suggest),
+        )
+        .children(
+            s.company_checks
+                .iter()
+                .enumerate()
+                .filter(|(_, (_, known))| !known)
+                .map(|(i, (name, _))| cannot_follow(i, name, t)),
+        )
+        .children((!s.suggestions.is_empty()).then_some(rows))
 }
 
-/// The results pages the person saved from job sites other than Indeed, which is always searched.
+/// The results pages the person saved from job sites, a box for another, and how the sites are
+/// searched. Indeed is always searched.
 fn sites(s: &State, t: &Look) -> El {
-    let mut pages = col().w_full();
-    let saved = || s.sites.iter().filter(|x| find::page_host(x).is_some());
-    for (i, link) in saved().enumerate() {
-        if i > 0 {
-            pages = pages.child(look::rule(t));
-        }
-        let remove = link.clone();
-        pages = pages.child(
-            row()
+    let kept = s
+        .sites
+        .iter()
+        .filter_map(|link| Some((link, find::page_host(link)?)))
+        .map(|(link, host)| {
+            let remove = link.clone();
+            look::tag(&host, t)
                 .key(format!("page-{link}"))
-                .w_full()
-                .py(space::S)
-                .gap(space::M)
-                .center_y()
-                .child(look::tile(
-                    look::glyph(&icons::LINK, look::ICON, t.c.ink_2),
-                    32.0,
-                    t.c.well,
-                ))
-                .child(
-                    col()
-                        .grow(1.0)
-                        .shrink()
-                        .min_w(0.0)
-                        .gap(2.0)
-                        .child(look::line(
-                            find::page_host(link).unwrap_or_else(|| link.clone()),
-                            ty::BODY_STRONG,
-                            t.c.ink,
-                        ))
-                        .child(look::line(link.clone(), ty::META, t.c.hint)),
-                )
-                .child(
-                    look::icon_button(
-                        &icons::TRASH_2,
-                        "Stop reading this page",
-                        look::IconKind::Danger,
-                        t,
-                    )
-                    .on_press(move |s: &mut State| state::toggle_site(s, &remove)),
-                ),
-        );
-    }
+                .help(link.clone())
+                .on_press(move |s: &mut State| state::toggle_site(s, &remove))
+        });
     let typed = s.site_link.text.trim();
+    let usable = find::page_host(typed).is_some();
     let add = look::secondary("Add", On::Sheet)
         .icon(&icons::PLUS)
         .build(t)
         .on_press(|s: &mut State| state::add_site_page(s));
-    let paste = col()
+    col()
         .key("site-link")
         .w_full()
-        .gap(4.0)
-        .child(look::words("Watch a search page", ty::BODY_STRONG, t.c.ink))
-        .child(look::meta(
-            "Search for your kind of job on any job site, such as NHS Jobs, Reed, Jobberman, MyJobMag or your council's jobs page, then paste the link of the results page. Find jobs reads it every day.",
-            t,
-        ))
+        .gap(space::S)
+        .child(
+            row()
+                .w_full()
+                .gap(6.0)
+                .flex_wrap()
+                .child(look::tag_fixed("Indeed", t))
+                .children(kept),
+        )
         .child(
             row()
                 .w_full()
                 .gap(space::S)
                 .center_y()
-                .mt(space::S - 4.0)
                 .child(
-                    look::input(&s.site_link, "Link to a search results page", "https://www.jobs.nhs.uk/candidate/search/results?keyword=nurse", On::Sheet)
-                        .leading(&icons::LINK)
-                        .build(|s: &mut State| &mut s.site_link, Some(Box::new(|s: &mut State, _: &mut Tx| state::add_site_page(s))), t)
-                        .grow(1.0)
-                        .shrink()
-                        .min_w(0.0),
+                    look::input(
+                        &s.site_link,
+                        "Link to a search results page",
+                        "Paste the link of a search on any job site",
+                        On::Sheet,
+                    )
+                    .leading(&icons::LINK)
+                    .build(
+                        |s: &mut State| &mut s.site_link,
+                        Some(Box::new(|s: &mut State, _: &mut Tx| state::add_site_page(s))),
+                        t,
+                    )
+                    .grow(1.0)
+                    .shrink()
+                    .min_w(0.0),
                 )
-                .children((!typed.is_empty() && find::page_host(typed).is_some()).then_some(add)),
+                .children(usable.then_some(add)),
         )
-        .children((!typed.is_empty() && find::page_host(typed).is_none()).then(|| look::status(Tone::Caution, false, &icons::CIRCLE_ALERT, "Paste the whole link, starting with https://", t)));
-    look::sheet(t).key("sites").child(look::section(
-        "sites-section",
-        "Job sites",
-        Some("Once Chrome is connected, Find jobs looks on Indeed there every day, where you are signed in. It only reads; it never applies, saves or messages anyone. LinkedIn can restrict accounts for this kind of browsing, so it is searched only when you ask the Assistant for it."),
-        col().w_full().gap(space::L).children((saved().next().is_some()).then_some(pages)).child(paste),
-        t,
-    ))
+        .children((!typed.is_empty() && !usable).then(|| {
+            look::status(
+                Tone::Caution,
+                false,
+                &icons::CIRCLE_ALERT,
+                "Paste the whole link, starting with https://",
+                t,
+            )
+        }))
+        .child(look::hint(
+            "The app only reads these sites; it never applies or messages anyone there. LinkedIn is searched only when you ask the Assistant, because it can restrict accounts for this.",
+            t,
+        ))
 }
 
 /// The job site logins in the app's Deadbolt vault, each password read only when the person
@@ -693,8 +853,10 @@ fn accounts(s: &State, t: &Look) -> El {
                             .on_press(move |s: &mut State| chat::remove_account(s, &gone)),
                         )
                 }
-                (true, true, _) => look::chip("In use", Tone::Good, Some(&icons::CHECK), t),
-                _ => look::chip("Connected", Tone::Good, Some(&icons::CHECK), t),
+                (true, true, _) => {
+                    look::chip("In use", Tone::Good, Some(&icons::CHECK), t).self_center()
+                }
+                _ => look::chip("Connected", Tone::Good, Some(&icons::CHECK), t).self_center(),
             };
             rows = rows.child(
                 row()
@@ -735,7 +897,7 @@ fn accounts(s: &State, t: &Look) -> El {
         }
     }
     let connect = match &s.phase {
-        state::Phase::Ready => super::setup::connect(s, t),
+        state::Phase::Ready => super::setup::connect(s, false, t),
         state::Phase::Starting => look::status(
             Tone::Quiet,
             true,
@@ -754,56 +916,25 @@ fn accounts(s: &State, t: &Look) -> El {
     look::sheet(t).key("accounts").child(look::section(
         "accounts-section",
         "AI accounts",
-        Some("The assistant runs on these. Connect another any time; its models show in the Assistant's model menu."),
-        col().w_full().gap(space::L).children((!s.connected.is_empty()).then_some(rows)).child(connect),
+        Some("The assistant runs on these. You pick the model in the Assistant."),
+        col()
+            .w_full()
+            .gap(space::L)
+            .children((!s.connected.is_empty()).then_some(rows))
+            .child(connect),
         t,
     ))
 }
 
-/// Save, and whether there is anything left to save. Sits in the header so it is always in reach.
-fn save_bar(s: &State, t: &Look) -> El {
-    let changed = s.profile_changed();
-    let status = match (&s.profile_note, changed) {
-        (Some(_), _) => look::status(Tone::Bad, false, &icons::CIRCLE_ALERT, "Not saved", t),
-        (None, true) => look::status(Tone::Caution, false, &icons::CLOCK, "Unsaved changes", t),
-        (None, false) => look::status(
-            Tone::Good,
-            false,
-            &icons::CIRCLE_CHECK,
-            "All changes saved",
-            t,
-        ),
-    };
-    let save = look::primary("Save changes")
-        .icon(&icons::SAVE)
-        .build(t)
-        .on_press(|s: &mut State| state::save_profile(s));
-    row()
-        .gap(space::M)
-        .center_y()
-        .child(status)
-        .children((changed || s.profile_note.is_some()).then_some(save))
-}
-
-fn field(
-    label: &str,
-    about: &str,
-    example: &str,
-    edit: &TextEdit,
-    get: fn(&mut State) -> &mut TextEdit,
-    change: Option<look::Submit<State>>,
-    t: &Look,
-) -> El {
-    let input = look::input(edit, label, example, On::Sheet);
-    let input = match change {
-        Some(change) => input.build_live(get, change, None, t),
-        None => input.build(get, None, t),
-    };
-    col()
-        .key(format!("field-{label}"))
-        .w_full()
-        .gap(4.0)
-        .child(look::words(label, ty::BODY_STRONG, t.c.ink))
-        .child(look::meta(about, t))
-        .child(input.mt(space::S - 4.0))
+/// Save, while there is something to save. Sits in the header so it is always in reach.
+fn save_bar(s: &State, t: &Look) -> Option<El> {
+    if !s.profile_changed() && s.profile_note.is_none() {
+        return None;
+    }
+    Some(
+        look::primary("Save changes")
+            .build(t)
+            .key("save-profile")
+            .on_press(|s: &mut State| state::save_profile(s)),
+    )
 }

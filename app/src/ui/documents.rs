@@ -18,7 +18,6 @@ pub fn prepare_button(s: &State, job: &Job, score: Option<&Score>, t: &Look) -> 
     ready.then(|| {
         look::primary("Prepare my application")
             .icon(&icons::FILE_USER)
-            .small()
             .build(t)
             .key("prepare")
             .on_press(move |s: &mut State| prepare::start(s, &id, None))

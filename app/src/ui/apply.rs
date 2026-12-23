@@ -17,13 +17,9 @@ pub fn apply_button(s: &State, job: &Job, t: &Look) -> Option<El> {
     let id = job.id.clone();
     let again = job.status == Status::Filled || apply::shown(s, &job.id).is_some();
     let button = if again {
-        look::secondary("Fill form again", On::Sheet)
-            .icon(&icons::REFRESH_CW)
-            .small()
+        look::secondary("Fill form again", On::Sheet).icon(&icons::REFRESH_CW)
     } else {
-        look::primary("Fill application form")
-            .icon(&icons::SEND)
-            .small()
+        look::primary("Fill application form").icon(&icons::SEND)
     };
     Some(
         button

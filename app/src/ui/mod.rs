@@ -1,6 +1,6 @@
 //! What the person sees. Views are plain functions of the state.
 //!
-//! The window is warm paper: a sidebar (the three screens and what the assistant is doing) sits
+//! The window is warm paper: a sidebar (the screens, and what the assistant is busy with) sits
 //! straight on it beside the open screen. On first run the setup steps take the whole window.
 //! The look is "Paper and Ink"; see `STYLE.md` and `look.rs`.
 
@@ -20,8 +20,7 @@ mod setup;
 use rune::{Cx, El, HelpLook, Icon, Side, Tx, col, el, row, text};
 
 use crate::browse::BrowseStatus;
-use crate::paths::APP_NAME;
-use crate::state::{self, Phase, Question, Screen, State};
+use crate::state::{self, Phase, ProfileTab, Question, Screen, State};
 use look::{Look, On, Tone, space, ty};
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
@@ -39,10 +38,11 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     } else {
         shell(s, &t)
     };
-    let overlays = if !s.setup_open && s.screen == Screen::Assistant {
-        assistant::overlays(s, &t)
-    } else {
-        Vec::new()
+    let overlays = match s.screen {
+        _ if s.setup_open => Vec::new(),
+        Screen::Assistant => assistant::overlays(s, &t),
+        Screen::Jobs => jobs::overlays(s, &t),
+        _ => Vec::new(),
     };
     rune_kit::root(window, overlays)
 }
@@ -76,14 +76,7 @@ fn shell(s: &State, t: &Look) -> El {
 fn notices(s: &State, t: &Look) -> Vec<El> {
     let mut out = Vec::new();
     if let Phase::Failed(e) = &s.phase {
-        out.push(look::sheet(t).key("start-failed").child(look::notice(
-            &icons::CIRCLE_ALERT,
-            Tone::Bad,
-            "The assistant could not start",
-            Some(format!("Close the app and open it again. If this keeps happening, send this message to whoever set the app up for you: {e}")),
-            None,
-            t,
-        )));
+        out.push(look::sheet(t).key("start-failed").child(start_failed(e, t)));
     }
     if let Some(e) = &s.error {
         let close = look::secondary("Dismiss", On::Sheet)
@@ -145,7 +138,38 @@ fn notices(s: &State, t: &Look) -> Vec<El> {
     out
 }
 
-/// "Open Setup", for a problem whose fix is there, such as connecting an AI account.
+/// The assistant did not start: what to do about it, and the details for whoever helps.
+pub(crate) fn start_failed(e: &str, t: &Look) -> El {
+    let details = e.to_owned();
+    let actions = row()
+        .gap(space::S)
+        .flex_wrap()
+        .child(
+            look::primary("Try again")
+                .icon(&icons::REFRESH_CW)
+                .build(t)
+                .key("retry-start")
+                .on_press(state::retry_start),
+        )
+        .child(
+            look::secondary("Copy the details", On::Sheet)
+                .icon(&icons::COPY)
+                .build(t)
+                .key("copy-details")
+                .on_press_tx(move |_: &mut State, tx: &mut Tx| tx.copy(details.clone())),
+        );
+    look::notice(
+        &icons::CIRCLE_ALERT,
+        Tone::Bad,
+        "The assistant could not start",
+        Some("Your jobs and documents are safe. Try again, and if it keeps happening, restart your computer. The details help if you ask someone for help.".into()),
+        Some(actions),
+        t,
+    )
+}
+
+/// "Open Setup", for a problem whose fix is there, such as connecting an AI account. Someone who
+/// is signed in already goes to their accounts instead, where another can be connected.
 pub(crate) fn setup_button(problem: &str, t: &Look) -> Option<El> {
     crate::opencode::opens_setup(problem).then(|| {
         look::primary("Open Setup")
@@ -155,7 +179,12 @@ pub(crate) fn setup_button(problem: &str, t: &Look) -> Option<El> {
             .key("open-setup")
             .on_press(|s: &mut State| {
                 s.error = None;
-                s.setup_open = true;
+                if s.signed_in() {
+                    s.screen = Screen::Profile;
+                    s.profile_tab = ProfileTab::Accounts;
+                } else {
+                    s.setup_open = true;
+                }
             })
     })
 }
@@ -216,18 +245,20 @@ pub(crate) fn job_questions(s: &State, job_id: &str, t: &Look) -> Vec<El> {
 
 // ---- Sidebar ------------------------------------------------------------------------------------
 
-const SIDEBAR_W: f32 = 252.0;
+const SIDEBAR_W: f32 = 212.0;
 /// On a Mac the window's own buttons sit at the rail's top left, at this spot on every macOS
-/// version (AppKit's own spot moves between versions), in a band above the app's name.
-pub const TRAFFIC_LIGHTS: (f32, f32) = (14.0, 16.0);
+/// version (AppKit's own spot moves between versions), in a band above the screens' names.
+pub const TRAFFIC_LIGHTS: (f32, f32) = (16.0, 18.0);
 const MAC: bool = cfg!(target_os = "macos");
 /// Collapsed, the rail is as wide as the Mac's three buttons with their margin either side.
 const SIDEBAR_W_COLLAPSED: f32 = if MAC { 88.0 } else { 64.0 };
-const RAIL_TOP: f32 = if MAC { 46.0 } else { space::L };
+/// The band at the rail's top: the Mac's buttons, and the one that collapses the rail.
+const RAIL_BAND: f32 = 50.0;
 
 fn sidebar(s: &State, t: &Look) -> El {
     let collapsed = s.sidebar_collapsed;
     let jobs = s.jobs.len();
+    let waiting = s.jobs.iter().filter(|(j, _)| s.needs_person(j)).count();
     let nav = col()
         .key("nav")
         .role("list")
@@ -237,7 +268,7 @@ fn sidebar(s: &State, t: &Look) -> El {
             Screen::Jobs,
             "Jobs",
             &icons::BRIEFCASE,
-            (jobs > 0).then(|| jobs.to_string()),
+            (jobs > 0).then_some(Count::All(jobs)),
             collapsed,
             t,
         ))
@@ -255,7 +286,7 @@ fn sidebar(s: &State, t: &Look) -> El {
             Screen::Applications,
             "Applications",
             &icons::LIST_CHECKS,
-            None,
+            (waiting > 0).then_some(Count::Needs(waiting)),
             collapsed,
             t,
         ))
@@ -291,22 +322,19 @@ fn sidebar(s: &State, t: &Look) -> El {
     .help_side(Side::Right)
     .on_press(|s: &mut State| s.sidebar_collapsed = !s.sidebar_collapsed);
 
-    let header = if collapsed {
-        col()
-            .w_full()
-            .items_center()
-            .gap(space::M)
-            .child(look::app_mark(28.0).help(APP_NAME).help_side(Side::Right))
-            .child(toggle)
+    let band = row()
+        .key("rail-band")
+        .w_full()
+        .h(RAIL_BAND)
+        .center_y()
+        .window_drag();
+    // Beside the Mac's buttons while there is room, else under them.
+    let header = if collapsed && MAC {
+        vec![band, row().w_full().justify_center().child(toggle)]
+    } else if collapsed {
+        vec![band.justify_center().child(toggle)]
     } else {
-        row()
-            .w_full()
-            .pl(TRAFFIC_LIGHTS.0 - space::M)
-            .gap(space::S)
-            .center_y()
-            .child(look::app_mark(28.0))
-            .child(look::line(APP_NAME, ty::LABEL_STRONG, t.c.ink).grow(1.0))
-            .child(toggle)
+        vec![band.justify_end().child(toggle)]
     };
 
     look::rail(t)
@@ -317,14 +345,21 @@ fn sidebar(s: &State, t: &Look) -> El {
         } else {
             SIDEBAR_W
         })
-        .px(if collapsed { space::S } else { space::M })
-        .pt(RAIL_TOP)
+        .px(if collapsed { space::S } else { 10.0 })
         .pb(space::M)
-        .gap(if collapsed { space::L } else { space::XL })
-        .child(header)
+        .gap(space::S)
+        .children(header)
         .child(nav)
         .child(el().grow(1.0))
-        .child(engine_status(s, collapsed, t))
+        .children(engine_status(s, collapsed, t))
+}
+
+/// The number beside a screen's name.
+#[derive(Clone, Copy)]
+enum Count {
+    All(usize),
+    /// This many things wait for the person.
+    Needs(usize),
 }
 
 fn nav_item(
@@ -332,13 +367,15 @@ fn nav_item(
     screen: Screen,
     label: &'static str,
     i: &'static Icon,
-    count: Option<String>,
+    count: Option<Count>,
     collapsed: bool,
     t: &Look,
 ) -> El {
     let on = s.screen == screen;
     let tip = match &count {
-        Some(c) => format!("{label} ({c})"),
+        Some(Count::All(n)) => format!("{label} ({n})"),
+        Some(Count::Needs(1)) => format!("{label} (1 needs you)"),
+        Some(Count::Needs(n)) => format!("{label} ({n} need you)"),
         None => label.to_owned(),
     };
     let item = look::rail_item(on, t)
@@ -356,9 +393,8 @@ fn nav_item(
             .help(tip)
             .help_side(Side::Right)
     } else {
-        item.pl(14.0)
-            .pr(space::M)
-            .gap(space::M)
+        item.px(10.0)
+            .gap(10.0)
             .center_y()
             .child(look::glyph(
                 i,
@@ -373,15 +409,19 @@ fn nav_item(
                 )
                 .grow(1.0),
             )
-            .children(count.map(|c| text(c).font(ty::META).color(t.c.hint)))
+            .children(count.map(|c| match c {
+                Count::All(n) => text(n.to_string()).font(ty::META).color(t.c.hint),
+                Count::Needs(n) => look::need_count(n, t),
+            }))
     };
     item.on_press(move |s: &mut State| s.screen = screen)
 }
 
-const CONTROL_ROW: f32 = 40.0;
+const CONTROL_ROW: f32 = 34.0;
 
-/// What the assistant is doing, at the foot of the sidebar: calm unless something needs the person.
-fn engine_status(s: &State, collapsed: bool, t: &Look) -> El {
+/// What the assistant is busy with, at the foot of the sidebar. Nothing shows while it is ready
+/// and idle.
+fn engine_status(s: &State, collapsed: bool, t: &Look) -> Option<El> {
     let checking = s.running();
     let (tone, busy, i, words): (Tone, bool, &'static Icon, String) = match &s.phase {
         Phase::Failed(_) => (
@@ -415,7 +455,7 @@ fn engine_status(s: &State, collapsed: bool, t: &Look) -> El {
             &icons::CLOCK,
             format!("Working on {checking} jobs"),
         ),
-        Phase::Ready => (Tone::Good, false, &icons::CIRCLE_CHECK, "Ready".to_owned()),
+        Phase::Ready => return None,
     };
     let status = if collapsed {
         row()
@@ -435,7 +475,7 @@ fn engine_status(s: &State, collapsed: bool, t: &Look) -> El {
             .role("status")
             .w_full()
             .h(36.0)
-            .px(14.0)
+            .px(10.0)
             .center_y()
             .radius(look::radius::CONTROL)
             .child(look::status(tone, busy, i, &words, t))
@@ -446,7 +486,7 @@ fn engine_status(s: &State, collapsed: bool, t: &Look) -> El {
         .find_map(|q| s.job_for_session(&q.session))
         .map(|job| job.id.clone());
     if let (Phase::Ready, true, Some(id)) = (&s.phase, s.signed_in(), asking) {
-        return status
+        let open = status
             .role("button")
             .label("Question for you. Open the job it is about.")
             .focusable(true)
@@ -456,8 +496,9 @@ fn engine_status(s: &State, collapsed: bool, t: &Look) -> El {
                 s.setup_open = false;
                 s.open_job(&id);
             });
+        return Some(open);
     }
-    if matches!(s.phase, Phase::Ready) && !s.signed_in() {
+    Some(if matches!(s.phase, Phase::Ready) && !s.signed_in() {
         status
             .role("button")
             .label("AI account needed. Open the setup steps.")
@@ -467,7 +508,7 @@ fn engine_status(s: &State, collapsed: bool, t: &Look) -> El {
             .on_press(|s: &mut State| s.setup_open = true)
     } else {
         status
-    }
+    })
 }
 
 // ---- Questions ----------------------------------------------------------------------------------
@@ -657,6 +698,107 @@ mod tests {
             find(&rt, "doc-preview-save").is_some(),
             "the preview's Save to Downloads"
         );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// A window on a scene, over a folder of its own.
+    fn open(scene: &str) -> (Runtime<State>, std::path::PathBuf) {
+        let root = std::env::temp_dir().join(format!("jsa-ui-{}", uuid::Uuid::new_v4().simple()));
+        let paths = crate::paths::Paths::under(root.join("data"), root.clone());
+        paths.ensure().unwrap();
+        let mut s = State::open(paths, None);
+        let found = scenes::SCENES.iter().find(|(name, _)| *name == scene);
+        found.unwrap_or_else(|| panic!("{scene}")).1(&mut s);
+        let mut rt = Runtime::new(s, view, (1040.0, 690.0), Env::new(false, 2.0));
+        rt.frame(1.0);
+        (rt, root)
+    }
+
+    fn rect(rt: &Runtime<State>, key: &str) -> Option<[f32; 4]> {
+        rt.elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(key))
+            .map(|e| e.rect)
+    }
+
+    fn click(rt: &mut Runtime<State>, key: &str) {
+        let r = rect(rt, key).unwrap_or_else(|| panic!("{key} is not on screen"));
+        let (x, y) = (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        for _ in 0..3 {
+            rt.frame(0.016);
+        }
+    }
+
+    /// The Profile's lists: × takes a thing out, "Add" and Return put one in, and Save keeps it.
+    #[test]
+    fn tags_are_added_removed_and_saved() {
+        let (mut rt, root) = open("profile-unsaved");
+        click(&mut rt, "tag-Where-1");
+        assert_eq!(rt.state.locations.text, "Remote, London");
+        click(&mut rt, "add-Where");
+        rt.ime(rune::Ime::Commit("Abuja".into()));
+        rt.frame(0.016);
+        rt.key(KeyEvent {
+            key: Key::Enter,
+            mods: Mods::default(),
+        });
+        rt.frame(0.016);
+        assert_eq!(rt.state.locations.text, "Remote, London, Abuja");
+        assert_eq!(rt.state.tag_adding, Some("Where"), "ready for another");
+        click(&mut rt, "save-profile");
+        assert_eq!(
+            rt.state.paths.load_profile().locations,
+            ["Remote", "London", "Abuja"]
+        );
+        assert!(!rt.state.profile_changed());
+        // Let the button finish fading out.
+        for _ in 0..60 {
+            rt.frame(0.016);
+        }
+        assert!(rect(&rt, "save-profile").is_none(), "nothing left to save");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// The open job's "More" menu holds what the row of icons did, and a thing the job asks for
+    /// opens to show what the CV says.
+    #[test]
+    fn the_open_job_has_a_menu_and_asks_that_open() {
+        let (mut rt, root) = open("scored-good");
+        click(&mut rt, "req-1");
+        assert_eq!(rt.state.open_asks, [1]);
+        click(&mut rt, "req-1");
+        assert!(rt.state.open_asks.is_empty());
+        click(&mut rt, "job-more");
+        assert!(rect(&rt, "recheck").is_some());
+        click(&mut rt, "delete");
+        assert!(!rt.state.job_menu);
+        assert_eq!(rt.state.confirm_delete.as_deref(), Some("g1"));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// "New chat" asks first: the conversation goes only once the person says so.
+    #[test]
+    fn a_new_chat_asks_before_deleting_the_old_one() {
+        let (mut rt, root) = open("assistant-chat-draft");
+        let before = rt.state.chat_messages.len();
+        click(&mut rt, "new-chat");
+        assert_eq!(rt.state.chat_messages.len(), before);
+        click(&mut rt, "confirm-new-chat-go");
+        assert!(rt.state.chat_messages.is_empty() && !rt.state.confirm_new_chat);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// The conversation scrolls in its own space under the header, never behind the window's top.
+    #[test]
+    fn the_chat_starts_under_its_header() {
+        let (rt, root) = open("assistant-chat");
+        let header = rect(&rt, "assistant-header").unwrap();
+        let scroll = rect(&rt, "assistant-scroll").unwrap();
+        assert_eq!(header[1], 0.0);
+        assert!(scroll[1] >= header[1] + header[3], "{scroll:?} {header:?}");
         let _ = std::fs::remove_dir_all(root);
     }
 

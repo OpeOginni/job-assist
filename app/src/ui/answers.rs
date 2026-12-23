@@ -32,7 +32,7 @@ pub fn sheet(s: &State, t: &Look) -> El {
     look::sheet(t).key("answers").child(look::section(
         "answers-section",
         "Your saved answers",
-        Some("What you told the assistant. It reuses these on every application form, and your CV and letters may quote them. Change or delete any that are wrong."),
+        Some("What you told the assistant. It uses these on forms, and in your CV and letters."),
         content,
         t,
     ))

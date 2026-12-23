@@ -48,9 +48,12 @@ fn main() {
     }
     let app = App::new(spec).chrome(rune::Chrome {
         traffic_lights: Some(ui::TRAFFIC_LIGHTS),
+        // The bars across the top move the window; the controls in them stay clickable.
+        drag_regions: true,
         ..rune::Chrome::DEFAULT
     });
     let handle = app.handle();
+    handle.set_color_scheme(chat::saved_theme(&paths::Paths::new()).scheme());
     let for_state = handle.clone();
     let mut started = false;
     let result = app
