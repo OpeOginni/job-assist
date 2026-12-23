@@ -587,18 +587,36 @@ fn detail_header(s: &State, job: &Job, t: &Look) -> El {
 
 /// The next step for the job, and its posting.
 fn actions(s: &State, job: &Job, score: Option<&Score>, t: &Look) -> El {
+    let ready = job.status == Status::Ready && s.run_for(&job.id).is_none();
+    let actions = row().key("job-actions").gap(space::S).flex_wrap();
+    if ready && s.per_job.get(&job.id).is_some_and(|p| p.applying_manually) {
+        let folder = job.id.clone();
+        let applied = job.id.clone();
+        return actions
+            .child(
+                look::primary("I've applied")
+                    .build(t)
+                    .key("mark-applied")
+                    .on_press(move |s: &mut State| state::set_status(s, &applied, Status::Applied)),
+            )
+            .child(
+                look::secondary("CV and letter", On::Sheet)
+                    .icon(&icons::FOLDER_OPEN)
+                    .build(t)
+                    .key("manual-documents")
+                    .on_press(move |s: &mut State| state::reveal_job(s, &folder)),
+            );
+    }
+    let id = job.id.clone();
     let url = job.url.clone();
-    // The job site's mark and name, when the posting is on one the person may know.
     let site = Brand::job_site(&job.source).or_else(|| Brand::from_url(&job.url));
-    let posting = match site {
-        Some(b) => look::secondary(format!("Open on {}", b.name()), On::Sheet)
+    let posting = match (ready, site) {
+        (true, _) => look::secondary("Apply myself", On::Sheet).icon_end(&icons::EXTERNAL_LINK),
+        (_, Some(b)) => look::secondary(format!("Open on {}", b.name()), On::Sheet)
             .mark(look::brand_mark(b, look::ICON_SMALL, t)),
-        None => look::secondary("Open posting", On::Sheet).icon_end(&icons::EXTERNAL_LINK),
+        _ => look::secondary("Open posting", On::Sheet).icon_end(&icons::EXTERNAL_LINK),
     };
-    row()
-        .key("job-actions")
-        .gap(space::S)
-        .flex_wrap()
+    actions
         .children(super::documents::prepare_button(s, job, score, t))
         .children(super::apply::send_button(s, job, t))
         .children(super::apply::apply_button(s, job, t))
@@ -606,8 +624,12 @@ fn actions(s: &State, job: &Job, score: Option<&Score>, t: &Look) -> El {
             posting
                 .build(t)
                 .key("open-posting")
-                .on_press(move |_: &mut State, tx: &mut Tx| {
-                    let _ = tx.open_url(&url);
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    if let Err(e) = tx.open_url(&url) {
+                        s.error = Some(format!("Couldn't open the posting: {e}"));
+                    } else if ready {
+                        s.per_job_mut(&id).applying_manually = true;
+                    }
                 }),
         )
 }
@@ -760,9 +782,12 @@ fn unreadable(s: &State, job: &Job, score: Option<&Score>, t: &Look) -> El {
         .and_then(|sc| sc.error.clone())
         .or_else(|| job.history.last().map(|h| h.note.clone()))
         .unwrap_or_default();
-    let about = format!(
-        "{reason} Open the posting, copy its text and paste it here, and the assistant can check it."
-    );
+    let about = if crate::find::needs_source(&job.url) && job.description.is_empty() {
+        "Open the posting and paste the job description here. I'll check it against your CV."
+            .to_owned()
+    } else {
+        format!("{reason} Paste the job description here to check it against your CV.")
+    };
     let pasted = !s.posting_text.text.trim().is_empty();
     let check = look::primary("Check this text")
         .disabled(!pasted)
@@ -789,13 +814,13 @@ fn unreadable(s: &State, job: &Job, score: Option<&Score>, t: &Look) -> El {
                 look::secondary("Try the link again", On::Sheet)
                     .icon(&icons::REFRESH_CW)
                     .build(t)
-                    .on_press(move |s: &mut State| state::score_job(s, &again)),
+                    .on_press(move |s: &mut State| state::read_and_score(s, &again)),
             ),
         );
     look::notice(
         &icons::TRIANGLE_ALERT,
         Tone::Caution,
-        "The assistant could not open this posting",
+        "Check this posting",
         Some(about.trim().to_owned()),
         Some(actions),
         t,
@@ -1008,8 +1033,7 @@ fn find_lines(s: &State, t: &Look) -> Vec<El> {
         let words = match n {
             0 => "No new jobs this time. We look again tomorrow.".to_owned(),
             1 => "Found 1 new job.".to_owned(),
-            2..=5 => format!("Found {n} new jobs."),
-            n => format!("Found {n} new jobs. The newest five are checked for you."),
+            n => format!("Found {n} new jobs."),
         };
         out.push(
             look::status(Tone::Good, false, &icons::CIRCLE_CHECK, &words, t).key("find-found"),

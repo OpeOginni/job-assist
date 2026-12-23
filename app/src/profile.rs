@@ -234,13 +234,8 @@ impl Change {
     }
 }
 
-/// A site must be an https link that is not on this computer or its network: the app opens it in
-/// the person's browser every day. Nor may it be LinkedIn, which is never searched every day.
 fn allowed(item: &Item) -> bool {
-    item.list != List::Sites
-        || (find::page_host(&item.value).is_some_and(|h| h.contains('.'))
-            && !crate::chat::is_local(&item.value)
-            && !find::only_when_asked(&item.value))
+    item.list != List::Sites || find::watchable(&item.value)
 }
 
 /// Makes a change to the saved profile and shows it on the Profile screen. Edits the person has

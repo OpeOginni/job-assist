@@ -65,22 +65,16 @@ applies. Work towards those.
 4. **When you are short, widen** the role names, then the places around, then the time. Do not hand in
    two postings after one search.
 
-A list, forum or news story is a lead: it can be old or wrong. Only what the employer's own page says
-now counts as a job.
-
-A job that a list or another job site shows is a lead too. Find the same job on the employer's own site
-and keep that one. When it is not there, keep the job site's posting if you could read it in full.
+Prefer the employer's posting. Keep a job board's own full listing when that's the only copy.
+Skip expired listings. A directory, news story or forum post alone isn't evidence of an open job.
 
 ### Sites with their own rules
 
-- **LinkedIn is never opened**: it restricts people's accounts for it, and the app refuses its
-  addresses. When web search shows a job from LinkedIn, use the title, employer and place it shows
-  and find the job at its source.
-- **Indeed and Google's own results pages** are opened only when they are one of your start sites.
-  Indeed: `https://<country>.indeed.com/jobs?q=<role>&l=<location>&fromage=7&sort=date`, where
-  `<country>` is the site for the location's country (`www` for the United States, `uk`, `ng`, `de`,
-  `ca` and so on). For "Remote", use `l=Remote`. A month is `fromage=30`. Google:
-  `https://www.google.com/search?q=<words>`, the All tab. Skip the adverts.
+- Use `websearch` for Google searches and for leads from LinkedIn and Indeed. Leave those
+  results pages and the two job boards closed. Look for each job on the employer's own site.
+  In a search mission, if only the board lists it, keep the exact job link, employer, title and
+  location from the result with an empty `description`. The person can supply the text.
+  Never invent a link or use a results page as a posting.
 - **Any other start site**: its job search page with the search in the address. When you do not know
   the address, open its front page and follow its links to the job search.
 
@@ -105,26 +99,21 @@ against the CV afterwards, so keep a close one. Leave out any whose address is i
 
 The task gives a job's title, employer and place, or only an address on a site you may not open. In
 that case search the web for that address and the words in it to learn the title and employer.
+For a link, include a top-level `original` object alongside `postings` with `company`, `title`
+and `location` taken from the original listing's search result. Leave out `original` if this
+evidence is missing. Never copy those details from a candidate match.
 
 Find the job on the employer's own site: search `<employer> careers <title>`, open the careers page,
 and look through the open roles. Read the posting there and write it as the only posting, with the
 employer's own address (or the one of the system it takes applications through) as `url`.
 
-It must be the same job: the same employer, the same title or one that plainly means the same, and a
-place that agrees. When you are not sure, or the job is not there, write no posting. The person
-is better off with none than with the wrong job.
+Check the employer, title, seniority, location, duties and any requisition number against the original.
+Confirm the employer links to the hiring site. If several roles could match, details conflict,
+or the original can't be identified, return no posting. Never substitute a similar job.
 
 ## Reading a posting
 
-Open the posting's own page and read it with `page_text`, which gives the page's whole text; a snapshot
-gives the controls and leaves much of the text out (on Indeed:
-`https://<country>.indeed.com/viewjob?jk=<key>`; another site: the address its results link to). When the description is cut short behind "Show more" or "See more", click that once and
-read it again.
-
-Indeed shows each posting in the results as a button with no address. Click the posting's own button
-("full details of <title>"; the "Save" and "Dismiss" buttons beside it stay unclicked). The posting
-then opens beside the list, and the page address (`browse_tabs` shows it) holds its id, `vjk=<key>`.
-That gives the posting's own address.
+Read the posting with `page_text`. Expand "Show more" or "See more" first if necessary.
 
 A posting on another site than the one you started from is opened from the page that links to it:
 click the link, or call `browse_navigate` with your tab and the link's exact address. To go back, open
@@ -135,9 +124,8 @@ Copy:
 - `title`, `company`, `location` as the page shows them. When the page marks the job as remote
   anywhere, `location` says so too ("Remote, United States");
 - `description`: the full posting text, word for word from `page_text`, without the site's menus, similar
-  jobs or adverts. A posting is kept only with its description; one whose text will not load is left out;
-- `url`: the posting's own address (the short form above on Indeed), without
-  tracking parameters;
+  jobs or adverts. Leave out incomplete descriptions except for the board links described above;
+- `url`: the posting's own address without tracking parameters;
 - `logo_url` (optional): a direct `https://` URL for the company's logo if the posting page shows
   one, or `null`.
 
@@ -160,17 +148,16 @@ Write the file the task names, such as `App files/browse-found-1.json`:
   ],
   "employers": ["Leeds Teaching Hospitals NHS Trust", "Spire Healthcare", "Nuffield Health"],
   "blocked": [
-    { "site": "indeed", "reason": "The page asked to verify you are human." },
-    { "site": "jobs.nhs.uk", "reason": "The results page was empty." }
+    { "site": "jobs.example.org", "reason": "The page asked to sign in." }
   ]
 }
 ```
 
-`site` is `indeed`, or the host of the page the posting is on (`jobs.nhs.uk`,
+`site` is the host of the page the posting is on (`jobs.nhs.uk`,
 `job-boards.greenhouse.io`). `employers` names every real employer you came across that hires for this
 kind of work, by the name it goes by, also those with nothing open that fits: the app checks the job
 boards it can read for each. Any list may be empty. Done when the mission has as many postings as it
-wants or the ways worth trying are used up, and every kept posting has its description.
+wants or the ways worth trying are used up.
 
 Then close every tab you opened (`browse_tabs` with `action: "close"` and the tab), so none are left in
 the person's browser.

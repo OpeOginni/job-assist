@@ -653,7 +653,7 @@ fn sites(s: &State, t: &Look) -> El {
     });
     let typed = s.site_link.text.trim();
     let asked = find::only_when_asked(typed);
-    let usable = find::page_host(typed).is_some() && !asked;
+    let usable = find::watchable(typed);
     let add = look::secondary("Add", On::Sheet)
         .icon(&icons::PLUS)
         .build(t)
@@ -701,15 +701,15 @@ fn sites(s: &State, t: &Look) -> El {
                 false,
                 &icons::CIRCLE_ALERT,
                 if asked {
-                    "This site doesn't allow daily searches by an app. Ask the Assistant instead."
+                    "Ask the Assistant to find jobs from this site."
                 } else {
-                    "Paste the whole link, starting with https://"
+                    "Paste a public search link starting with https://"
                 },
                 t,
             )
         }))
         .child(look::hint(
-            "The app only reads these sites; it never applies or messages anyone there. LinkedIn is never opened, because it restricts accounts for this. Indeed is searched only when you ask the Assistant.",
+            "Save a search with your filters. The assistant checks it daily alongside employers' own sites.",
             t,
         ))
 }

@@ -136,7 +136,7 @@ impl Status {
             Status::New => "Not checked yet",
             Status::Found => "Found, not checked yet",
             Status::Scored => "Checked",
-            Status::Unreadable => "Could not read the posting",
+            Status::Unreadable => "Needs checking",
             Status::Failed => "Check did not finish",
             Status::Ready => "CV and letter ready",
             Status::Filled => "Form filled, waiting for you",

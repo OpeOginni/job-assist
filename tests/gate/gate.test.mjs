@@ -91,14 +91,14 @@ const PAGES = {
     },
   },
   13: {
-    url: "https://uk.indeed.com/jobs",
+    url: "https://uk.jobboard.example/jobs",
     elements: {
       reject: { tag: "button", text: "Reject all", attrs: { type: "submit" }, form: true },
       accept: { tag: "button", text: "Accept all", attrs: { type: "submit" }, form: true },
       mixed: { tag: "button", text: "Reject all", attrs: { type: "submit", title: "Submit application" }, form: true },
     },
   },
-  12: { url: "https://uk.indeed.com/viewjob?jk=1", text: "  Data   Analyst \n\n \n You will write SQL. " },
+  12: { url: "https://uk.jobboard.example/viewjob?jk=1", text: "  Data   Analyst \n\n \n You will write SQL. " },
   // The application site's sign-in page on another host of the same site.
   8: { url: "https://login.acme.example/session", elements: { pw: { tag: "input", attrs: { type: "password" }, form: "password" } } },
   9: { url: "https://www.acme.example/login", elements: { pw: { tag: "input", attrs: { type: "password" }, form: "password" } } },
@@ -173,9 +173,15 @@ test("reading stays in tabs on the job sites", async () => {
   await refused("snapshot", {})
 })
 
-test("only the job sites' own tabs can be closed", async () => {
-  await allowed("tabs", { action: "close", tab: 1 })
-  await allowed("tabs", { action: "close", tab: "blank" })
+test("a search closes only the tabs it opened", async () => {
+  await refused("tabs", { action: "close", tab: 1 })
+  await refused("tabs", { action: "close", tab: "blank" })
+  const input = { action: "close", tab: 44 }
+  await hooks["execute.after"]({ tool: "browse_tabs", input: { action: "new" }, sessionID: "find", status: "completed", result: { content: [{ text: '{"tab":44}' }] } })
+  await allowed("tabs", input)
+  assert.notEqual(await verdict("tabs", input, "find2"), true)
+  await hooks["execute.after"]({ tool: "browse_tabs", input, sessionID: "find", status: "completed" })
+  await refused("tabs", input)
   await refused("tabs", { action: "close", tab: 2 })
   await refused("tabs", { action: "close", tabs: [1, 2] })
   await refused("tabs", { action: "close", group: "anything" })
@@ -187,7 +193,8 @@ test("every tabs call with an address is checked", async () => {
   await refused("tabs", { url: "https://evil.example" }, /https addresses on the job sites/)
   await refused("tabs", { action: "list", url: "https://evil.example" })
   await refused("tabs", { action: "new", url: "http://www.jobboard.example/jobs" })
-  await allowed("tabs", { action: "new", url: "https://uk.indeed.com/jobs?q=x" })
+  await allowed("tabs", { action: "new", url: "https://uk.jobboard.example/jobs?q=x" })
+  await refused("tabs", { action: "new", url: "https://uk.indeed.com/jobs?q=x" })
   await allowed("tabs", { action: "new" })
 })
 
@@ -259,19 +266,20 @@ test("LinkedIn stays closed, however it is reached", async () => {
   const web = (tool, input) => verdict(tool, input, "web")
   const LINK = "https://www.linkedin.com/jobs/view/1/"
   // Even when web search answered with it, or it is a start site.
-  assert.match(await web("navigate", { url: LINK }), /LinkedIn stays closed/)
-  assert.match(await web("tabs", { action: "new", url: "https://lnkd.in/abc" }), /LinkedIn stays closed/)
+  assert.match(await web("navigate", { url: LINK }), /Use web search/)
+  assert.match(await web("tabs", { action: "new", url: "https://lnkd.in/abc" }), /Use web search/)
   SESSIONS.asked = { metadata: { kind: "find", hosts: ["linkedin.com"] }, location: { directory: dir } }
-  assert.match(await verdict("navigate", { url: LINK }, "asked"), /LinkedIn stays closed/)
+  assert.match(await verdict("navigate", { url: LINK }, "asked"), /Use web search/)
   // By a link, or in a tab the agent opened.
   for (const tab of [16, 17])
     await hooks["execute.after"]({ tool: "browse_navigate", input: { url: "x" }, sessionID: "web", id: "o", status: "completed", result: { content: [{ type: "text", text: `{ "tab": ${tab} }` }] } })
   assert.equal(await web("snapshot", { tab: 17 }), true)
-  assert.match(await web("click", { tab: 17, ref: "lead" }), /LinkedIn stays closed/)
+  assert.match(await web("click", { tab: 17, ref: "lead" }), /Use web search/)
   assert.match(await web("snapshot", { tab: 16 }), /not on a job site/)
   await assert.rejects(tools.page_text.execute({ tab: 16 }, { sessionID: "web" }), /not on a job site/)
   const fetch = (url) => hooks["execute.before"]({ tool: "webfetch", input: { url }, sessionID: "none", id: "f" })
-  await assert.rejects(fetch(LINK), /LinkedIn stays closed/)
+  for (const url of [LINK, "https://www.indeed.com/viewjob?jk=1", "https://www.google.com/search?q=jobs"])
+    await assert.rejects(fetch(url), /Use web search/)
   await fetch("https://company.com/careers")
 })
 

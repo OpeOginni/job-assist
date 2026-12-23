@@ -135,7 +135,7 @@ pub fn read_application(dir: &Path) -> Result<Application, String> {
 pub fn already_sent(paths: &Paths, job_id: &str) -> bool {
     paths
         .load_job(job_id)
-        .is_ok_and(|job| job.status == Status::Sent)
+        .is_ok_and(|job| matches!(job.status, Status::Sent | Status::Applied))
         || read_json::<Application>(&paths.job_dir(job_id).join("application.json"))
             .is_ok_and(|app| app.state == "submitted")
 }
@@ -151,7 +151,7 @@ fn refuse_sent(s: &mut State, job_id: &str) -> bool {
 
 /// Whether the job can be filled now: checked documents, not sent, nothing running.
 pub fn can_fill(s: &State, job: &crate::store::Job) -> bool {
-    job.status != Status::Sent
+    !matches!(job.status, Status::Sent | Status::Applied)
         && s.run_for(&job.id).is_none()
         && !shown(s, &job.id).is_some_and(|a| a.state == "submitted")
         && has_documents(&s.paths.job_dir(&job.id))

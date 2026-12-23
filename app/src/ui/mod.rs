@@ -814,6 +814,29 @@ mod tests {
         }
     }
 
+    #[test]
+    fn manual_application_records_only_the_persons_status() {
+        let (mut rt, root) = open_at("apply-myself", (820.0, 540.0));
+        let job = rt.state.selected_job().unwrap().0.clone();
+        rt.state.paths.save_job(&job).unwrap();
+        assert!(rect(&rt, "manual-documents").is_some());
+        assert!(rect(&rt, "approve-submit").is_none());
+        click(&mut rt, "mark-applied");
+        assert_eq!(
+            rt.state.paths.load_job(&job.id).unwrap().status,
+            crate::store::Status::Applied
+        );
+        assert!(crate::apply::already_sent(&rt.state.paths, &job.id));
+        assert!(
+            !rt.state
+                .paths
+                .job_dir(&job.id)
+                .join("application.json")
+                .exists()
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     /// The Profile's lists: × takes a thing out, "Add" and Return put one in, and Save keeps it.
     #[test]
     fn tags_are_added_removed_and_saved() {

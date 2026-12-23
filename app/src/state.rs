@@ -57,6 +57,7 @@ pub struct PerJob {
     pub prepare_failed: Option<prepare::Failed>,
     /// Why filling or sending its form did not finish.
     pub apply_failed: Option<apply::Failed>,
+    pub applying_manually: bool,
     /// Its cached logo, and the address last tried for one.
     pub logo: Option<Pixels>,
     pub logo_tried: Option<String>,
@@ -1187,9 +1188,9 @@ pub(crate) fn run_score(
 ) -> Result<Score, String> {
     let _ = std::fs::remove_file(paths.job_dir(job_id).join("score.json"));
     let job = paths.load_job(job_id)?;
-    if job.description.trim().is_empty() && find::never_opened(&job.url) {
+    if job.description.trim().is_empty() && find::needs_source(&job.url) {
         let score = Score {
-            error: Some(find::LINKEDIN_POSTING.into()),
+            error: Some("I couldn't confirm this job on the employer's site.".into()),
             ..Score::default()
         };
         store::write_json(&paths.job_dir(job_id).join("score.json"), &score)?;
@@ -1995,7 +1996,10 @@ pub fn find_jobs(s: &mut State) {
 
 /// A pasted link: read the posting (from the applicant system, or the job site in the browser),
 /// then score it.
-fn read_and_score(s: &mut State, job_id: &str) {
+pub fn read_and_score(s: &mut State, job_id: &str) {
+    if s.run_for(job_id).is_some() {
+        return;
+    }
     let (Some(client), Some(handle), Some(model)) = (s.client(), s.handle.clone(), s.model.clone())
     else {
         score_job(s, job_id);
@@ -2168,7 +2172,7 @@ pub fn toggle_site(s: &mut State, site: &str) {
 /// Saves the typed link of a job site's results page, read with the job sites from then on.
 pub fn add_site_page(s: &mut State) {
     let link = s.site_link.text.trim().to_owned();
-    if find::page_host(&link).is_none() || find::only_when_asked(&link) {
+    if !find::watchable(&link) {
         return;
     }
     if !s.sites.contains(&link) {
@@ -2348,7 +2352,14 @@ pub fn set_status(s: &mut State, job_id: &str, status: Status) {
         });
     });
     match result {
-        Ok(_) => s.reload_jobs(),
+        Ok(_) => {
+            let held = s.per_job_mut(job_id);
+            held.applying_manually = false;
+            if status == Status::Applied {
+                held.apply_failed = None;
+            }
+            s.reload_jobs();
+        }
         Err(e) => s.error = Some(e),
     }
 }
@@ -2495,7 +2506,7 @@ mod real_find {
         );
         assert!(!job.company.is_empty() && !job.title.is_empty() && job.description.len() > 200);
         // A job from LinkedIn is applied for at the employer.
-        if find::never_opened(&job.url) {
+        if find::needs_source(&job.url) {
             let job = Job {
                 apply_url: String::new(),
                 ..job

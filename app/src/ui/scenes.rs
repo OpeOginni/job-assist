@@ -304,7 +304,7 @@ pub const SCENES: &[Scene] = &[
         with_chat(s);
         for words in [
             "Looking at jobs at Monzo and Wise",
-            "Looking on Indeed and Jobberman in your browser. This is slow on purpose.",
+            "Looking on Jobberman and employers' own sites in your browser.",
             "Checking jobs 4 to 6 of 8 against your CV",
         ] {
             crate::chat::step(s, words.into());
@@ -678,6 +678,10 @@ pub const SCENES: &[Scene] = &[
         job.step = Some(crate::prepare::STEPS[1]);
     }),
     ("documents", |s| with_documents(s, false)),
+    ("apply-myself", |s| {
+        with_documents(s, false);
+        s.per_job_mut("g1").applying_manually = true;
+    }),
     ("documents-editing", |s| with_documents(s, true)),
     ("jobs-closed", |s| {
         base(s);

@@ -91,23 +91,24 @@ const onHosts = (url, hosts, secure) => {
   try {
     const u = new URL(url)
     if (secure ? u.protocol !== "https:" : !["https:", "http:"].includes(u.protocol)) return false
-    const host = u.hostname.toLowerCase()
+    const host = u.hostname.toLowerCase().replace(/\.+$/, "")
     return hosts.some((h) => typeof h === "string" && h !== "" && (host === h.toLowerCase() || host.endsWith("." + h.toLowerCase())))
   } catch {
     return false
   }
 }
 
-// Sites that restrict people's accounts for automated browsing: never opened while looking for jobs, nor fetched.
-const NEVER = ["linkedin.com", "lnkd.in", "licdn.com"]
-const neverOpened = (url) => onHosts(url, NEVER, false)
-const LEAVE_CLOSED = "LinkedIn stays closed: it restricts people's accounts for this. Find the same job on the employer's own site."
+const neverOpened = (url) =>
+  onHosts(url, ["linkedin.com", "lnkd.in", "licdn.com", "indeed.com"], false) ||
+  (onHosts(url, ["google.com"], false) && new URL(url).pathname === "/search")
+const LEAVE_CLOSED = "Use web search to find the posting on the employer's site."
 
 // An https address on the open internet: not this computer, a local network or a bare IP address.
 const isPublic = (url) => {
   try {
     const u = new URL(url)
-    return u.protocol === "https:" && /\.[a-z][a-z0-9-]*$/i.test(u.hostname) && !/\.(local|internal|localhost|lan|home|arpa)$/i.test(u.hostname)
+    return u.protocol === "https:" && !u.username && !u.password &&
+      /\.[a-z][a-z0-9-]*$/i.test(u.hostname) && !/\.(local|internal|localhost|lan|home|arpa)$/i.test(u.hostname)
   } catch {
     return false
   }
@@ -266,7 +267,7 @@ export default {
             if (input.group !== undefined) return "Close tabs by their id."
             const tabs = [input.tab, ...[input.tabs ?? []].flat()].filter((t) => t !== undefined && t !== null)
             if (tabs.length === 0) return "Name the tab to close."
-            for (const tab of tabs) if (!(await ours(tab))) return notOurs
+            for (const tab of tabs) if (!opened.get(sessionID)?.has(String(tab))) return "Close only tabs you opened."
             return true
           }
           return "This tabs action is not available while looking for jobs."
@@ -530,7 +531,9 @@ export default {
         log({ sessionID: event.sessionID, tool: "websearch", addresses: urls.size })
         return
       }
-      // `navigate` without a tab, and `tabs` new, open one and name it in their answer.
+      if (event.status === "completed" && event.tool === "browse_tabs" && event.input?.action === "close") {
+        for (const tab of [event.input.tab, event.input.tabs].flat()) opened.get(event.sessionID)?.delete(String(tab))
+      }
       if (event.status === "completed" && (event.tool === "browse_tabs" ? event.input?.action === "new" : event.tool === "browse_navigate" && event.input?.tab === undefined)) {
         const text = (event.result?.content ?? []).map((c) => c?.text ?? "").join("\n")
         const tab = /"tab":\s*(?:(\d+)|"([^"]+)")/.exec(text)

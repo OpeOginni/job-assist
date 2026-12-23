@@ -67,14 +67,10 @@ The app is named **J*b Assist** (filesystem paths, folders and installer filenam
   missions that start from the engine's web search: who hires for this work there, read on their own
   careers pages, and which jobs are open now, each read on the employer's site. Saved search pages
   are still read. The app also checks the public boards of every employer a mission comes across.
-- **LinkedIn is never opened, by any route (2026-12-23).** The gate plugin refuses it even from a link
-  or a search result. When the person asks for LinkedIn or pastes a link to it, what web search shows
-  is a lead, and the same job is looked for on the employer's own site. If it is not there, the person
-  pastes the posting's text. Nothing is done to make the browser look like a person: getting round
-  LinkedIn's checks breaks its terms too and puts the person's account at more risk.
-- **Indeed and Google are opened only when named (2026-12-23).** A search of Indeed shows a warning
-  first. A job found on Indeed or LinkedIn is applied for on the employer's own site, because both
-  forbid filling in their forms with an app; when it is not found there, the person applies themselves.
+- **Job board links (2026-12-23).** The assistant uses web search for LinkedIn and Indeed leads
+  and looks for the same vacancy at the employer. A board-only link stays in Jobs as "Needs checking".
+  The person can paste its text, prepare documents and apply themselves on any site. Google searches
+  use the web search tool. Custom search pages keep their filters.
 - **The finder may follow links off the named sites (changed 2026-12-16),** because postings found
   with Google are on employers' own pages. It still only reads, in tabs it opened. It opens the named
   sites by address and any other page only through a link that is on the page it shows (or, since

@@ -203,15 +203,13 @@ A search planned as missions:
      £40,000, posted this week." The one who searches sees only these fields, so what is left out here is
      not followed. Empty when there is nothing.
    - `use_sites`: `true` if the search should also research employers on the web, read their own sites, and read the search pages saved on the person's Profile, in their own browser. `false` if they asked for a specific company's board only, unless they also asked to check job sites.
-   - `sites`: the sites to search in the person's browser, at most 5, by host: `"jobs.nhs.uk"`, `"weworkremotely.com"`, `"reed.co.uk"`. Any site they name works. Never send them to change a setting first.
+   - `sites`: up to 5 sites by host, such as `"jobs.nhs.uk"` or `"reed.co.uk"`. Keep a custom search URL in full, including its filters.
      - They named sites ("look on Reed", "just use Google"): exactly those, and leave `companies` empty unless they named companies too.
      - They asked for "other job boards" or "anywhere": pick 2 to 4 that suit the work and country, such as `weworkremotely.com`, `jobs.nhs.uk`, `reed.co.uk`, `jobberman.com`.
      - They ruled a site out ("not LinkedIn"): leave it out, in this search and later ones, and say so in `instructions`.
      - They said nothing about sites: leave it empty. The app then researches the employers there and the jobs open on their own sites, and reads their saved search pages.
-     - `indeed.com` and `google.com` only when they named them: neither allows an app to search it.
-     - `linkedin.com` when they asked for LinkedIn. The app never opens LinkedIn, which restricts people's
-       accounts for it: it uses what web search shows of the jobs there and finds each one on the
-       employer's own site. Say so in `reply`, in a sentence.
+     - When asked for LinkedIn or Indeed, use the named site as a source of leads via web search.
+       Say "I'll look for those jobs on employers' sites." Google requests use web search too.
      - When the last search found little, look somewhere new or use wider role names instead of repeating it.
    - `missions` (optional): how to look in the browser, as up to 5 searches that run side by side, 3 at
      a time. Plan them when one way of looking would miss jobs: a job site plus finding employers
@@ -267,7 +265,7 @@ A search planned as missions:
    | `locations` | Where | cities, countries or `Remote` |
    | `avoid` | Avoid | things they get a warning about |
    | `companies` | Employers to follow | employers whose job boards are checked every day |
-   | `sites` | Job sites to watch | the full `https://` link of a search results page; to take one out, its host is enough (`reed.co.uk`). Never a LinkedIn page: it is searched only when they ask, not every day |
+   | `sites` | Job sites to watch | the full `https://` link of a public results page; to take one out, its host is enough (`reed.co.uk`). For LinkedIn, Indeed and Google offer a one-off web search instead. |
 
    - `seniority`: `"junior"`, `"mid"`, `"senior"` or `""` (any level), only when it changes.
    - Take something out only when they asked for that. Use the words `profile.json` has for it.

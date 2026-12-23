@@ -42,21 +42,26 @@ pub const SITES: &[(&str, &str, &str)] = &[
     ("google", "Google", "google.com"),
 ];
 
-/// A site as `ja-chat` names it ("indeed", "Glassdoor", "www.reed.co.uk", a link): its id in
-/// [`SITES`], else its host.
+/// Preserve filters on custom search pages, including case-sensitive query values.
 pub fn site_named(site: &str) -> Option<String> {
+    if site.contains("://") {
+        return match known_site(site) {
+            Some(id) => Some(id.to_owned()),
+            None => watchable(site).then(|| site.trim().to_owned()),
+        };
+    }
     let site = site.trim().to_ascii_lowercase();
     if site.is_empty() {
         return None;
     }
-    let link = match (site.contains("://"), site.contains('.')) {
-        (true, _) => site,
-        (false, true) => format!("https://{site}"),
-        (false, false) => format!("https://{}.com", site.replace(' ', "")),
+    let link = if site.contains('.') {
+        format!("https://{site}")
+    } else {
+        format!("https://{}.com", site.replace(' ', ""))
     };
     match site_of(&link) {
         Some((id, _, _)) => Some((*id).to_owned()),
-        None => page_host(&link).filter(|h| h.contains('.')),
+        None => page_host(&link).filter(|_| watchable(&link)),
     }
 }
 
@@ -79,10 +84,21 @@ fn site_name(id: &str) -> &str {
 
 /// The site a link is on, when it is one of [`SITES`].
 pub fn site_of(url: &str) -> Option<&'static (&'static str, &'static str, &'static str)> {
-    let host = url::Url::parse(url).ok()?.host_str()?.to_ascii_lowercase();
-    SITES
-        .iter()
-        .find(|(_, _, h)| host == *h || host.ends_with(&format!(".{h}")))
+    let host = url::Url::parse(url)
+        .ok()?
+        .host_str()?
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if matches!(host.as_str(), "lnkd.in" | "licdn.com")
+        || host.ends_with(".lnkd.in")
+        || host.ends_with(".licdn.com")
+    {
+        return SITES.iter().find(|(id, _, _)| *id == "linkedin");
+    }
+    SITES.iter().find(|(id, _, h)| {
+        host == *h
+            || (host.ends_with(&format!(".{h}")) && (*id != "google" || host == "www.google.com"))
+    })
 }
 
 /// The id in [`SITES`] of a site given by id, host or link.
@@ -98,25 +114,34 @@ fn known_site(site: &str) -> Option<&'static str> {
     site_of(&link).map(|(id, _, _)| *id)
 }
 
-/// LinkedIn, Indeed and Google forbid automated searching, so they are never part of a search
-/// the person did not ask for by name (DECISIONS.md, 1a).
 pub fn only_when_asked(site: &str) -> bool {
     known_site(site).is_some()
 }
 
-/// LinkedIn is never opened: it restricts accounts for it. What web search shows of a job there
-/// leads to the same job on the employer's own site (DECISIONS.md, 1a).
-pub fn never_opened(site: &str) -> bool {
-    known_site(site) == Some("linkedin")
+fn public_page(link: &str) -> bool {
+    url::Url::parse(link).is_ok_and(|u| {
+        u.scheme() == "https"
+            && u.username().is_empty()
+            && u.password().is_none()
+            && u.domain()
+                .and_then(|d| d.rsplit_once('.'))
+                .is_some_and(|(host, suffix)| {
+                    !host.is_empty()
+                        && !matches!(
+                            suffix,
+                            "" | "local" | "internal" | "localhost" | "lan" | "home" | "arpa"
+                        )
+                })
+    })
 }
 
-/// Job sites whose own application forms an app may not fill in.
-fn no_forms(site: &str) -> bool {
+pub fn watchable(link: &str) -> bool {
+    public_page(link) && !only_when_asked(link)
+}
+
+pub fn needs_source(site: &str) -> bool {
     matches!(known_site(site), Some("linkedin" | "indeed"))
 }
-
-/// Said of a LinkedIn posting that was not found anywhere else.
-pub const LINKEDIN_POSTING: &str = "This job is on LinkedIn, which does not let apps read its pages, and it was not found on the employer's own site.";
 
 fn ats_name(ats: &str) -> &str {
     match ats {
@@ -133,11 +158,15 @@ fn ats_name(ats: &str) -> &str {
 /// The whole run behind "Find jobs" and the daily run: feeds, then job sites, then scoring the
 /// newest few. `extra` is added to the job-site prompt (tests use it to keep searches small).
 pub fn run(handle: AppHandle<State>, client: Client, model: ModelRef, paths: Paths, extra: String) {
-    let profile = paths.load_profile();
+    let mut profile = paths.load_profile();
     let missions = usual_missions(&profile, &profile.all_titles(), &profile.locations);
     let progress = |words: String| handle.update(move |s, _| s.find_progress = words);
     let mut known = Known::load(&paths);
 
+    let returning = new_employers(std::mem::take(&mut known.pinned), &profile.companies, &[]);
+    profile
+        .companies
+        .extend(returning.into_iter().take(EMPLOYER_JOBS));
     let (mut added, mut notes, mut ran) = query_boards(
         &paths,
         &profile_query(&profile),
@@ -169,6 +198,7 @@ pub fn run(handle: AppHandle<State>, client: Client, model: ModelRef, paths: Pat
     });
     let ids: Vec<String> = added
         .iter()
+        .filter(|job| job.status != Status::Unreadable)
         .take(SCORE_AT_ONCE)
         .map(|job| job.id.clone())
         .collect();
@@ -178,9 +208,10 @@ pub fn run(handle: AppHandle<State>, client: Client, model: ModelRef, paths: Pat
 
 /// The results pages the person saved, on sites that may be searched every day.
 fn saved_pages(profile: &Profile) -> Vec<String> {
-    let pages = profile.sites.iter();
-    pages
-        .filter(|s| page_host(s).is_some() && !only_when_asked(s))
+    profile
+        .sites
+        .iter()
+        .filter(|s| watchable(s))
         .cloned()
         .collect()
 }
@@ -200,7 +231,6 @@ pub fn site_missions(sites: &[String]) -> Vec<Mission> {
         .map(|site| Mission {
             brief: match page_host(site) {
                 Some(host) => format!("Read the saved search page {site} (site \"{host}\")."),
-                None if never_opened(site) => "Look for jobs that LinkedIn lists.".to_owned(),
                 None => format!("Look for jobs on {}.", site_name(site)),
             },
             sites: vec![site.clone()],
@@ -277,11 +307,11 @@ pub fn due(paths: &Paths) -> bool {
     last < store::today() && !profile.target_roles.is_empty()
 }
 
-/// What a run must not add again, read once per run and kept up to date as it goes: the dedupe
-/// keys of every job and of every posting ever added, and each job's title and company.
+/// Saved jobs and links already seen, updated as each search finds more.
 pub struct Known {
     keys: HashSet<String>,
-    have: Vec<(String, String)>,
+    pinned: Vec<String>,
+    have: Vec<(String, String, String)>,
     /// Links of the jobs there are and of postings added before, for the job-site search to skip.
     urls: Vec<String>,
 }
@@ -297,6 +327,11 @@ impl Known {
             }
         }
         Known {
+            pinned: jobs
+                .iter()
+                .filter(|(job, _)| job.pinned && job.status != Status::NotForMe)
+                .map(|(job, _)| job.company.clone())
+                .collect(),
             keys: jobs
                 .iter()
                 .map(|(job, _)| jsa_feeds::dedupe_key(&job.url))
@@ -304,7 +339,8 @@ impl Known {
                 .collect(),
             have: jobs
                 .into_iter()
-                .map(|(job, _)| (job.title, job.company))
+                .filter(|(job, _)| job.status != Status::Unreadable)
+                .map(|(job, _)| (job.title, job.company, job.location))
                 .collect(),
             urls,
         }
@@ -315,16 +351,16 @@ impl Known {
         self.keys.insert(jsa_feeds::dedupe_key(url))
     }
 
-    /// No job with this title at this company yet. It counts as one for the rest of the run.
-    fn new_job(&mut self, title: &str, company: &str) -> bool {
+    fn new_job(&mut self, title: &str, company: &str, location: &str) -> bool {
         if self
             .have
             .iter()
-            .any(|(t, c)| same_job(t, c, title, company))
+            .any(|(t, c, l)| same_job(t, c, title, company) && compatible_place(l, location))
         {
             return false;
         }
-        self.have.push((title.to_owned(), company.to_owned()));
+        self.have
+            .push((title.to_owned(), company.to_owned(), location.to_owned()));
         true
     }
 }
@@ -351,11 +387,15 @@ fn save_found(paths: &Paths, jobs: Vec<Job>) -> (Vec<Job>, Vec<String>) {
     let (mut saved, mut notes) = (Vec::new(), Vec::new());
     for mut job in jobs {
         job.id = paths.new_job_id(&job.company, &job.title);
-        job.status = Status::Found;
+        job.status = if job.description.is_empty() && needs_source(&job.url) {
+            Status::Unreadable
+        } else {
+            Status::Found
+        };
         job.added = store::today();
         job.history.push(HistoryEntry {
             date: store::today(),
-            status: Status::Found.as_str().into(),
+            status: job.status.as_str().into(),
             note: format!("Found on {}", job.source),
         });
         match paths.save_job(&job).and_then(|_| paths.write_posting(&job)) {
@@ -373,6 +413,7 @@ fn save_found(paths: &Paths, jobs: Vec<Job>) -> (Vec<Job>, Vec<String>) {
 #[serde(default)]
 struct BrowseFound {
     postings: Vec<SitePosting>,
+    original: Option<SitePosting>,
     blocked: Vec<Blocked>,
     /// Employers it came across that hire for this kind of work: the app checks their boards.
     employers: Vec<String>,
@@ -394,7 +435,6 @@ struct SitePosting {
 #[serde(default)]
 struct Blocked {
     site: String,
-    reason: String,
 }
 
 /// Why the job sites cannot be searched now, in words for the person.
@@ -447,12 +487,7 @@ pub fn from_sites(
         names.push("employers' own sites".to_owned());
     }
     let names = and_list(&names);
-    progress(match missions.len() {
-        1 => format!("Looking on {names} in your browser. This is slow on purpose."),
-        n => format!(
-            "Looking on {names} in your browser, {n} searches, up to {MISSIONS_AT_ONCE} at once."
-        ),
-    });
+    progress(format!("Looking on {names} in your browser."));
     let _one_at_a_time = BROWSER.lock().unwrap_or_else(|e| e.into_inner());
     let _ = write_json(&paths.app_file("known-jobs.json"), &known.urls);
     let results = run_together(&hosts, MISSIONS_AT_ONCE, &|i| {
@@ -464,8 +499,14 @@ pub fn from_sites(
                 false => format!("Start from {}.", and_list(&hosts[i])),
             },
         ];
-        if missions[i].sites.iter().any(|s| never_opened(s)) {
-            prompt.push(LINKEDIN_LEADS.to_owned());
+        for site in &missions[i].sites {
+            if needs_source(site) {
+                prompt.push(format!(
+                    "Use web search for leads on {site} and check the employer's site."
+                ));
+            } else if watchable(site) {
+                prompt.push(format!("Use this exact search page: {site}"));
+            }
         }
         if !extra.trim().is_empty() {
             prompt.push(extra.trim().to_owned());
@@ -484,7 +525,7 @@ pub fn from_sites(
                 ran = true;
                 notes.extend(found.blocked.iter().map(|b| {
                     let name = site_name(&b.site);
-                    format!("{name} needs you: {}. Open it in Chrome and sort that out (sign in if it asks), then ask again.", b.reason.trim().trim_end_matches('.'))
+                    format!("I couldn't read {name}. You can still paste a job link in Jobs.")
                 }));
                 postings.extend(found.postings);
                 employers.extend(found.employers);
@@ -503,10 +544,9 @@ pub fn from_sites(
         return (Vec::new(), notes, false);
     }
     let read = postings.len();
+    let (leads, postings) = postings.into_iter().partition(|p| needs_source(&p.url));
     let (mut added, more) = save_site_postings(paths, profile, known, postings, query);
     notes.extend(more);
-    // The employers it came across, on their public boards: every fitting job, not only the ones
-    // it had time to read. Those not on a board the app can read were its to look at.
     let q = query.cloned().unwrap_or_else(|| profile_query(profile));
     let companies = new_employers(employers, &profile.companies, &q.companies);
     if !companies.is_empty() && !client.stopped() {
@@ -530,6 +570,10 @@ pub fn from_sites(
         );
         added.extend(more);
     }
+    // Let full postings win over links that still need the person's help.
+    let (saved, problems) = save_site_postings(paths, profile, known, leads, query);
+    notes.extend(problems);
+    added.extend(saved);
     if added.is_empty() && notes.is_empty() {
         notes.push(match read {
             0 => format!(
@@ -546,9 +590,6 @@ pub fn from_sites(
 
 /// How many jobs one search adds from the boards of employers it came across.
 const EMPLOYER_JOBS: usize = 10;
-
-/// What a mission is told when the person asked for LinkedIn.
-const LINKEDIN_LEADS: &str = "LinkedIn itself stays closed: take the jobs web search shows from it as leads, and find and read each one on the employer's own site.";
 
 /// The employers a search came across whose boards the app can read, without the ones it has
 /// looked at already.
@@ -615,10 +656,7 @@ fn run_together<T: Send>(
         .collect()
 }
 
-/// Saves what a job-site search brought back, leaving out the jobs the person has and postings
-/// seen before. The `finder` read each posting with the search in hand, so its choice stands: a
-/// title in other words, or a remote job that says "United States", is no reason to drop it. The
-/// daily run also keeps to the profile's level.
+/// The finder already checked the role. Never score a search snippet as a full posting.
 fn save_site_postings(
     paths: &Paths,
     profile: &Profile,
@@ -628,18 +666,23 @@ fn save_site_postings(
 ) -> (Vec<Job>, Vec<String>) {
     let mut jobs = Vec::new();
     for p in postings {
-        if p.url.trim().is_empty() || p.title.trim().is_empty() || never_opened(&p.url) {
+        if !public_page(&p.url) || p.title.trim().is_empty() || p.company.trim().is_empty() {
+            continue;
+        }
+        let lead = needs_source(&p.url);
+        if !lead && p.description.trim().is_empty() {
             continue;
         }
         let fits = query.is_some() || jsa_feeds::seniority_fits(&p.title, &profile.seniority);
-        if !fits || !known.new_posting(&p.url) || !known.new_job(&p.title, &p.company) {
+        if !fits || !known.new_posting(&p.url) || !known.new_job(&p.title, &p.company, &p.location)
+        {
             continue;
         }
         jobs.push(Job {
             company: p.company,
             title: p.title,
             location: p.location,
-            description: p.description,
+            description: if lead { String::new() } else { p.description },
             url: p.url,
             source: site_name(&p.site).to_owned(),
             logo_url: p
@@ -699,18 +742,19 @@ fn browse_session(
     result
 }
 
-/// A pasted link: fills the job's company, title, location, posting and application address from
-/// the applicant system's feed, or from the job site through the browser. A LinkedIn job is looked
-/// for on the employer's own site. Leaves the job as it is when none can read it; the scoring
-/// skill then reads the page itself.
+/// Keep the original link even when we find the employer's copy.
 pub fn read_pasted(
     client: &Client,
     model: &ModelRef,
     paths: &Paths,
     job_id: &str,
 ) -> Result<(), String> {
-    let url = paths.load_job(job_id)?.url;
-    let (p, apply_url) = match jsa_feeds::posting_from_url(&url) {
+    let original = paths.load_job(job_id)?;
+    let url = &original.url;
+    if !original.description.trim().is_empty() {
+        return Ok(());
+    }
+    let (p, apply_url) = match jsa_feeds::posting_from_url(url) {
         Ok(Some(p)) => (
             SitePosting {
                 company: p.company,
@@ -722,20 +766,22 @@ pub fn read_pasted(
             Some(p.apply_url),
         ),
         _ => {
-            let Some((_, _, host)) = site_of(&url) else {
-                return Ok(());
-            };
-            if browse::status() != BrowseStatus::Connected {
+            if !public_page(url) || browse::status() != BrowseStatus::Connected {
                 return Ok(());
             }
-            if never_opened(&url) {
-                let what = format!("the job LinkedIn lists at {url}. {LINKEDIN_LEADS}");
-                let Some(p) = at_source(client, model, paths, &what)? else {
+            if needs_source(url) {
+                let what = format!("the job listed at {url}. Use web search to identify it.");
+                let known = (!original.title.is_empty() && !original.company.is_empty())
+                    .then_some(&original);
+                let Some(p) = at_source(client, model, paths, &what, known)? else {
                     return Ok(());
                 };
                 let from = p.url.clone();
                 (p, Some(from))
-            } else {
+            } else if !only_when_asked(url) {
+                let Some(host) = page_host(url) else {
+                    return Ok(());
+                };
                 let _one_at_a_time = BROWSER.lock().unwrap_or_else(|e| e.into_inner());
                 let found = browse_session(
                     client,
@@ -744,18 +790,22 @@ pub fn read_pasted(
                     &format!(
                         "Read the posting at {url}. Write it to `App files/browse-found.json`."
                     ),
-                    &[(*host).to_owned()],
+                    &[host],
                     "browse-found.json",
                 )?;
-                let Some(p) = found.postings.into_iter().next() else {
+                let Some(p) = found
+                    .postings
+                    .into_iter()
+                    .find(|p| jsa_feeds::dedupe_key(&p.url) == jsa_feeds::dedupe_key(url))
+                else {
                     return Ok(());
                 };
                 (p, None)
+            } else {
+                return Ok(());
             }
         }
     };
-    // Changed in place: a job deleted while its posting was read stays deleted, and a pin or
-    // status set meanwhile stays.
     let job = paths
         .update_job(job_id, |job| {
             job.company = p.company;
@@ -782,6 +832,7 @@ fn at_source(
     model: &ModelRef,
     paths: &Paths,
     what: &str,
+    job: Option<&Job>,
 ) -> Result<Option<SitePosting>, String> {
     let _one_at_a_time = BROWSER.lock().unwrap_or_else(|e| e.into_inner());
     let found = browse_session(
@@ -794,12 +845,62 @@ fn at_source(
         &[],
         "browse-found.json",
     )?;
-    let mut postings = found.postings.into_iter();
-    Ok(postings.find(|p| crate::state::job_url(&p.url).is_some() && !only_when_asked(&p.url)))
+    Ok(source_match(found, job))
 }
 
-/// Where to apply for a job. One whose only address is on LinkedIn or Indeed, which do not let
-/// apps fill in their forms, is looked for on the employer's own site, and the address kept.
+fn compatible_place(a: &str, b: &str) -> bool {
+    if a.trim().is_empty() || b.trim().is_empty() {
+        return true;
+    }
+    let (a, b) = (a.trim().to_lowercase(), b.trim().to_lowercase());
+    let extends =
+        |long: &str, short: &str| long.strip_prefix(short).is_some_and(|s| s.starts_with(','));
+    a == b || extends(&a, &b) || extends(&b, &a)
+}
+
+fn source_match(found: BrowseFound, job: Option<&Job>) -> Option<SitePosting> {
+    let (title, company, location) = if let Some(job) = job {
+        (&job.title, &job.company, &job.location)
+    } else {
+        let original = found.original.as_ref()?;
+        (&original.title, &original.company, &original.location)
+    };
+    let mut postings = found.postings.into_iter();
+    let p = postings.next()?;
+    let title = lower_tokens(title);
+    if postings.next().is_some()
+        || !watchable(&p.url)
+        || p.description.trim().is_empty()
+        || title.is_empty()
+        || title != lower_tokens(&p.title)
+        || !same_employer(&p.company, company)
+    {
+        return None;
+    }
+    if !location.trim().is_empty()
+        && (p.location.trim().is_empty() || !compatible_place(location, &p.location))
+    {
+        return None;
+    }
+    Some(p)
+}
+
+// A shared word is enough for discovery, but too weak for sending a CV.
+fn same_employer(a: &str, b: &str) -> bool {
+    let name = |s: &str| {
+        let mut words = lower_tokens(s);
+        if matches!(
+            words.last().map(String::as_str),
+            Some("inc" | "limited" | "ltd" | "plc" | "llc")
+        ) {
+            words.pop();
+        }
+        words
+    };
+    let a = name(a);
+    !a.is_empty() && a == name(b)
+}
+
 pub fn application_address(
     client: &Client,
     model: &ModelRef,
@@ -810,7 +911,7 @@ pub fn application_address(
         true => &job.url,
         false => &job.apply_url,
     };
-    if !no_forms(address) {
+    if !needs_source(address) {
         return crate::state::job_url(address)
             .ok_or_else(|| "This job has no link to an application form.".to_owned());
     }
@@ -818,14 +919,12 @@ pub fn application_address(
         "" => String::new(),
         at => format!(", {at}"),
     };
-    let what = format!("\"{}\" at {}{place}.", job.title, job.company);
-    let found = at_source(client, model, paths, &what)?;
-    let Some(p) = found.filter(|p| same_company(&p.company, &job.company)) else {
-        return Err(format!(
-            "We could not find this job on {}'s own site, and {} does not let apps fill in its forms. Open the posting and apply there yourself: your CV and letter are in the job's folder.",
-            job.company,
-            known_site(address).map_or(address.as_str(), site_name),
-        ));
+    let what = format!(
+        "\"{}\" at {}{place}. Compare the posting in `jobs/{}/Job posting.txt`.",
+        job.title, job.company, job.id
+    );
+    let Some(p) = at_source(client, model, paths, &what, Some(job))? else {
+        return Err("I couldn't confirm the same job on the employer's site. You can apply on the original posting with your CV and cover letter.".into());
     };
     let url = p.url;
     paths.update_job(&job.id, |job| job.apply_url = url.clone())?;
@@ -914,11 +1013,8 @@ impl Mission {
     /// The hosts the mission may open by address. None means web search, and what it finds.
     fn hosts(&self) -> Vec<String> {
         let mut hosts: Vec<String> = Vec::new();
-        for site in self.sites.iter().filter(|s| !never_opened(s)) {
-            let host = match SITES.iter().find(|(id, _, _)| id == site) {
-                Some((_, _, host)) => (*host).to_owned(),
-                None => page_host(site).unwrap_or_else(|| site.clone()),
-            };
+        for site in self.sites.iter().filter(|s| !only_when_asked(s)) {
+            let host = page_host(site).unwrap_or_else(|| site.clone());
             if !hosts.contains(&host) {
                 hosts.push(host);
             }
@@ -927,21 +1023,13 @@ impl Mission {
     }
 }
 
-impl SearchQuery {
-    /// Whether it opens Indeed in the browser, because the person asked for it.
-    pub fn on_indeed(&self) -> bool {
-        let planned = self.missions.iter().flat_map(|m| &m.sites);
-        let mut sites = self.sites.iter().chain(planned);
-        self.use_sites && sites.any(|s| known_site(s) == Some("indeed"))
-    }
-}
-
 /// What a search came back with: the best scored jobs, best first, and lines for the person.
 #[derive(Debug, Default)]
 pub struct QueryOutcome {
     pub job_ids: Vec<String>,
+    pub leads: Vec<String>,
     pub notes: Vec<String>,
-    /// New postings found and checked in this search.
+    /// Includes leads waiting for a description.
     pub found: usize,
     /// Whether any board or job site could be read.
     pub looked: bool,
@@ -1232,7 +1320,7 @@ pub fn query_boards(
             break;
         }
         // The same job on two of the company's boards, or already saved.
-        if !known.new_job(&posting.title, &company) {
+        if !known.new_job(&posting.title, &company, &posting.location) {
             continue;
         }
         // Greenhouse and SmartRecruiters list postings without their text.
@@ -1289,6 +1377,7 @@ fn jobs_to_check(new: &[Job], saved: &[(Job, Option<store::Score>)], limit: usiz
         })
         .map(|(job, _)| &job.id);
     new.iter()
+        .filter(|j| j.status != Status::Unreadable)
         .map(|j| &j.id)
         .chain(unscored)
         .filter(|id| seen.insert(id.as_str()))
@@ -1475,6 +1564,12 @@ pub fn run_query(
     .unwrap_or_else(|| rank(paths, &paths.load_jobs(), &wanted, limit));
     QueryOutcome {
         job_ids,
+        leads: new
+            .iter()
+            .filter(|j| j.status == Status::Unreadable)
+            .take(limit)
+            .map(|j| j.id.clone())
+            .collect(),
         notes,
         found: new.len(),
         looked,
@@ -1516,6 +1611,64 @@ mod tests {
             "Data Analyst",
             "Ireland Bank"
         ));
+    }
+
+    #[test]
+    fn switching_to_an_employer_requires_one_matching_vacancy() {
+        let job = Job {
+            company: "Acme".into(),
+            title: "Data Analyst".into(),
+            location: "Leeds".into(),
+            ..Job::default()
+        };
+        let posting = SitePosting {
+            company: "Acme Ltd".into(),
+            title: "Data analyst".into(),
+            location: "Leeds, UK".into(),
+            description: "Analyse sales".into(),
+            url: "https://careers.acme.example/jobs/42".into(),
+            ..SitePosting::default()
+        };
+        let found = |p| BrowseFound {
+            postings: vec![p],
+            ..BrowseFound::default()
+        };
+        assert!(source_match(found(posting.clone()), Some(&job)).is_some());
+        assert!(source_match(found(posting.clone()), None).is_none());
+        let mut pasted = found(posting.clone());
+        pasted.original = Some(posting.clone());
+        assert!(source_match(pasted, None).is_some());
+        let mut ambiguous = found(posting.clone());
+        ambiguous.postings.push(posting.clone());
+        assert!(source_match(ambiguous, Some(&job)).is_none());
+        for other in [
+            SitePosting {
+                title: "Senior Data Analyst".into(),
+                ..posting.clone()
+            },
+            SitePosting {
+                company: "Other".into(),
+                ..posting.clone()
+            },
+            SitePosting {
+                company: "Acme Consulting".into(),
+                ..posting.clone()
+            },
+            SitePosting {
+                location: "London".into(),
+                ..posting.clone()
+            },
+            SitePosting {
+                url: "https://uk.indeed.com/viewjob?jk=1".into(),
+                ..posting.clone()
+            },
+            SitePosting {
+                url: "https://127.0.0.1/jobs".into(),
+                ..posting
+            },
+        ] {
+            assert!(source_match(found(other), Some(&job)).is_none());
+        }
     }
 
     fn temp_paths() -> Paths {
@@ -1950,31 +2103,41 @@ mod tests {
             missions.iter().map(Mission::hosts).collect::<Vec<_>>()
         };
         assert_eq!(ask(&[]), [vec!["reed.co.uk"], vec![], vec![]]);
-        assert_eq!(ask(&["indeed"]), [["indeed.com"]], "only the one named");
+        assert_eq!(ask(&["indeed"]), [[""; 0]]);
         assert_eq!(ask(&["linkedin"]), [[""; 0]], "never opened");
         assert!(missions_for(&SearchQuery::default(), &profile).is_empty());
     }
 
     #[test]
     fn sites_that_forbid_searching() {
-        for site in ["linkedin", "LinkedIn.com", "http://linkedin.com/jobs"] {
-            assert!(only_when_asked(site) && never_opened(site), "{site}");
-        }
         for site in [
+            "linkedin",
+            "LinkedIn.com",
+            "http://linkedin.com/jobs",
+            "lnkd.in",
             "indeed",
             "uk.indeed.com",
-            "https://www.google.com/search?q=x",
         ] {
-            assert!(only_when_asked(site) && !never_opened(site), "{site}");
+            assert!(only_when_asked(site) && needs_source(site), "{site}");
         }
         for site in [
             "notlinkedin.com",
             "https://x.test/linkedin.com",
+            "https://careers.google.com/jobs/123",
             "reed.co.uk",
         ] {
             assert!(!only_when_asked(site), "{site}");
         }
-        assert!(no_forms("https://uk.indeed.com/viewjob?jk=1") && !no_forms("google.com"));
+        assert!(
+            only_when_asked("https://www.google.com/search?q=x") && !needs_source("google.com")
+        );
+        for site in [
+            "https://127.0.0.1/jobs",
+            "https://user:pass@jobs.example/search",
+            "http://example.org",
+        ] {
+            assert!(!watchable(site));
+        }
     }
 
     #[test]
@@ -1998,7 +2161,7 @@ mod tests {
             ]
         );
         let hosts: Vec<Vec<String>> = sites.iter().map(Mission::hosts).collect();
-        assert_eq!(hosts, [["indeed.com"], ["glassdoor.com"], ["reed.co.uk"]]);
+        assert_eq!(hosts, [vec![], vec!["glassdoor.com"], vec!["reed.co.uk"]]);
         assert!(Mission::default().hosts().is_empty(), "web search");
 
         // A planned search is run as planned; without a plan, one search per site.
@@ -2012,7 +2175,7 @@ mod tests {
             ..SearchQuery::default()
         };
         assert_eq!(missions_for(&q, &Profile::default()), plan);
-        assert_eq!(plan[0].hosts(), ["google.com"], "LinkedIn stays closed");
+        assert!(plan[0].hosts().is_empty());
         let q = SearchQuery {
             missions: Vec::new(),
             ..q
@@ -2074,9 +2237,8 @@ mod tests {
         assert!(run_together(&[], 3, &|i| i).is_empty());
     }
 
-    /// The finder's choice stands in an Assistant search: these were all dropped for their words.
     #[test]
-    fn site_results_are_kept_once() {
+    fn board_leads_are_kept_once_without_scoring_snippets() {
         let paths = temp_paths();
         let p = |key: &str, title: &str, location: &str| SitePosting {
             site: "indeed".into(),
@@ -2105,14 +2267,33 @@ mod tests {
             let known = &mut Known::load(&paths);
             save_site_postings(&paths, &profile, known, found(), query).0
         };
+        let leads = save(Some(&q));
+        assert!(
+            leads
+                .iter()
+                .all(|j| j.status == Status::Unreadable && j.description.is_empty())
+        );
+        assert!(jobs_to_check(&leads, &paths.load_jobs(), 5).is_empty());
         assert_eq!(
-            titles(&save(Some(&q))),
+            titles(&leads),
             [
                 "Acme Head of Communications",
                 "Acme Social Media Manager, Global Brand"
             ]
         );
         assert!(save(Some(&q)).is_empty(), "already there");
+        let full = SitePosting {
+            url: "https://careers.acme.example/2".into(),
+            ..p("2", "Head of Communications", "Remote")
+        };
+        let (jobs, _) = save_site_postings(
+            &paths,
+            &Profile::default(),
+            &mut Known::load(&paths),
+            vec![full],
+            Some(&q),
+        );
+        assert_eq!(jobs[0].status, Status::Found);
     }
 
     #[test]
@@ -2171,7 +2352,10 @@ mod tests {
             1,
             "the same company named twice is looked at once"
         );
-        assert_eq!(titles(&jobs), vec!["Monzo Product Analyst"]);
+        assert_eq!(
+            titles(&jobs),
+            vec!["Monzo Product Analyst", "Monzo Product Analyst"]
+        );
     }
 
     #[test]

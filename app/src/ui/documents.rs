@@ -74,7 +74,7 @@ fn documents(s: &State, job: &Job, t: &Look) -> El {
     let preview = s.preview.as_ref().filter(|p| p.job_id == job.id);
     let letter = s.showing_letter;
     // What was sent stays as it was sent.
-    let sent = job.status == Status::Sent
+    let sent = matches!(job.status, Status::Sent | Status::Applied)
         || crate::apply::shown(s, &job.id).is_some_and(|a| a.state == "submitted");
     let editing = s.line_edit.as_ref().filter(|e| e.job_id == job.id && !sent);
     let (cv_pdf, letter_pdf) = prepare::pdfs(&s.paths.job_dir(&job.id));
