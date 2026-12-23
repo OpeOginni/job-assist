@@ -171,3 +171,6 @@ Write the file the task names, such as `App files/browse-found-1.json`:
 kind of work, by the name it goes by, also those with nothing open that fits: the app checks the job
 boards it can read for each. Any list may be empty. Done when the mission has as many postings as it
 wants or the ways worth trying are used up, and every kept posting has its description.
+
+Then close every tab you opened (`browse_tabs` with `action: "close"` and the tab), so none are left in
+the person's browser.
