@@ -296,7 +296,8 @@ pub fn connect(s: &State, large: bool, t: &Look) -> El {
             let label = format!("Continue with {}", p.name);
             let button = match (i, large) {
                 (0, true) => look::primary(label).large(),
-                (0, false) => look::primary(label),
+                // Beside an account that works, another is only an option.
+                (0, false) if s.connected.is_empty() => look::primary(label),
                 (_, true) => look::secondary(label, On::Canvas).large(),
                 (_, false) => look::secondary(label, On::Sheet),
             };
@@ -442,6 +443,52 @@ fn key_accounts(s: &State, idle: bool, saving: bool, t: &Look) -> El {
         .child(pills)
         .child(key_row)
         .child(look::meta("The key stays on this computer and is never shown again.", t))
+}
+
+/// One line on top of a screen that wants the extension: what it is for, and the button.
+pub fn extension_notice(s: &State, t: &Look) -> El {
+    let (title, about) = if s.connecting {
+        (
+            "Press Add to Chrome on the page that opened",
+            "Then come back. If you already have the extension, it connects by itself.",
+        )
+    } else {
+        (
+            "Search Indeed and other job sites",
+            "In your own Chrome. The app only reads there.",
+        )
+    };
+    let go = look::primary("Connect Chrome")
+        .small()
+        .busy(s.connecting)
+        .build(t)
+        .key("add-extension")
+        .self_center();
+    let go = if s.connecting {
+        go
+    } else {
+        go.on_press(state::connect_browser)
+    };
+    look::sheet(t)
+        .key("extension-needed")
+        .py(space::M)
+        .px(space::L)
+        .child(
+            row()
+                .w_full()
+                .gap(space::M)
+                .center_y()
+                .child(look::brand_mark(Brand::Chrome, look::BRAND_MARK, t))
+                .child(
+                    col()
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0)
+                        .child(look::line(title, ty::BODY_STRONG, t.c.ink))
+                        .child(look::line(about, ty::META, t.c.ink_2)),
+                )
+                .child(go),
+        )
 }
 
 /// The browser extension's install help, shown where something first needs it: a job site

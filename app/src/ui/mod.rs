@@ -17,9 +17,10 @@ mod profile;
 pub mod scenes;
 mod setup;
 
-use rune::{Cx, El, HelpLook, Icon, Key, KeyEvent, Side, Tx, col, el, row, text};
+use rune::{Cx, El, HelpLook, Icon, Key, KeyEvent, Side, Tx, col, el, row};
 
 use crate::browse::BrowseStatus;
+use crate::paths::APP_NAME;
 use crate::state::{self, Phase, ProfileTab, Question, Screen, State};
 use look::{Look, On, Tone, space, ty};
 
@@ -146,11 +147,7 @@ fn notices(s: &State, t: &Look) -> Vec<El> {
         && !s.setup_open
         && matches!(s.screen, Screen::Jobs | Screen::Assistant)
     {
-        out.push(look::sheet(t).key("extension-needed").child(setup::extension_help(
-            s,
-            "Indeed and other job sites are searched in your own Chrome, where you are signed in, so the app needs its extension there. It only reads; nothing is sent.",
-            t,
-        )));
+        out.push(setup::extension_notice(s, t));
     }
     for q in &s.questions {
         match s.job_for_session(&q.session) {
@@ -306,7 +303,7 @@ const RAIL_BAND: f32 = 50.0;
 
 fn sidebar(s: &State, t: &Look) -> El {
     let collapsed = s.sidebar_collapsed;
-    let jobs = s.jobs.len();
+    // The only numbers here are things that wait for the person.
     let waiting = s.jobs.iter().filter(|(j, _)| s.needs_person(j)).count();
     let nav = col()
         .key("nav")
@@ -317,7 +314,7 @@ fn sidebar(s: &State, t: &Look) -> El {
             Screen::Jobs,
             "Jobs",
             &icons::BRIEFCASE,
-            (jobs > 0).then_some(Count::All(jobs)),
+            0,
             collapsed,
             t,
         ))
@@ -326,7 +323,7 @@ fn sidebar(s: &State, t: &Look) -> El {
             Screen::Assistant,
             "Assistant",
             &icons::MESSAGE_SQUARE,
-            None,
+            usize::from(s.chat_question().is_some()),
             collapsed,
             t,
         ))
@@ -335,7 +332,7 @@ fn sidebar(s: &State, t: &Look) -> El {
             Screen::Applications,
             "Applications",
             &icons::LIST_CHECKS,
-            (waiting > 0).then_some(Count::Needs(waiting)),
+            waiting,
             collapsed,
             t,
         ))
@@ -344,7 +341,7 @@ fn sidebar(s: &State, t: &Look) -> El {
             Screen::Profile,
             "Profile",
             &icons::USER_ROUND,
-            None,
+            0,
             collapsed,
             t,
         ));
@@ -386,6 +383,23 @@ fn sidebar(s: &State, t: &Look) -> El {
         vec![band.justify_end().child(toggle)]
     };
 
+    // The app's mark and name, in line with the screens' icons and names under them.
+    let mark = look::app_mark(22.0);
+    let brand = if collapsed {
+        row()
+            .w_full()
+            .justify_center()
+            .child(mark.help(APP_NAME).help_side(Side::Right))
+    } else {
+        row()
+            .w_full()
+            .px(7.0)
+            .gap(7.0)
+            .center_y()
+            .child(mark)
+            .child(look::line(APP_NAME, ty::BODY_STRONG, t.c.ink))
+    };
+
     look::rail(t)
         .key("sidebar")
         .role("navigation")
@@ -398,17 +412,10 @@ fn sidebar(s: &State, t: &Look) -> El {
         .pb(space::M)
         .gap(space::S)
         .children(header)
+        .child(brand.key("brand").pb(space::XS))
         .child(nav)
         .child(el().grow(1.0))
         .children(engine_status(s, collapsed, t))
-}
-
-/// The number beside a screen's name.
-#[derive(Clone, Copy)]
-enum Count {
-    All(usize),
-    /// This many things wait for the person.
-    Needs(usize),
 }
 
 fn nav_item(
@@ -416,16 +423,15 @@ fn nav_item(
     screen: Screen,
     label: &'static str,
     i: &'static Icon,
-    count: Option<Count>,
+    needs: usize,
     collapsed: bool,
     t: &Look,
 ) -> El {
     let on = s.screen == screen;
-    let tip = match &count {
-        Some(Count::All(n)) => format!("{label} ({n})"),
-        Some(Count::Needs(1)) => format!("{label} (1 needs you)"),
-        Some(Count::Needs(n)) => format!("{label} ({n} need you)"),
-        None => label.to_owned(),
+    let tip = match needs {
+        0 => label.to_owned(),
+        1 => format!("{label} (1 needs you)"),
+        n => format!("{label} ({n} need you)"),
     };
     let item = look::rail_item(on, t)
         .key(format!("nav-{label}"))
@@ -458,10 +464,7 @@ fn nav_item(
                 )
                 .grow(1.0),
             )
-            .children(count.map(|c| match c {
-                Count::All(n) => text(n.to_string()).font(ty::META).color(t.c.hint),
-                Count::Needs(n) => look::need_count(n, t),
-            }))
+            .children((needs > 0).then(|| look::need_count(needs, t)))
     };
     item.on_press(move |s: &mut State| s.screen = screen)
 }
@@ -783,13 +786,17 @@ mod tests {
 
     /// A window on a scene, over a folder of its own.
     fn open(scene: &str) -> (Runtime<State>, std::path::PathBuf) {
+        open_at(scene, (1040.0, 690.0))
+    }
+
+    fn open_at(scene: &str, size: (f32, f32)) -> (Runtime<State>, std::path::PathBuf) {
         let root = std::env::temp_dir().join(format!("jsa-ui-{}", uuid::Uuid::new_v4().simple()));
         let paths = crate::paths::Paths::under(root.join("data"), root.clone());
         paths.ensure().unwrap();
         let mut s = State::open(paths, None);
         let found = scenes::SCENES.iter().find(|(name, _)| *name == scene);
         found.unwrap_or_else(|| panic!("{scene}")).1(&mut s);
-        let mut rt = Runtime::new(s, view, (1040.0, 690.0), Env::new(false, 2.0));
+        let mut rt = Runtime::new(s, view, size, Env::new(false, 2.0));
         rt.on_key = Some(window_key);
         rt.frame(1.0);
         (rt, root)
@@ -984,6 +991,32 @@ mod tests {
         assert!(rt.state.questions.is_empty());
         let kept = rt.state.paths.load_answers();
         assert_eq!(kept[0].answer, "Yes, in a project of my own");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// In the smallest window the Profile's Save still fits beside the tabs.
+    #[test]
+    fn save_fits_in_the_smallest_window() {
+        let (rt, root) = open_at("profile-unsaved", (820.0, 540.0));
+        let save = rect(&rt, "save-profile").unwrap();
+        assert!(save[0] + save[2] <= 820.0 - 16.0, "{save:?}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// The button that sends a form is in reach at the foot, and only opens Chrome unless the
+    /// person picked "Submit it for me".
+    #[test]
+    fn sending_is_in_reach_and_theirs_by_default() {
+        let (mut rt, root) = open("apply-review");
+        let foot = rect(&rt, "hand-over").expect("in the footer");
+        assert!(foot[1] + foot[3] <= 690.0, "{foot:?}");
+        assert!(rect(&rt, "approve-submit").is_none());
+        rt.state.submit_for_me = true;
+        rt.update(|_, _| {});
+        for _ in 0..60 {
+            rt.frame(0.016);
+        }
+        assert!(rect(&rt, "approve-submit").is_some());
         let _ = std::fs::remove_dir_all(root);
     }
 

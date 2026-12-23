@@ -18,14 +18,14 @@ const LEVELS: [(&str, &str); 4] = [
     ("Starting out", "junior"),
     ("Some experience", "mid"),
     ("Experienced", "senior"),
-    ("Any level", ""),
+    ("Any", ""),
 ];
 
 const TABS: [(ProfileTab, &str); 4] = [
-    (ProfileTab::Cv, "CV and documents"),
+    (ProfileTab::Cv, "CV and files"),
     (ProfileTab::Search, "Job search"),
-    (ProfileTab::Answers, "Saved answers"),
-    (ProfileTab::Accounts, "Accounts and settings"),
+    (ProfileTab::Answers, "Answers"),
+    (ProfileTab::Accounts, "Settings"),
 ];
 
 pub fn page(s: &State, t: &Look) -> El {
@@ -49,24 +49,26 @@ pub fn page(s: &State, t: &Look) -> El {
         .pt(space::L)
         .pb(space::XL)
         .children(notices(s, t))
-        .children(part);
-    let tabs = look::tabs("Parts of your profile", t).children(TABS.map(|(tab, name)| {
-        look::tab(name, s.profile_tab == tab, t)
-            .key(format!("tab-{name}"))
-            .on_press(move |s: &mut State| s.profile_tab = tab)
-    }));
-    // Stays in place while the rest scrolls, so Save is always in reach.
-    let top = column(col().key("profile-top"))
-        .pt(space::L)
-        .gap(space::M)
-        .window_drag()
-        .child(look::page_header("Profile", save_bar(s, t), t))
         .children(
             s.profile_note
                 .as_ref()
                 .map(|e| look::notice(&icons::CIRCLE_ALERT, Tone::Bad, e, None, None, t)),
         )
-        .child(tabs);
+        .children(part);
+    let tabs = look::tabs("Parts of your profile").children(TABS.map(|(tab, name)| {
+        look::tab(name, s.profile_tab == tab, t)
+            .key(format!("tab-{name}"))
+            .on_press(move |s: &mut State| s.profile_tab = tab)
+    }));
+    // Stays in place while the rest scrolls, so Save is always in reach.
+    let top = look::top_bar("profile-top", t).child(
+        look::bar_column()
+            // The first tab's words start where the sheets under them do.
+            .pl(space::XL - space::S)
+            .child(tabs)
+            .child(rune::el().grow(1.0))
+            .children(save_bar(s, t)),
+    );
     col()
         .key("profile-page")
         .w_full()
@@ -333,23 +335,18 @@ fn keep_tag(s: &mut State, get: Field, tx: &mut Tx) {
 
 /// How the app looks, and the person's own folder.
 fn settings(s: &State, t: &Look) -> El {
-    let look_like = row()
-        .role("radiogroup")
-        .label("Appearance")
-        .gap(space::S)
-        .flex_wrap()
-        .children(
-            [
-                (chat::Theme::System, "Same as my computer"),
-                (chat::Theme::Light, "Light"),
-                (chat::Theme::Dark, "Dark"),
-            ]
-            .map(|(theme, name)| {
-                look::choice(name, s.theme == theme, t)
-                    .key(format!("theme-{name}"))
-                    .on_press(move |s: &mut State| chat::set_theme(s, theme))
-            }),
-        );
+    let look_like = look::segmented("Appearance", t).children(
+        [
+            (chat::Theme::System, "Automatic"),
+            (chat::Theme::Light, "Light"),
+            (chat::Theme::Dark, "Dark"),
+        ]
+        .map(|(theme, name)| {
+            look::segment(name, s.theme == theme, t)
+                .key(format!("theme-{name}"))
+                .on_press(move |s: &mut State| chat::set_theme(s, theme))
+        }),
+    );
     let folder = row().child(
         look::secondary("Open my folder", On::Sheet)
             .icon(&icons::FOLDER_OPEN)
@@ -361,7 +358,7 @@ fn settings(s: &State, t: &Look) -> El {
         .key("settings")
         .py(space::XS)
         .gap(0.0)
-        .child(line("Appearance", "", look_like, t))
+        .child(line("Appearance", "", row().child(look_like), t))
         .child(look::rule(t))
         .child(line(
             "Your files",
@@ -523,15 +520,13 @@ fn level(s: &State, t: &Look) -> El {
     let picked = LEVELS
         .iter()
         .position(|(_, value)| now.eq_ignore_ascii_case(value));
-    let choices = row()
-        .w_full()
-        .gap(space::S)
-        .flex_wrap()
-        .children(LEVELS.iter().enumerate().map(|(i, (label, value))| {
-            look::choice(label, picked == Some(i), t)
+    let choices = look::segmented("Level", t).children(LEVELS.iter().enumerate().map(
+        |(i, (label, value))| {
+            look::segment(label, picked == Some(i), t)
                 .key(format!("level-{value}"))
                 .on_press(move |s: &mut State| s.seniority = TextEdit::new(*value))
-        }));
+        },
+    ));
     col()
         .key("field-Level")
         .w_full()
@@ -816,7 +811,7 @@ fn logins(s: &State, t: &Look) -> Option<El> {
     }
     let list = if s.login_list.is_empty() {
         look::hint(
-            "None yet. When an application site needs an account, the assistant makes one with your email and saves it here.",
+            "None yet. When a site needs an account, the assistant makes one with your email and saves it here.",
             t,
         )
     } else {
@@ -838,9 +833,8 @@ fn logins(s: &State, t: &Look) -> Option<El> {
         .key("login-add")
         .w_full()
         .gap(4.0)
-        .child(look::words("Add a login", ty::BODY_STRONG, t.c.ink))
         .child(look::meta(
-            "For a site where you already have an account, such as linkedin.com. The assistant signs in with it when an application needs one.",
+            "For a site where you already have an account",
             t,
         ))
         .child(
@@ -855,9 +849,14 @@ fn logins(s: &State, t: &Look) -> Option<El> {
                         .build(|s: &mut State| &mut s.login_site, None, t),
                 ))
                 .child(input(
-                    look::input(&s.login_user, "Email or username", "Email or username", On::Sheet)
-                        .leading(&icons::USER_ROUND)
-                        .build(|s: &mut State| &mut s.login_user, None, t),
+                    look::input(
+                        &s.login_user,
+                        "Email or username",
+                        "Email or username",
+                        On::Sheet,
+                    )
+                    .leading(&icons::USER_ROUND)
+                    .build(|s: &mut State| &mut s.login_user, None, t),
                 ))
                 .child(input(
                     look::input(&s.login_password, "Password", "Password", On::Sheet)
@@ -876,10 +875,25 @@ fn logins(s: &State, t: &Look) -> Option<El> {
                 .as_ref()
                 .map(|e| look::status(Tone::Bad, false, &icons::CIRCLE_ALERT, e, t)),
         );
+    let typing = [&s.login_site, &s.login_user, &s.login_password]
+        .iter()
+        .any(|e| !e.text.is_empty());
+    let form = if s.login_open || typing || s.login_note.is_some() {
+        form
+    } else {
+        row().child(
+            look::secondary("Add a login", On::Sheet)
+                .icon(&icons::PLUS)
+                .small()
+                .build(t)
+                .key("login-open")
+                .on_press(|s: &mut State| s.login_open = true),
+        )
+    };
     Some(look::sheet(t).key("logins").child(look::section(
         "logins-section",
         "Job site logins",
-        Some("Accounts the assistant made for you on application sites, and any you add so it can sign in. They stay on this computer, in a Deadbolt vault only the app opens."),
+        Some("The assistant signs in with these when an application needs an account. They are kept on this computer."),
         col().w_full().gap(space::L).child(list).child(form),
         t,
     )))
@@ -1021,8 +1035,9 @@ fn save_bar(s: &State, t: &Look) -> Option<El> {
         return None;
     }
     Some(
-        look::primary("Save changes")
+        look::primary("Save")
             .build(t)
+            .self_center()
             .key("save-profile")
             .on_press(|s: &mut State| state::save_profile(s)),
     )

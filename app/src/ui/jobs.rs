@@ -94,9 +94,8 @@ fn add_bar(s: &State, t: &Look) -> El {
         chat::BarRoute::Nothing if offers_find(s) => None,
         chat::BarRoute::Nothing => Some(find_button(s, ready, t)),
     };
-    look::top_bar("add-job")
+    look::top_bar("add-job", t)
         .px(space::L)
-        .border_sides([0.0, 0.0, 1.0, 0.0], t.c.line)
         .child(
             col().key("job-url").grow(1.0).shrink().min_w(0.0).child(
                 look::input(
@@ -161,7 +160,7 @@ fn empty(s: &State, t: &Look) -> El {
             .on_press(|s: &mut State| s.setup_open = true)
     });
     let action = action.or_else(|| offers_find(s).then(|| find_button(s, true, t)));
-    look::empty_state(&icons::BRIEFCASE, title, about, action, t).pt(96.0)
+    look::empty_state(title, about, action, t).pt(96.0)
 }
 
 // ---- List ---------------------------------------------------------------------------------------
@@ -375,6 +374,12 @@ pub fn standing(s: &State, job: &Job, score: Option<&Score>) -> (Tone, &'static 
             job.status.words().into(),
         ),
         (Status::Failed, _) => (Tone::Bad, &icons::CIRCLE_ALERT, job.status.words().into()),
+        // The one status that waits for the person.
+        (Status::Filled, _) => (
+            Tone::Accent,
+            &icons::CIRCLE_CHECK,
+            job.status.words().into(),
+        ),
         (Status::New | Status::Found, _) => (Tone::Quiet, &icons::CLOCK, job.status.words().into()),
         (other, _) => (Tone::Quiet, &icons::CIRCLE_CHECK, other.words().into()),
     }
@@ -595,6 +600,7 @@ fn actions(s: &State, job: &Job, score: Option<&Score>, t: &Look) -> El {
         .gap(space::S)
         .flex_wrap()
         .children(super::documents::prepare_button(s, job, score, t))
+        .children(super::apply::send_button(s, job, t))
         .children(super::apply::apply_button(s, job, t))
         .child(
             posting
@@ -685,6 +691,18 @@ fn working(s: &State, job: &Job, run: &Run, t: &Look) -> El {
     let waiting = s.waiting(run);
     let step = s.per_job.get(&job.id).and_then(|p| p.step);
     let preparing = step.and_then(|st| crate::prepare::STEPS.iter().position(|x| *x == st));
+    if let (false, Some(at)) = (waiting, preparing) {
+        return col()
+            .key("working")
+            .role("status")
+            .w_full()
+            .gap(space::L)
+            .child(look::steps(crate::prepare::STEPS, at, t))
+            .child(look::meta(
+                "Usually one to three minutes. You can keep using the app.",
+                t,
+            ));
+    }
     let mark = if waiting {
         look::icon_dot(&icons::MESSAGE_CIRCLE_QUESTION_MARK, Tone::Accent, t)
     } else {
@@ -712,16 +730,10 @@ fn working(s: &State, job: &Job, run: &Run, t: &Look) -> El {
                         "Checking your change and making the PDFs again. It takes a few seconds.".to_owned()
                     } else if run.status == crate::apply::HANDING_OVER {
                         "Chrome shows the form. Finish anything marked for you and click Submit there, then click Continue in the bar Chrome shows.".to_owned()
-                    } else if let Some(i) = preparing {
-                        format!(
-                            "Step {} of {}. Writing and checking your CV and letter usually takes one to three minutes, plus time for any question it asks you. You can keep using the app while it works.",
-                            i + 1,
-                            crate::prepare::STEPS.len()
-                        )
                     } else if step.is_some() {
-                        "Filling in a form takes a few minutes. You can keep using the app while it works; the form shows here when it is ready.".to_owned()
+                        "It takes a few minutes. You can keep using the app; the form shows here when it is ready.".to_owned()
                     } else {
-                        "Checking a job takes a minute or two. You can keep using the app while it works; the result shows here when it is ready.".to_owned()
+                        "It takes a minute or two. You can keep using the app; the result shows here.".to_owned()
                     },
                     t,
                 )),
@@ -869,7 +881,8 @@ fn verdict(s: &State, score: &Score, t: &Look) -> Vec<El> {
             (_, 0) => format!("You have {have} of the {all} things they ask for"),
             _ => format!("You have {have} of the {all} things they ask for, and part of {partly}"),
         };
-        let rows = col().w_full().children(
+        // Their words line up with the title; the hover fill reaches out either side.
+        let rows = col().mx(-space::S).children(
             score
                 .requirements
                 .iter()
@@ -960,7 +973,6 @@ fn requirement(i: usize, r: &Requirement, open: bool, t: &Look) -> El {
         .focusable(true)
         .focus_ring(2.0, 0.0, t.c.accent)
         .w_full()
-        .mx(-space::S)
         .px(space::S)
         .radius(look::radius::CONTROL)
         .fill(t.c.well.alpha(0.0))
@@ -996,9 +1008,8 @@ fn find_lines(s: &State, t: &Look) -> Vec<El> {
         let words = match n {
             0 => "No new jobs this time. We look again tomorrow.".to_owned(),
             1 => "Found 1 new job.".to_owned(),
-            n => format!(
-                "Found {n} new jobs. The newest five are checked for you; press Check this job on the others."
-            ),
+            2..=5 => format!("Found {n} new jobs."),
+            n => format!("Found {n} new jobs. The newest five are checked for you."),
         };
         out.push(
             look::status(Tone::Good, false, &icons::CIRCLE_CHECK, &words, t).key("find-found"),
@@ -1006,20 +1017,39 @@ fn find_lines(s: &State, t: &Look) -> Vec<El> {
     }
     for (i, note) in s.find_notes.iter().enumerate() {
         out.push(
-            look::with_icon(
-                &icons::TRIANGLE_ALERT,
-                note.clone(),
-                ty::META,
-                t.c.ink_2,
-                t.c.caution.fg,
-            )
-            .key(format!("find-note-{i}")),
+            // It wraps: the end often says what to do.
+            row()
+                .w_full()
+                .gap(6.0)
+                .items_start()
+                .child(
+                    look::glyph(&icons::TRIANGLE_ALERT, look::ICON_SMALL, t.c.caution.fg).mt(2.0),
+                )
+                .child(look::meta(note.clone(), t).shrink())
+                .key(format!("find-note-{i}")),
         );
     }
     if out.is_empty() {
         return out;
     }
-    vec![col().key("find-lines").w_full().gap(6.0).children(out)]
+    let lines = col().grow(1.0).shrink().min_w(0.0).gap(6.0).children(out);
+    let close = (!s.finding).then(|| {
+        look::icon_button(&icons::X, "Dismiss", look::IconKind::Plain, t)
+            .key("find-dismiss")
+            .on_press(|s: &mut State| {
+                s.find_found = None;
+                s.find_notes.clear();
+            })
+    });
+    vec![
+        row()
+            .key("find-lines")
+            .w_full()
+            .gap(space::M)
+            .items_start()
+            .child(lines)
+            .children(close),
+    ]
 }
 
 /// Under the header: the status menu when open, and the confirm sheet before deleting.

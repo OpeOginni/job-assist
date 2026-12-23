@@ -288,24 +288,28 @@ impl Tone {
     }
 }
 
-/// A sheet's soft two-layer shadow in light mode; in dark, a hairline does the job.
+/// A raised edge: a hairline, and in light mode a tight shadow under it.
 fn lift(e: El, t: &Look, strength: f32) -> El {
+    let e = e.border(1.0, t.c.line);
     if t.dark {
-        e.border(1.0, t.c.line)
-    } else {
-        e.box_shadow(Shadow {
-            y: 1.0,
-            blur: 2.0,
-            color: t.c.shade.alpha(0.05 * strength),
-            ..Shadow::default()
-        })
-        .box_shadow(Shadow {
-            y: 6.0,
-            blur: 20.0,
-            color: t.c.shade.alpha(0.05 * strength),
-            ..Shadow::default()
-        })
+        return e;
     }
+    e.box_shadow(Shadow {
+        y: 1.0,
+        blur: 2.0,
+        color: t.c.shade.alpha(0.05 * strength),
+        ..Shadow::default()
+    })
+}
+
+/// What floats over the screen casts a real shadow.
+fn float(e: El, t: &Look) -> El {
+    lift(e, t, 1.0).box_shadow(Shadow {
+        y: 8.0,
+        blur: 24.0,
+        color: t.c.shade.alpha(if t.dark { 0.4 } else { 0.12 }),
+        ..Shadow::default()
+    })
 }
 
 // ---- Text ---------------------------------------------------------------------------------------
@@ -902,16 +906,14 @@ pub fn answer_row(n: usize, label: &str, picked: bool, t: &Look) -> El {
 
 /// A small menu that opens from a button: a narrow sheet of [`menu_item`] rows.
 pub fn menu(w: f32, t: &Look) -> El {
-    lift(
+    float(
         col()
             .w(w)
             .radius(radius::CONTROL + 4.0)
             .fill(t.c.sheet)
-            .border(1.0, t.c.line)
             .padding(space::XS)
             .gap(2.0),
         t,
-        1.0,
     )
 }
 
@@ -1177,55 +1179,145 @@ pub fn need_count(n: usize, t: &Look) -> El {
         )
 }
 
-/// The bar across the top of a screen. It stays put while the screen scrolls under it, and
+/// The bar across the top of every screen. It stays put while the screen scrolls under it, and
 /// moves the window when dragged.
-pub fn top_bar(key: &str) -> El {
+pub fn top_bar(key: &str, t: &Look) -> El {
     row()
         .key(key.to_owned())
         .w_full()
         .h(TOP_BAR_H)
         .gap(space::S)
         .center_y()
+        .justify_center()
+        .border_sides([0.0, 0.0, 1.0, 0.0], t.c.line)
         .window_drag()
 }
 
-/// Tabs inside one screen: words on a hairline, the open one underlined in cobalt. Fill it with
-/// [`tab`].
-pub fn tabs(label: &str, t: &Look) -> El {
+/// What a [`top_bar`] holds over a screen that is one reading column, in line with the column.
+pub fn bar_column() -> El {
+    row()
+        .w_full()
+        .h_full()
+        .max_w(READ_W)
+        .px(space::XL)
+        .gap(space::S)
+        .center_y()
+}
+
+/// Tabs for the parts of one screen, filling a [`top_bar`]: the open one is underlined in cobalt
+/// on the bar's own hairline. Fill it with [`tab`].
+pub fn tabs(label: &str) -> El {
     row()
         .role("tablist")
         .label(label.to_owned())
-        .w_full()
+        .h_full()
         .gap(space::XS)
-        .border_sides([0.0, 0.0, 1.0, 0.0], t.c.line)
+        .items_center()
 }
 
 pub fn tab(label: &str, open: bool, t: &Look) -> El {
     let c = &t.c;
-    col()
+    row()
         .role("tab")
         .label(label.to_owned())
         .checked(open)
         .focusable(true)
         .focus_ring(2.0, 0.0, c.accent)
-        .radius(radius::CONTROL)
-        .hover_fill(if open { c.well.alpha(0.0) } else { c.well })
-        .fill(c.well.alpha(0.0))
-        .px(space::S)
-        .pt(space::S)
-        .gap(space::S)
+        .h(TOP_BAR_H)
         .items_center()
+        .child(
+            row()
+                .h(CONTROL_H_SMALL)
+                .px(space::S)
+                .center_y()
+                .radius(radius::CONTROL)
+                .fill(c.well.alpha(0.0))
+                .hover_fill(if open { c.well.alpha(0.0) } else { c.well })
+                .child(
+                    text(label.to_owned())
+                        .font(ty::LABEL)
+                        .color(if open { c.ink } else { c.ink_2 })
+                        .single_line(),
+                ),
+        )
+        .children(open.then(|| {
+            el().absolute(0.0, TOP_BAR_H - 2.0)
+                .w_full()
+                .px(space::S)
+                .child(el().w_full().h(2.0).fill(c.accent))
+        }))
+}
+
+/// A switch between a few views or settings, one always on: a well with the one in use raised.
+/// Fill it with [`segment`]. An answer the person has yet to give is a [`choice`].
+pub fn segmented(label: &str, t: &Look) -> El {
+    row()
+        .role("radiogroup")
+        .label(label.to_owned())
+        .self_start()
+        .padding(2.0)
+        .gap(2.0)
+        .flex_wrap()
+        .radius(radius::CONTROL)
+        .fill(t.c.well)
+}
+
+pub fn segment(label: &str, on: bool, t: &Look) -> El {
+    let c = &t.c;
+    let e = row()
+        .role("radio")
+        .label(label.to_owned())
+        .checked(on)
+        .focusable(true)
+        .focus_ring(2.0, 0.0, c.accent)
+        .h(CONTROL_H_SMALL)
+        .px(space::M)
+        .center_y()
+        .radius(radius::CONTROL - 2.0)
         .child(
             text(label.to_owned())
                 .font(ty::LABEL)
-                .color(if open { c.ink } else { c.ink_2 })
+                .color(if on { c.ink } else { c.ink_2 })
                 .single_line(),
-        )
-        .child(
-            el().w_full()
-                .h(2.0)
-                .fill(if open { c.accent } else { c.accent.alpha(0.0) }),
-        )
+        );
+    if on {
+        lift(e.fill(if t.dark { c.line_strong } else { c.sheet }), t, 1.0)
+    } else {
+        e.border(1.0, c.well.alpha(0.0))
+            .fill(c.well.alpha(0.0))
+            .hover_fill(c.well_press)
+    }
+}
+
+/// Work in a few known steps: ticks for what is over, a spinner on the one going on, and the
+/// rest quiet.
+pub fn steps(steps: &[&str], at: usize, t: &Look) -> El {
+    col()
+        .w_full()
+        .gap(space::M)
+        .children(steps.iter().enumerate().map(|(i, step)| {
+            let (mark, style, color) = match i.cmp(&at) {
+                std::cmp::Ordering::Less => (
+                    glyph(&icons::CHECK, ICON_SMALL, t.c.good.fg),
+                    ty::BODY,
+                    t.c.ink_2,
+                ),
+                std::cmp::Ordering::Equal => {
+                    (spinner(ICON_SMALL, t.c.accent, t), ty::BODY_STRONG, t.c.ink)
+                }
+                std::cmp::Ordering::Greater => (
+                    el().size(6.0, 6.0).radius(3.0).fill(t.c.line_strong),
+                    ty::BODY,
+                    t.c.hint,
+                ),
+            };
+            row()
+                .w_full()
+                .gap(10.0)
+                .center_y()
+                .child(el().size(ICON, ICON).center().child(mark))
+                .child(line(*step, style, color))
+        }))
 }
 
 /// One thing in a list the person keeps (a role, a place). `remove` is the × at its end, from
@@ -1566,8 +1658,8 @@ pub fn provider_mark(provider: &str, size: f32, t: &Look) -> El {
     glyph(provider_icon(provider), size, t.c.ink)
 }
 
-/// What an empty screen says: an icon, what goes here, how it gets here, and the next step.
-pub fn empty_state(i: &'static Icon, title: &str, about: &str, action: Option<El>, t: &Look) -> El {
+/// What an empty screen says: what goes here, how it gets here, and the next step.
+pub fn empty_state(title: &str, about: &str, action: Option<El>, t: &Look) -> El {
     col()
         .key("empty")
         .w_full()
@@ -1576,35 +1668,9 @@ pub fn empty_state(i: &'static Icon, title: &str, about: &str, action: Option<El
         .items_center()
         .gap(space::S)
         .py(space::XL)
-        .child(
-            el().size(56.0, 56.0)
-                .radius(18.0)
-                .center()
-                .fill(t.c.sheet)
-                .child(glyph(i, ICON, t.c.ink_2))
-                .mb(space::S),
-        )
-        .child(words(title, ty::SECTION, t.c.ink).align(rune::Align::Center))
+        .child(words(title, ty::TITLE, t.c.ink).align(rune::Align::Center))
         .child(words(about, ty::BODY, t.c.ink_2).align(rune::Align::Center))
         .children(action.map(|a| a.self_center().mt(space::M)))
-}
-
-/// A screen's title, and its actions on the right.
-pub fn page_header(title: &str, actions: Option<El>, t: &Look) -> El {
-    row()
-        .key("page-header")
-        .w_full()
-        .min_h(CONTROL_H)
-        .gap(space::L)
-        .center_y()
-        .child(
-            words(title, ty::TITLE, t.c.ink)
-                .role("heading")
-                .level(1)
-                .grow(1.0)
-                .shrink(),
-        )
-        .children(actions)
 }
 
 /// A section: a title, an optional line saying what it is for, then its content. Separated

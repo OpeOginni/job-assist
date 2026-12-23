@@ -95,16 +95,16 @@ fn header(s: &State, t: &Look) -> El {
             .self_center()
             .on_press(|s: &mut State| s.confirm_new_chat = true)
     });
-    look::top_bar("assistant-header")
-        .px(space::XL)
-        .border_sides([0.0, 0.0, 1.0, 0.0], t.c.line)
-        .child(
-            look::line("Assistant", ty::SECTION, t.c.ink)
-                .role("heading")
-                .level(1)
-                .grow(1.0),
-        )
-        .children(new_chat)
+    look::top_bar("assistant-header", t).child(
+        look::bar_column()
+            .child(
+                look::line("Assistant", ty::SECTION, t.c.ink)
+                    .role("heading")
+                    .level(1)
+                    .grow(1.0),
+            )
+            .children(new_chat),
+    )
 }
 
 /// Asks before "New chat", because the conversation on screen is deleted.
@@ -148,14 +148,20 @@ fn confirm_new_chat(t: &Look) -> El {
 fn empty(s: &State, t: &Look) -> El {
     let can = chat::ready(s);
     let starters = STARTERS.iter().enumerate().map(|(i, words)| {
-        let b = look::secondary(*words, On::Canvas)
-            .disabled(!can)
-            .build(t)
-            .key(format!("starter-{i}"));
+        let r = look::list_row(false, t)
+            .key(format!("starter-{i}"))
+            .role("button")
+            .label(*words)
+            .px(space::M)
+            .h(40.0)
+            .gap(space::M)
+            .center_y()
+            .child(look::line(*words, ty::BODY, t.c.ink).grow(1.0))
+            .child(look::glyph(&icons::ARROW_RIGHT, look::ICON_SMALL, t.c.hint));
         if can {
-            b.on_press(move |s: &mut State| chat::send(s, (*words).to_owned()))
+            r.on_press(move |s: &mut State| chat::send(s, (*words).to_owned()))
         } else {
-            b
+            r.opacity(0.4).aria_disabled(true)
         }
     });
     let about = match (&s.phase, s.signed_in()) {
@@ -163,9 +169,7 @@ fn empty(s: &State, t: &Look) -> El {
             "The assistant is starting up. Once it is ready, ask it anything about your search."
         }
         (Phase::Ready, false) => "Connect an AI account, then ask it anything about your search.",
-        _ => {
-            "It looks at the employers you name and on Indeed, checks each job against your CV, and brings back the best fits."
-        }
+        _ => "It searches employers' job boards and Indeed, and checks each job against your CV.",
     };
     col()
         .key("assistant-empty")
@@ -173,21 +177,18 @@ fn empty(s: &State, t: &Look) -> El {
         .items_center()
         .gap(space::L)
         .child(look::empty_state(
-            &icons::MESSAGE_SQUARE,
             "What are you looking for?",
             about,
             needs_account(s).then(|| connect_button(t)),
             t,
         ))
         .children((!needs_account(s)).then(|| {
-            row()
+            col()
                 .key("starters")
                 .w_full()
-                .max_w(560.0)
+                .max_w(420.0)
                 .self_center()
-                .gap(space::S)
-                .flex_wrap()
-                .justify_center()
+                .gap(2.0)
                 .children(starters)
         }))
 }

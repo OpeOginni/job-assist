@@ -36,8 +36,6 @@ pub fn page(s: &State, t: &Look) -> El {
         .pt(space::L)
         .pb(space::XL)
         .gap(space::L)
-        .child(look::page_header("Applications", None, t))
-        .child(search_box(s, t))
         .children(notices(s, t));
 
     if !s.search_query.text.trim().is_empty() {
@@ -46,7 +44,6 @@ pub fn page(s: &State, t: &Look) -> El {
     let groups = groups(s);
     if groups.is_empty() {
         content = content.child(look::empty_state(
-            &icons::LIST_CHECKS,
             "Nothing here yet",
             "A job shows up here once its CV and letter are ready, or when you mark it as applied in Jobs.",
             Some(look::primary("Go to jobs").icon_end(&icons::ARROW_RIGHT).build(t).on_press(|s: &mut State| s.screen = Screen::Jobs)),
@@ -62,6 +59,9 @@ pub fn page(s: &State, t: &Look) -> El {
         .w_full()
         .h_full()
         .min_h(0.0)
+        .child(
+            look::top_bar("applications-top", t).child(look::bar_column().child(search_box(s, t))),
+        )
         .child(look::scroll_area("applications-scroll", content, t))
 }
 
@@ -88,9 +88,14 @@ fn groups(s: &State) -> Vec<(String, Vec<Entry<'_>>)> {
     out
 }
 
+/// Rows whose words line up with the title over them: their hover fill reaches out either side.
+fn flush() -> El {
+    col().mx(-space::M)
+}
+
 /// A group: its title and count, then plain rows on the paper with hairlines between them.
 fn group(title: &str, jobs: &[Entry], s: &State, t: &Look) -> El {
-    let mut rows = col().w_full();
+    let mut rows = flush();
     for (i, (job, score)) in jobs.iter().enumerate() {
         if i > 0 {
             rows = rows.child(look::rule(t).mx(space::M));
@@ -103,7 +108,6 @@ fn group(title: &str, jobs: &[Entry], s: &State, t: &Look) -> El {
         .gap(space::S)
         .child(
             row()
-                .px(space::M)
                 .gap(space::S)
                 .center_y()
                 .child(
@@ -130,10 +134,13 @@ fn entry(job: &Job, score: Option<&Score>, s: &State, t: &Look) -> El {
         .last()
         .map(|h| look::short_date(&h.date))
         .or_else(|| (!job.added.is_empty()).then(|| look::short_date(&job.added)));
-    let meta = look::dotted([
-        job.company.clone(),
-        last.map(|d| format!("Updated {d}")).unwrap_or_default(),
-    ]);
+    let meta = look::dotted([job.company.clone(), job.location.clone()]);
+    // The group already says where it stands: only what the group doesn't say goes on the right.
+    let end = if s.needs_person(job) || s.run_for(&job.id).is_some() {
+        look::status(tone, busy(s, job), i, &words, t)
+    } else {
+        look::line(last.unwrap_or_default(), ty::META, t.c.hint)
+    };
     let employer = if job.company.is_empty() {
         job_name(job)
     } else {
@@ -157,7 +164,7 @@ fn entry(job: &Job, score: Option<&Score>, s: &State, t: &Look) -> El {
                 .child(look::line(job_name(job), ty::BODY_STRONG, t.c.ink).w_full())
                 .children((!meta.is_empty()).then(|| look::line(meta, ty::META, t.c.ink_2))),
         )
-        .child(look::status(tone, busy(s, job), i, &words, t).max_w(200.0))
+        .child(end.max_w(220.0))
         .on_press(move |s: &mut State| s.open_job(&id))
 }
 
@@ -199,7 +206,7 @@ fn results(s: &State, t: &Look) -> El {
         1 => "1 job matches".to_owned(),
         n => format!("{n} jobs match"),
     };
-    let mut rows = col().w_full();
+    let mut rows = flush();
     for (i, (job, hit)) in hits.into_iter().enumerate() {
         if i > 0 {
             rows = rows.child(look::rule(t).mx(space::M));
@@ -211,7 +218,7 @@ fn results(s: &State, t: &Look) -> El {
         .w_full()
         .gap(space::S)
         .child(
-            row().px(space::M).child(
+            row().child(
                 look::line(title, ty::SECTION, t.c.ink)
                     .role("heading")
                     .level(2),

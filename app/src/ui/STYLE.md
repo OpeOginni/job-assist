@@ -20,7 +20,7 @@ The app is a well-set document about your job search: warm paper, a few white sh
 - Radius: 8 controls, 12 sheets, fully round chips and choices.
 - Height: 34 controls, 28 small, 44 for a setup screen's choices, 24 chips.
 - Space: 4-point grid; gaps 8, 12, 20, 32; sheets pad 24.
-- Shadow: sheets in light mode get two soft layers (1/2 and 6/20, 5 %); in dark mode a hairline instead.
+- Shadow: raised things get a hairline, and in light mode a tight 1/2 shadow at 5 %. Only what floats (menus) casts a wide one.
 - Type (Inter): display 28/600 (setup only), title 24/600, headline 20/600 (the open job and its verdict), section 16/600, body 14/400 at 21 line height, label 13.5/520, meta 12.5.
 - Icons: Lucide, one stroke, 16 or 14. Brand marks: Simple Icons where it has them, else a lettered square.
 
@@ -37,17 +37,19 @@ The app is a well-set document about your job search: warm paper, a few white sh
 - `list_row`: rows on a surface; well on hover and while selected.
 - `icon_button(icon, label, Plain | On | Danger)`: a 28 pt square on a sheet, the well and a hairline at rest, a tooltip and accessible name from the label. `On` is the cobalt tint (pinned, menu open); `Danger` tints red on hover. Two or three at most; more go in a menu behind "More" (`menu`, `menu_action`).
 - `dotted`: facts on one line split by middots (`Moniepoint · Lagos, hybrid`), instead of an icon per fact.
-- `top_bar`: the bar across the top of Jobs and the Assistant. It stays put, text fades out as it scrolls under it, and dragging it moves the window.
-- `tabs`, `tab`: parts of one screen (Profile). Never a second sidebar.
+- `top_bar`: the bar across the top of every screen, the same height everywhere: Jobs and Applications put their search in it, Profile its tabs, the Assistant its name. `bar_column` lines it up with a reading column. It stays put, text fades out as it scrolls under it, and dragging it moves the window.
+- `tabs`, `tab`: parts of one screen (Profile), in its top bar. Never a second sidebar.
+- `segmented`, `segment`: a switch where one is always on (CV or letter, level, appearance). An answer still to give is a `choice`.
+- `steps`: work in known steps, ticked off as it goes, instead of a paragraph about waiting.
 - `tag`: one thing in a list the person keeps. Only its × (`tag_remove`) takes it out, never a click on the words. Never "separate with commas". Past 12 a list folds to 10 with "Show all"; a warning about several entries is one line, with the entries marked.
 - `file_chip`: a document going with a message, in its own icon and colour; its end is the × or, while it is read, a spinner. `drop_here`: laid over a part of the screen while files are dragged on it.
 - `composer_frame`, `answer_row`: a question from the assistant takes the composer's place, one part at a time: offered answers as rows with a number key, the person's own words under them, Next or Send. The same piece sits in a job's detail. A draft in the composer waits and comes back.
 - `pick`: one entry of a suggestion, ticked or not.
-- `rail`, `rail_item`, `rail_icon_button`: the sidebar and its items. Collapses to an icon-only rail with hover tooltips. The selected item is a raised tab (white in light, the well in dark) with a hairline. On a Mac the window's buttons are pinned at the rail's top left (`TRAFFIC_LIGHTS`) in their own band, beside the button that collapses the rail; the collapsed rail is as wide as the three buttons.
+- `rail`, `rail_item`, `rail_icon_button`: the sidebar and its items. Collapses to an icon-only rail with hover tooltips. The selected item is a raised tab (white in light, the well in dark) with a hairline. On a Mac the window's buttons are pinned at the rail's top left (`TRAFFIC_LIGHTS`) in their own band, beside the button that collapses the rail; the app's mark and name sit on one line under it, the mark alone when collapsed; the collapsed rail is as wide as the three buttons.
 - `need_count`: how many things wait for the person, a small cobalt pill.
 - `notice`: an icon in a tinted circle with words beside it. No coloured box.
 - `employer_logo` / `employer_tile`: the company's cached logo (`jobs/<id>/logo.png`) on a crisp light badge so dark marks read cleanly in dark mode, falling back to the company initial on a colour hashed from the name.
-- `brand_mark`, `app_mark`, `empty_state`, `page_header`, `section`, `tile`.
+- `brand_mark`, `app_mark`, `empty_state`, `section`, `tile`.
 
 ## Rules a change must keep
 
@@ -58,5 +60,5 @@ The app is a well-set document about your job search: warm paper, a few white sh
 5. Reading screens are one column at most 760 wide. In Jobs, the list is rows on the canvas; with no job open it fills the page, with where each stands on the right. An open job fills the right of the page: its name on top, the findings scrolling, and the next step always in reach at the foot. It says one thing once: the verdict in a word, then why.
 6. An icon always has a label or accessible name beside it, and colour is never the only signal.
 7. Brand marks only name the thing itself; never redraw a logo. Employer logos are fetched once off the UI thread and cached per job in `jobs/<id>/logo.png`; nothing is fetched while drawing.
-8. Light and dark follow the computer unless the person picks one under Profile > Accounts and settings.
-9. The people using this are not technical. One way to do a thing, one question a setup screen, one primary button in view. Detail stays folded until asked for. Every failure offers a next step they can take themselves, and nothing is deleted without asking.
+8. Light and dark follow the computer unless the person picks one under Profile > Settings.
+9. The people using this are not technical. One way to do a thing, one question a setup screen, one primary button in view. Say a thing once: a group's title is not repeated in its rows, a tab's name not in a heading. Numbers in the sidebar only count what waits for the person. Detail stays folded until asked for. Every failure offers a next step they can take themselves, and nothing is deleted without asking.

@@ -305,6 +305,8 @@ pub struct State {
     pub login_password: TextEdit,
     /// Adding a login is under way; why the last thing done with the logins failed.
     pub login_adding: bool,
+    /// The boxes for adding a login show.
+    pub login_open: bool,
     pub login_note: Option<String>,
 }
 
@@ -427,6 +429,7 @@ impl State {
             login_user: TextEdit::default(),
             login_password: TextEdit::default(),
             login_adding: false,
+            login_open: false,
             login_note: None,
             paths,
         };
