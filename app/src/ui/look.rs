@@ -626,6 +626,10 @@ impl Button {
 
 // ---- Fields -------------------------------------------------------------------------------------
 
+/// The line round a field being typed in. It sits on the field's own edge: these frames clip what
+/// they hold, and a ring outside them would be clipped away too.
+const FOCUS_W: f32 = 1.5;
+
 /// A field's frame: the well on a sheet, white with a hairline on the canvas; no border on the
 /// sheet; a cobalt ring while focused.
 fn field_frame(on: On, t: &Look) -> El {
@@ -633,7 +637,7 @@ fn field_frame(on: On, t: &Look) -> El {
     let e = col()
         .w_full()
         .radius(radius::CONTROL)
-        .focus_within_ring(2.0, 1.0, c.accent)
+        .focus_within_ring(FOCUS_W, -FOCUS_W, c.accent)
         .clip_rounded(radius::CONTROL);
     match on {
         On::Sheet => e.fill(c.well),
@@ -796,6 +800,7 @@ pub fn composer<S: 'static>(
         .on_submit(move |s: &mut S, tx: &mut Tx| submit(s, tx))
         .build(&t.kit);
     composer_frame(t)
+        .focus_within_ring(FOCUS_W, -FOCUS_W, t.c.accent)
         .children(above)
         .child(col().w_full().px(space::XS).child(area))
         .child(
@@ -819,7 +824,6 @@ pub fn composer_frame(t: &Look) -> El {
             .radius(radius::SHEET)
             .fill(c.sheet)
             .border(1.0, c.line)
-            .focus_within_ring(2.0, 1.0, c.accent)
             .clip_rounded(radius::SHEET)
             .padding(space::S)
             .gap(space::XS),
@@ -828,8 +832,21 @@ pub fn composer_frame(t: &Look) -> El {
     )
 }
 
-/// The person's own words, in the open: no well, for a frame that is a field already.
-pub fn plain_area<S: 'static>(
+/// The foot of a [`composer_frame`], on the muted fill out to the frame's edges: where the person
+/// types and moves on, set apart from what they are asked above it.
+pub fn composer_tray(t: &Look) -> El {
+    // No set width: a full one would stop short of the far edge.
+    col()
+        .mx(-space::S)
+        .mb(-space::S)
+        .padding(space::S)
+        .gap(space::S)
+        .fill(t.c.well)
+}
+
+/// A text field on a [`composer_tray`] that grows with what is typed: white with a hairline, so it
+/// looks like somewhere to type. Return sends; Shift+Return starts a new line.
+pub fn answer_area<S: 'static>(
     edit: &TextEdit,
     label: &str,
     placeholder: &str,
@@ -837,7 +854,7 @@ pub fn plain_area<S: 'static>(
     submit: Submit<S>,
     t: &Look,
 ) -> El {
-    TextArea::new(edit)
+    let area = TextArea::new(edit)
         .plain()
         .width(None)
         .auto_grow(1, 6)
@@ -845,7 +862,8 @@ pub fn plain_area<S: 'static>(
         .placeholder(placeholder.to_owned())
         .on_edit(get)
         .on_submit(move |s: &mut S, tx: &mut Tx| submit(s, tx))
-        .build(&t.kit)
+        .build(&t.kit);
+    field_frame(On::Canvas, t).padding(2.0).child(area)
 }
 
 /// One offered answer to a question: a row with a ring, and the number key that picks it.

@@ -629,7 +629,7 @@ pub(crate) fn question(q: &Question, stop: Option<El>, t: &Look) -> El {
             }))
     });
     let (edit, submit) = (form(), form());
-    let words = look::plain_area(
+    let words = look::answer_area(
         &field.own,
         &field.title,
         if field.options.is_empty() {
@@ -648,16 +648,11 @@ pub(crate) fn question(q: &Question, stop: Option<El>, t: &Look) -> El {
         Box::new(move |s: &mut State, _: &mut Tx| state::next_answer(s, &submit)),
         t,
     );
-    let words = col()
-        .key("own-answer")
-        .w_full()
-        .px(space::XS)
-        .child(words)
-        .border_sides([1.0, 0.0, 0.0, 0.0], t.c.line)
-        .pt(space::XS);
+    let words = col().key("own-answer").w_full().child(words);
     let back = (at > 0).then(|| {
         let form = form();
-        look::secondary("Back", On::Sheet)
+        // White, as it sits on the tray.
+        look::secondary("Back", On::Canvas)
             .small()
             .build(t)
             .key("answer-back")
@@ -690,7 +685,7 @@ pub(crate) fn question(q: &Question, stop: Option<El>, t: &Look) -> El {
                 t.c.hint,
             )
             .grow(1.0)
-            .pl(space::XS),
+            .pl(space::S),
         )
         .children(stop)
         .child(go);
@@ -708,8 +703,7 @@ pub(crate) fn question(q: &Question, stop: Option<El>, t: &Look) -> El {
                 .level(2),
         ))
         .children(options)
-        .child(words)
-        .child(foot);
+        .child(look::composer_tray(t).child(words).child(foot));
     look::composer_frame(t).child(body.pt(space::XS))
 }
 
