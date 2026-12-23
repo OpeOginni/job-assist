@@ -98,6 +98,11 @@ const onHosts = (url, hosts, secure) => {
   }
 }
 
+// Sites that restrict people's accounts for automated browsing: never opened while looking for jobs, nor fetched.
+const NEVER = ["linkedin.com", "lnkd.in", "licdn.com"]
+const neverOpened = (url) => onHosts(url, NEVER, false)
+const LEAVE_CLOSED = "LinkedIn stays closed: it restricts people's accounts for this. Find the same job on the employer's own site."
+
 // An https address on the open internet: not this computer, a local network or a bare IP address.
 const isPublic = (url) => {
   try {
@@ -234,14 +239,16 @@ export default {
     // Whether a looking session may read a tab: one it opened, or one on its hosts. Any other tab is the person's own
     // (mail, bank).
     const maySee = async (tab, hosts, sessionID) => {
-      if (opened.get(sessionID)?.has(String(tab))) return true
       const url = await tabUrl(tab)
+      if (neverOpened(url)) return false
+      if (opened.get(sessionID)?.has(String(tab))) return true
       return url === "about:blank" || (url !== null && onHosts(url, hosts, true))
     }
 
     // Looking at job sites: reading and clicking through results, starting on the session's hosts.
     const decideFind = async (tool, input, hosts, sessionID) => {
-      const where = `Start from ${hosts.join(" or ")}, and reach other sites by a link on the page or in your web search results.`
+      const where = `Start from ${hosts.join(" or ") || "web search"}, and reach other sites by a link on the page or in your web search results.`
+      if (input.url !== undefined && neverOpened(input.url)) return LEAVE_CLOSED
       const ours = (tab) => maySee(tab, hosts, sessionID)
       const notOurs = `This tab is not on a job site you may use. Use the tab you opened. ${where}`
       switch (tool) {
@@ -283,6 +290,7 @@ export default {
           if (!el) return "Could not check what this click would do."
           if (!(await ours(input.tab)) || !isPublic(el.url)) return notOurs
           if (typeof el.href === "string" && el.href !== "" && !isPublic(el.href)) return `This link cannot be opened (${el.href.slice(0, 100)}).`
+          if (neverOpened(el.href)) return LEAVE_CLOSED
           if (declinesCookies(el)) return true
           if (isSend(el)) return `This click could send something ("${el.text}"). Looking for jobs only reads.`
           if (el.inForm) return "Forms stay untouched while looking for jobs. Open search results by their address."
@@ -296,7 +304,7 @@ export default {
     const decide = async (tool, input, session, call) => {
       const meta = session?.metadata
       const jobID = meta?.jobID
-      if (jobID === undefined && meta?.kind === "find" && Array.isArray(meta.hosts) && meta.hosts.length > 0) return decideFind(tool, input, meta.hosts, call.sessionID)
+      if (jobID === undefined && meta?.kind === "find" && Array.isArray(meta.hosts)) return decideFind(tool, input, meta.hosts, call.sessionID)
       if (!jobIdOk(jobID) || typeof meta.applyUrl !== "string")
         return "The browser is only available in an application session started by the app."
       let site
@@ -492,6 +500,7 @@ export default {
         if (verdict !== true) throw new Error(`Refused by the app: ${verdict}`)
         return
       }
+      if (event.tool === "webfetch" && neverOpened(event.input?.url)) throw new Error(`Refused by the app: ${LEAVE_CLOSED}`)
       if (!event.tool.startsWith("browse_")) return
       const tool = event.tool.slice("browse_".length)
       const input = event.input && typeof event.input === "object" ? event.input : (event.input = {})

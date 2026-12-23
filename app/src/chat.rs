@@ -361,8 +361,8 @@ fn text_of(v: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// Shown before a search of LinkedIn, which only happens when the person asks for it.
-const LINKEDIN_WARNING: &str = "LinkedIn doesn't allow apps to search it for you, and it can restrict your account. The search stops if LinkedIn asks for a check. Press Stop if you would rather look there yourself.";
+/// Shown before a search of Indeed, which only happens when the person asks for it.
+const INDEED_WARNING: &str = "Indeed doesn't allow apps to search it for you, and it can limit your account. The search stops if Indeed asks for a check. Press Stop if you would rather look there yourself.";
 
 /// How many job sites one search visits.
 const MAX_SITES: usize = 5;
@@ -669,8 +669,8 @@ pub fn send(s: &mut State, text: String) {
             }),
             Ok(turn) => {
                 let made = files::changed(&paths, &before);
-                let warn = matches!(&turn.action, Action::Search(q) if q.on_linkedin())
-                    .then(|| LINKEDIN_WARNING.to_owned());
+                let warn = matches!(&turn.action, Action::Search(q) if q.on_indeed())
+                    .then(|| INDEED_WARNING.to_owned());
                 tell(&handle, &client, move |s| {
                     s.chat_session = Some(turn.session);
                     // The reply replaces what streamed in while it was written.
@@ -965,7 +965,7 @@ fn act(
             let q = with_profile(q, &paths.load_profile());
             if q.companies.is_empty() && !q.use_sites {
                 tell(handle, client, |s| {
-                    s.chat_say(ChatMessage::assistant("Name a few companies, or ask me to look on Indeed, so I know where to look."));
+                    s.chat_say(ChatMessage::assistant("Name a few companies, or say what kind of work you want, so I know where to look."));
                     finish(s);
                 });
                 return;
@@ -1954,17 +1954,17 @@ mod tests {
     }
 
     #[test]
-    fn a_search_on_linkedin_warns_first() {
+    fn a_search_on_indeed_warns_first() {
         let on = |action: &str| {
             let file = format!(r#"{{"reply":"x","action":{action}}}"#);
             let (_, action) = parse_action(Some(&file), "");
-            matches!(action, Action::Search(q) if q.on_linkedin())
+            matches!(action, Action::Search(q) if q.on_indeed())
         };
-        assert!(on(r#"{"kind":"search","sites":["linkedin.com"]}"#));
+        assert!(on(r#"{"kind":"search","sites":["indeed.com"]}"#));
         assert!(on(
-            r#"{"kind":"search","missions":[{"brief":"Remote.","sites":["google.com","LinkedIn"]}]}"#
+            r#"{"kind":"search","missions":[{"brief":"Remote.","sites":["google.com","Indeed"]}]}"#
         ));
-        assert!(!on(r#"{"kind":"search","sites":["indeed.com"]}"#));
+        assert!(!on(r#"{"kind":"search","sites":["linkedin.com"]}"#));
         assert!(!on(r#"{"kind":"search"}"#));
     }
 

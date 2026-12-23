@@ -225,7 +225,7 @@ pub const SCENES: &[Scene] = &[
     ("assistant-busy-typing", |s| {
         with_chat(s);
         s.chat_messages.truncate(1);
-        s.chat_progress = "Looking on Indeed".into();
+        s.chat_progress = "Looking on employers' own sites".into();
         s.chat_input = TextEdit::new("Actually, only remote ones");
     }),
     ("assistant-stopped", |s| {
@@ -591,7 +591,7 @@ pub const SCENES: &[Scene] = &[
         s.find_found = Some(3);
         s.find_notes = vec![
             "We can't follow Acme Analytics yet. You can still paste links to its jobs.".into(),
-            "LinkedIn needs you: the page asked you to sign in. Open it in Chrome and sort that out (sign in if it asks), then ask again.".into(),
+            "Reed needs you: the page asked you to sign in. Open it in Chrome and sort that out (sign in if it asks), then ask again.".into(),
         ];
         s.status_menu = Some("w1".into());
     }),
@@ -887,7 +887,7 @@ pub const SCENES: &[Scene] = &[
         with_chat(s);
         s.chat_progress = "Looking at Wise's jobs".into();
         s.chat_stream =
-            "I'll look for remote SQL roles in London on the boards you follow and on LinkedIn"
+            "I'll look for remote SQL roles in London at the employers you follow and at others hiring there"
                 .into();
     }),
     ("assistant-files", |s| {
@@ -1031,12 +1031,12 @@ fn with_chat(s: &mut State) {
     s.screen = Screen::Assistant;
     s.chat_messages = vec![
         ChatMessage::user("Find the best 3 data analyst jobs at Stripe, Monzo or Acme Analytics"),
-        ChatMessage::assistant("Looking for up to 3 data analyst jobs at Stripe, Monzo and Acme Analytics, and on LinkedIn and Indeed."),
+        ChatMessage::assistant("Looking for up to 3 data analyst jobs at Stripe, Monzo and Acme Analytics, and at who else is hiring there."),
         ChatMessage {
             job_ids: vec!["g1".into(), "m1".into(), "1c818c07a6".into()],
             notes: vec![
                 "We can't search Acme Analytics's jobs yet. You can still paste links to them.".into(),
-                "LinkedIn needs you: the page asked you to sign in. Open it in Chrome and sort that out (sign in if it asks), then ask again.".into(),
+                "Reed needs you: the page asked you to sign in. Open it in Chrome and sort that out (sign in if it asks), then ask again.".into(),
             ],
             ..ChatMessage::assistant("Here are the best 3 I found, best fit first.")
         },

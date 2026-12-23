@@ -402,15 +402,9 @@ impl Work {
     fn fill(&self) -> Outcome {
         connected()?;
         let job = self.paths.load_job(&self.id).map_err(|_| gone())?;
-        let address = if job.apply_url.trim().is_empty() {
-            &job.url
-        } else {
-            &job.apply_url
-        };
-        let Some(url) = crate::state::job_url(address) else {
-            return Err(("This job has no link to an application form.".into(), false));
-        };
         let fail = |e: String| (e, false);
+        let url = crate::find::application_address(&self.client, &self.model, &self.paths, &job)
+            .map_err(fail)?;
         let session = self
             .client
             .create_session_as(

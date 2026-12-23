@@ -1186,6 +1186,15 @@ pub(crate) fn run_score(
     on_session: impl Fn(&str),
 ) -> Result<Score, String> {
     let _ = std::fs::remove_file(paths.job_dir(job_id).join("score.json"));
+    let job = paths.load_job(job_id)?;
+    if job.description.trim().is_empty() && find::never_opened(&job.url) {
+        let score = Score {
+            error: Some(find::LINKEDIN_POSTING.into()),
+            ..Score::default()
+        };
+        store::write_json(&paths.job_dir(job_id).join("score.json"), &score)?;
+        return Ok(score);
+    }
     let mut request = score_prompt(paths, job_id)?;
     let session = client.create_session(
         &format!("Score {job_id}"),
@@ -2345,7 +2354,7 @@ pub fn set_status(s: &mut State, job_id: &str, status: Status) {
 }
 
 /// Real runs of finding and importing. The job-site one is gentle: one search and at most two
-/// postings on the site named in `JSA_SITE` (`indeed`, `linkedin`, or the https link of any site's
+/// postings on the site named in `JSA_SITE` (`web`, `indeed`, `linkedin`, or the https link of any site's
 /// results page), through the app's own function. Run by hand:
 /// `JSA_DATA_DIR=<scratch> JSA_MODEL=<cheap model> JSA_VARIANT=low JSA_SHARED_LOGIN=1
 /// JSA_SITE=indeed cargo test -p job-search-assistant real_sites -- --ignored --nocapture`
@@ -2369,8 +2378,8 @@ mod real_find {
     #[test]
     #[ignore = "searches a real job site in the developer's browser and spends model tokens"]
     fn real_sites() {
-        let site =
-            std::env::var("JSA_SITE").expect("JSA_SITE=indeed, linkedin or a results page link");
+        let site = std::env::var("JSA_SITE")
+            .expect("JSA_SITE=web, indeed, linkedin or a results page link");
         let (_server, client, model, paths) = setup();
         let profile = paths.load_profile();
         let mut known = find::Known::load(&paths);
@@ -2380,6 +2389,9 @@ mod real_find {
                 brief,
                 sites: vec![site.clone()],
             }],
+            Err(_) if site == "web" => {
+                find::usual_missions(&profile, &profile.all_titles(), &profile.locations)
+            }
             Err(_) => find::site_missions(std::slice::from_ref(&site)),
         };
         let (jobs, notes, _) = find::from_sites(
@@ -2389,7 +2401,8 @@ mod real_find {
             &profile,
             &missions,
             &mut known,
-            "Run one search only and open at most two postings.",
+            &std::env::var("JSA_EXTRA")
+                .unwrap_or_else(|_| "Run one search only and open at most two postings.".into()),
             None,
             &|p| println!("{p}"),
         );
@@ -2481,5 +2494,15 @@ mod real_find {
             job.description.len()
         );
         assert!(!job.company.is_empty() && !job.title.is_empty() && job.description.len() > 200);
+        // A job from LinkedIn is applied for at the employer.
+        if find::never_opened(&job.url) {
+            let job = Job {
+                apply_url: String::new(),
+                ..job
+            };
+            let address = find::application_address(&client, &model, &paths, &job).unwrap();
+            println!("apply at {address}");
+            assert!(!find::only_when_asked(&address));
+        }
     }
 }
