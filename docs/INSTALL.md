@@ -58,7 +58,8 @@ AI account and Chrome connection are kept.
 A new version may upgrade the app's own files, and an older version may not be able to open them
 afterwards. Before you update, quit the app and copy these two folders somewhere safe:
 
-- **Jb Assist** in your home folder: your CV, letters and job list.
+- **Jb Assist** in your home folder: your CV, letters and job list. On older installations this
+  folder may be called **Job Search Assistant**. Use **Profile > Open my folder** to check before quitting.
 - **JobSearchAssistant**: the app's settings, sign-in and conversations.
   - **Mac:** in Finder, choose **Go > Go to Folder** and enter `~/Library/Application Support`.
   - **Windows:** paste `%APPDATA%` into the File Explorer address bar.

@@ -363,6 +363,19 @@ impl Paths {
         read_json(&self.data.join("answers.json")).unwrap_or_default()
     }
 
+    fn last_answer(&self, answers: &[Answer]) -> Result<u64, String> {
+        let file = self.app_file("last-answer.json");
+        let saved: u64 = if file.try_exists().map_err(|e| e.to_string())? {
+            read_json(&file)?
+        } else {
+            0
+        };
+        Ok(answers
+            .iter()
+            .filter_map(|a| a.id.strip_prefix('a')?.parse().ok())
+            .fold(saved, u64::max))
+    }
+
     /// Keeps an answer. A file that cannot be read is an error, never an empty list, so a bad
     /// read cannot wipe the answers. The same answer to the same question for the same job is
     /// kept once.
@@ -381,14 +394,10 @@ impl Paths {
         {
             return Ok(None);
         }
-        let next = answers
-            .iter()
-            .filter_map(|a| a.id.strip_prefix('a')?.parse::<u64>().ok())
-            .max()
-            .unwrap_or(0)
-            // A deleted answer's id is never given to another: a CV may still name it as a source.
-            .max(read_json(&self.app_file("last-answer.json")).unwrap_or(0))
-            + 1;
+        let next = self
+            .last_answer(&answers)?
+            .checked_add(1)
+            .ok_or("No more answer IDs available.")?;
         write_json(&self.app_file("last-answer.json"), &next)?;
         let id = format!("a{next}");
         answers.push(Answer {
@@ -412,7 +421,14 @@ impl Paths {
                 let answer = answers.iter_mut().find(|a| a.id == id);
                 answer.ok_or("That answer was deleted.")?.answer = words.to_owned();
             }
-            None => answers.retain(|a| a.id != id),
+            None => {
+                // Older installs have no counter, and a CV may still cite the deleted ID.
+                write_json(
+                    &self.app_file("last-answer.json"),
+                    &self.last_answer(&answers)?,
+                )?;
+                answers.retain(|a| a.id != id);
+            }
         }
         write_json(&path, &answers)
     }
@@ -468,23 +484,31 @@ impl Paths {
         }
         let old = job.id.clone();
         let new = self.new_job_id(&job.company, &job.title);
-        std::fs::rename(self.job_dir(&old), self.job_dir(&new)).map_err(|e| e.to_string())?;
-        job.id = new.clone();
-        self.save_job(job)?;
-        // Answers given while scoring point at the job they were given for.
         let _guard = lock(&ANSWERS_LOCK);
         let mut answers: Vec<Answer> = read_list(&self.data.join("answers.json"))?;
-        if answers
-            .iter()
-            .any(|a| a.job_id.as_deref() == Some(old.as_str()))
-        {
-            for answer in answers
-                .iter_mut()
-                .filter(|a| a.job_id.as_deref() == Some(old.as_str()))
-            {
-                answer.job_id = Some(new.clone());
-            }
-            write_json(&self.data.join("answers.json"), &answers)?;
+        let _jobs = lock(&JOB_LOCK);
+        std::fs::rename(self.job_dir(&old), self.job_dir(&new)).map_err(|e| e.to_string())?;
+        job.id = new.clone();
+        let result =
+            write_json_in_place(&self.job_dir(&new).join("job.json"), job).and_then(|_| {
+                let mut changed = false;
+                for answer in answers
+                    .iter_mut()
+                    .filter(|a| a.job_id.as_deref() == Some(old.as_str()))
+                {
+                    answer.job_id = Some(new.clone());
+                    changed = true;
+                }
+                if changed {
+                    write_json(&self.data.join("answers.json"), &answers)?;
+                }
+                Ok(())
+            });
+        if let Err(e) = result {
+            std::fs::rename(self.job_dir(&new), self.job_dir(&old))
+                .map_err(|err| format!("{e}. Could not restore {old}: {err}"))?;
+            job.id = old;
+            return Err(e);
         }
         Ok(Some(new))
     }
@@ -910,6 +934,13 @@ mod tests {
         );
         job.company = "Acme".into();
         job.title = "Data Analyst".into();
+        let file = paths.data.join("answers.json");
+        let answers = std::fs::read(&file).unwrap();
+        std::fs::write(&file, "[").unwrap();
+        assert!(paths.rename_job(&mut job).is_err());
+        assert_eq!(job.id, id);
+        assert!(paths.load_job(&id).is_ok());
+        std::fs::write(&file, answers).unwrap();
         let new = paths.rename_job(&mut job).unwrap().unwrap();
         assert!(new.starts_with("Acme-Data-Analyst-"), "{new}");
         assert!(!paths.job_dir(&id).exists());
@@ -1195,6 +1226,13 @@ mod tests {
                 .map(|a| (a.id.as_str(), a.answer.as_str()))
                 .collect::<Vec<_>>(),
             [("a3", "Yes, daily"), ("a4", "No")]
+        );
+
+        std::fs::remove_file(paths.app_file("last-answer.json")).unwrap();
+        paths.change_answer("a4", None).unwrap();
+        assert_eq!(
+            paths.add_answer("New?", "Yes", None).unwrap().as_deref(),
+            Some("a5")
         );
 
         // A file that cannot be read is an error and stays as it is.

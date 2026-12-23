@@ -616,7 +616,7 @@ fn tell(handle: &AppHandle<State>, client: &Client, f: impl FnOnce(&mut State) +
 /// The person sent a message. One still being answered is stopped first.
 pub fn send(s: &mut State, text: String) {
     let text = text.trim().to_owned();
-    if text.is_empty() && s.chat_files.is_empty() {
+    if !files::attaching(s).is_empty() || (text.is_empty() && s.chat_files.is_empty()) {
         return;
     }
     stop(s);
@@ -1272,7 +1272,7 @@ pub fn bar_route(text: &str) -> BarRoute {
 /// Whether the assistant can take a message now: the engine is up, the person is signed in, and
 /// it is not answering another.
 pub fn ready(s: &State) -> bool {
-    connected(s) && !s.chat_busy
+    connected(s) && !s.chat_busy && files::attaching(s).is_empty()
 }
 
 /// Whether the assistant can take a message, if only by stopping the one it is on.

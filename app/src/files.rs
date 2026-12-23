@@ -407,6 +407,8 @@ mod tests {
         assert!(attaching(&s).is_empty(), "not for the message");
         add_all(&mut s, vec!["/x/certificate.pdf".into()], true);
         assert_eq!(attaching(&s), ["certificate.pdf"]);
+        crate::chat::send(&mut s, "Check this".into());
+        assert!(s.chat_messages.is_empty());
     }
 
     #[test]
