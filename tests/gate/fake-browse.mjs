@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// A stand-in for `browse eval --json '{...}'` for gate.test.mjs: runs the gate's own page script against small fake
-// pages described in the file named by FAKE_BROWSE_PAGES.
+// A stand-in for `browse eval`, `fill` and `tabs`, each with `--json '{...}'`, for gate.test.mjs: runs the gate's own
+// page script against small fake pages described in the file named by FAKE_BROWSE_PAGES.
 //
 // Pages: { "<tab>": { url, text, elements: { "<ref>": { tag, text, attrs, form, anchor: { href }, control: <element> } }, ids: { "<id>": text } } }
 // `control` is the element a label clicks.
@@ -8,7 +8,7 @@
 import { appendFileSync, readFileSync } from "node:fs"
 
 const [command, flag, json] = process.argv.slice(2)
-if (!["eval", "fill"].includes(command) || flag !== "--json") process.exit(2)
+if (!["eval", "fill", "tabs"].includes(command) || flag !== "--json") process.exit(2)
 const args = JSON.parse(json)
 // `fill` only records what it was asked to type, in the file named by FAKE_BROWSE_FILLS.
 if (command === "fill") {
@@ -17,7 +17,16 @@ if (command === "fill") {
   process.exit(0)
 }
 const pages = JSON.parse(readFileSync(process.env.FAKE_BROWSE_PAGES, "utf8"))
+// `covered`: another extension's popup is over the page, so only the tab list still answers.
+if (command === "tabs") {
+  console.log(JSON.stringify({ tabs: Object.entries(pages).filter(([, p]) => p.covered).map(([tab, p]) => ({ tab: Number(tab), url: p.url })) }))
+  process.exit(0)
+}
 const page = pages[String(args.tab)]
+if (page?.covered) {
+  console.error("Another extension's popup is covering the page")
+  process.exit(1)
+}
 if (!page) {
   console.error("no such tab")
   process.exit(1)

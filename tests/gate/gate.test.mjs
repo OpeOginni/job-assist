@@ -107,6 +107,9 @@ const PAGES = {
   6: { url: APPLY.replace("://", "://www."), elements: {} },
   7: { url: "https://other.example/apply", elements: {} },
   4: { url: APPLY.replace("https:", "http:"), elements: {} },
+  // A password manager's popup covers the page: on the application's site, and on the person's own tab.
+  14: { url: APPLY, covered: true, elements: { next: { tag: "button", text: "Next", attrs: { type: "submit" }, form: true } } },
+  15: { url: "https://mail.google.com/mail/u/0/#inbox", covered: true, elements: {} },
 }
 
 const dir = mkdtempSync(join(tmpdir(), "jsa-gate-"))
@@ -297,6 +300,15 @@ test("applying stays in tabs on the application's site", async () => {
   assert.equal(await apply("status", {}), true)
 })
 
+test("a popup over the page can be dismissed, and nothing is clicked behind it", async () => {
+  const apply = (tool, input) => verdict(tool, input, "applyA")
+  // Browse itself says the popup is there, so the look is let through.
+  assert.equal(await apply("snapshot", { tab: 14 }), true)
+  assert.equal(await apply("press", { tab: 14, key: "Escape" }), true)
+  assert.match(await apply("click", { tab: 14, ref: "next" }), /Could not check/)
+  assert.match(await apply("press", { tab: 15, key: "Escape" }), /not on the application's site/)
+})
+
 test("a call names one target", async () => {
   for (const tool of ["click", "upload", "type"])
     assert.match(await verdict(tool, { tab: 3, ref: "name", selector: "button[type=submit]", files: `jobs/${JOB}/cv.pdf`, text: "x" }, "applyA"), /not both/, tool)
@@ -371,6 +383,30 @@ test("an applying session writes only its own job's record", async () => {
   ])
     for (const tool of ["edit", "write", "multiedit"]) assert.match(await edit(tool, { filePath }, "applyA"), /Write only jobs\/Acme Data Analyst \(2\)\/application\.json/, `${tool} ${filePath}`)
   assert.match(await edit("patch", { patchText: "*** Update File: jobs/JobB/application.json" }, "applyA"), /Write only/)
+
+  // GPT models have only the patch tool: the record may be written with it, and nothing else touched.
+  const own = "jobs/Acme Data Analyst (2)/application.json"
+  const patch = (...lines) => edit("patch", { patchText: ["*** Begin Patch", ...lines, "*** End Patch"].join("\n") }, "applyA")
+  assert.equal(await patch(`*** Add File: ${own}`, '+{ "state": "filled" }'), true)
+  assert.equal(await patch(`*** Add File: ${join(dir, own)}`, "+{}"), true)
+  assert.equal(await patch(`*** Update File: ${own}`, "@@", '-  "state": "filled"', '+  "state": "submitted"', "*** End of File"), true)
+  assert.equal(await patch(`*** Add File: ${own}`, "+*** Delete File: answers.json"), true, "words in the record are only words")
+  for (const lines of [
+    [`*** Add File: ${own}`, "+{}", "*** Add File: answers.json", "+[]"],
+    [`*** Add File: ${own}`, "+{}", "*** Delete File: cv.md"],
+    [`*** Delete File: ${own}`],
+    [`*** Update File: ${own}`, "*** Move to: answers.json", "@@", "-a", "+b"],
+    [`*** Update File: ${own}`, "  *** Move to: answers.json"],
+    ["*** Environment ID: other", `*** Add File: ${own}`, "+{}"],
+    [`*** Add File: ${own}`, "+{}\r*** Delete File: cv.md"],
+    [`*** Add File: ${own}`, "+{}\u2028*** Delete File: cv.md"],
+    ["*** Add File: jobs/Acme Data Analyst (2)/../JobB/application.json", "+{}"],
+    ["*** Add File: jobs/Acme Data Analyst (2)/cv.json", "+{}"],
+    ["*** add file: answers.json", "+[]"],
+    [],
+  ])
+    assert.match(await patch(...lines), /Write only/, lines.join(" / "))
+  for (const input of [{}, { patchText: 1 }, { patchText: "" }, { patch: `*** Add File: ${own}` }]) assert.match(await edit("patch", input, "applyA"), /Write only/)
   // Sessions that are not applying are left to their own permissions, including scoring and preparing, which name a job.
   assert.equal(await edit("edit", { filePath: "cv.md" }, "none"), true)
   for (const id of ["score", "prepare"]) {

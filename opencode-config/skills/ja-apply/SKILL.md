@@ -73,6 +73,10 @@ the form. Use the person's email from `profile.json` as the username.
 - **Create an account** when there is none: fill the email and any name fields from `profile.json`,
   call `site_password` with `username` set to the email you filled, and again for the confirm
   field. Then click "Create account" (or "Register", "Sign up").
+- **A popup over the page**: after a sign-in or a new account, the person's password manager may offer
+  to save the login, and every browser tool says a popup covers the page. Press Escape with
+  `browse_press`, take a snapshot and carry on: the login is already saved in the app. Hand the tab
+  over only when the popup is still there.
 - **Hand to the person**, with `browse_handoff` on the tab, anything that needs them: a code or
   link sent to their email or phone, a CAPTCHA, a terms or privacy tick-box on the account form,
   and a site that says the email already has an account (they sign in themselves). Say exactly
