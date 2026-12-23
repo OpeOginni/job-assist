@@ -17,7 +17,7 @@ mod profile;
 pub mod scenes;
 mod setup;
 
-use rune::{Cx, El, HelpLook, Icon, Side, Tx, col, el, row, text};
+use rune::{Cx, El, HelpLook, Icon, Key, KeyEvent, Side, Tx, col, el, row, text};
 
 use crate::browse::BrowseStatus;
 use crate::state::{self, Phase, ProfileTab, Question, Screen, State};
@@ -45,6 +45,40 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         _ => Vec::new(),
     };
     rune_kit::root(window, overlays)
+}
+
+/// Keys nothing on screen took. A text field that has the keyboard keeps what is typed.
+pub fn window_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if s.setup_open {
+        return false;
+    }
+    match (s.screen, &ev.key) {
+        // Escape closes the open job, back to the whole list.
+        (Screen::Jobs, Key::Escape) if s.selected.is_some() => jobs::close_job(s, tx),
+        // With a question on screen, a number picks its answer and Return goes on.
+        (screen, Key::Text(_) | Key::Enter) => {
+            let asked = match screen {
+                Screen::Assistant => s.chat_question(),
+                Screen::Jobs => s.questions.iter().find(|q| {
+                    s.selected.is_some()
+                        && s.job_for_session(&q.session).map(|j| &j.id) == s.selected.as_ref()
+                }),
+                _ => None,
+            };
+            let Some(form) = asked.map(|q| q.form.clone()) else {
+                return false;
+            };
+            match &ev.key {
+                Key::Text(n) => match n.parse::<usize>() {
+                    Ok(n @ 1..=9) => state::pick_answer(s, &form, n - 1),
+                    _ => return false,
+                },
+                _ => state::next_answer(s, &form),
+            }
+        }
+        _ => return false,
+    }
+    true
 }
 
 fn shell(s: &State, t: &Look) -> El {
@@ -127,12 +161,9 @@ fn notices(s: &State, t: &Look) -> Vec<El> {
                     && s.screen == Screen::Jobs
                     && s.selected.as_deref() == Some(job.id.as_str()) => {}
             Some(job) => out.push(question_banner(&job.id, &jobs::job_name(job), t)),
-            None => out.push(
-                look::sheet(t)
-                    .key(format!("question-{}", q.form))
-                    .gap(space::M)
-                    .child(question(s, q, true, t)),
-            ),
+            // One in the chat takes the composer's place there.
+            None if s.screen == Screen::Assistant => {}
+            None => out.push(chat_question_banner(t)),
         }
     }
     out
@@ -192,43 +223,61 @@ pub(crate) fn setup_button(problem: &str, t: &Look) -> Option<El> {
 /// A question waiting in a job the person is not looking at: one line and a way there.
 fn question_banner(job_id: &str, job: &str, t: &Look) -> El {
     let id = job_id.to_owned();
-    let go = look::primary("Answer")
+    banner(
+        format!("question-banner-{job_id}"),
+        format!("About {job}"),
+        t,
+        move |s| {
+            s.setup_open = false;
+            s.open_job(&id);
+        },
+    )
+}
+
+/// A question in the chat, seen from another screen.
+fn chat_question_banner(t: &Look) -> El {
+    banner(
+        "question-banner-chat".into(),
+        "In your chat".into(),
+        t,
+        |s| {
+            s.screen = Screen::Assistant;
+        },
+    )
+}
+
+fn banner(key: String, about: String, t: &Look, go: impl Fn(&mut State) + 'static) -> El {
+    let answer = look::primary("Answer")
         .icon_end(&icons::ARROW_RIGHT)
         .small()
         .build(t)
-        .on_press(move |s: &mut State| {
-            s.setup_open = false;
-            s.open_job(&id);
-        });
-    look::sheet(t)
-        .key(format!("question-banner-{job_id}"))
-        .py(space::M)
-        .px(space::L)
-        .child(
-            row()
-                .w_full()
-                .gap(space::M)
-                .center_y()
-                .child(look::tile(
-                    look::glyph(&icons::MESSAGE_CIRCLE_QUESTION_MARK, look::ICON, t.c.accent),
-                    32.0,
-                    t.c.accent_tint,
-                ))
-                .child(
-                    col()
-                        .grow(1.0)
-                        .shrink()
-                        .min_w(0.0)
-                        .gap(2.0)
-                        .child(look::line(
-                            "The assistant has a question for you",
-                            ty::BODY_STRONG,
-                            t.c.ink,
-                        ))
-                        .child(look::line(format!("About {job}"), ty::META, t.c.ink_2)),
-                )
-                .child(go),
-        )
+        .self_center()
+        .on_press(move |s: &mut State| go(s));
+    look::sheet(t).key(key).py(space::M).px(space::L).child(
+        row()
+            .w_full()
+            .gap(space::M)
+            .center_y()
+            .child(look::tile(
+                look::glyph(&icons::MESSAGE_CIRCLE_QUESTION_MARK, look::ICON, t.c.accent),
+                32.0,
+                t.c.accent_tint,
+            ))
+            .child(
+                col()
+                    .grow(1.0)
+                    .shrink()
+                    .min_w(0.0)
+                    .gap(2.0)
+                    .child(look::line(
+                        "The assistant has a question for you",
+                        ty::BODY_STRONG,
+                        t.c.ink,
+                    ))
+                    .child(look::line(about, ty::META, t.c.ink_2)),
+            )
+            .child(answer),
+    )
 }
 
 /// The questions waiting in one job, shown inside its detail.
@@ -239,7 +288,7 @@ pub(crate) fn job_questions(s: &State, job_id: &str, t: &Look) -> Vec<El> {
             s.job_for_session(&q.session)
                 .is_some_and(|job| job.id == job_id)
         })
-        .map(|q| question(s, q, false, t))
+        .map(|q| question(q, None, t))
         .collect()
 }
 
@@ -498,6 +547,17 @@ fn engine_status(s: &State, collapsed: bool, t: &Look) -> Option<El> {
             });
         return Some(open);
     }
+    if matches!(s.phase, Phase::Ready) && s.signed_in() && !s.questions.is_empty() {
+        return Some(
+            status
+                .role("button")
+                .label("Question for you. Open the Assistant.")
+                .focusable(true)
+                .focus_ring(2.0, 0.0, t.c.accent)
+                .hover_fill(t.c.rail_hover)
+                .on_press(|s: &mut State| s.screen = Screen::Assistant),
+        );
+    }
     Some(if matches!(s.phase, Phase::Ready) && !s.signed_in() {
         status
             .role("button")
@@ -513,127 +573,147 @@ fn engine_status(s: &State, collapsed: bool, t: &Look) -> Option<El> {
 
 // ---- Questions ----------------------------------------------------------------------------------
 
-/// A question from the assistant, marked in cobalt because it needs the person. It sits in its
-/// job's detail; `name_job` adds the job to the eyebrow when it is shown anywhere else.
-fn question(s: &State, q: &Question, name_job: bool, t: &Look) -> El {
-    let about = s.job_for_session(&q.session).map(|job| {
-        if job.title.is_empty() {
-            job.url.clone()
-        } else {
-            job.title.clone()
-        }
-    });
-    let ready = q.fields.iter().all(|f| !f.answer.text.trim().is_empty());
-    let single = q.fields.len() == 1;
-    let fields = q.fields.iter().enumerate().map(|(i, field)| {
-        let (form_edit, form_submit) = (q.form.clone(), q.form.clone());
-        let choices = field.options.iter().enumerate().map(|(j, option)| {
-            let (form, option_text) = (q.form.clone(), option.clone());
-            look::choice(option, field.answer.text == *option, t)
-                .key(format!("choice-{i}-{j}"))
-                .on_press(move |s: &mut State| {
-                    if let Some(field) = s
-                        .questions
-                        .iter_mut()
-                        .find(|q| q.form == form)
-                        .and_then(|q| q.fields.get_mut(i))
-                    {
-                        field.answer = rune::TextEdit::new(&option_text);
-                    }
-                })
-        });
-        let send_here = single.then(|| send_button(&q.form, ready, t));
-        let mut input = look::input(
-            &field.answer,
-            field.title.clone(),
-            if field.options.is_empty() {
-                "Type your answer"
-            } else {
-                "Or type your own answer"
-            },
-            On::Sheet,
-        );
-        if let Some(b) = send_here {
-            input = input.trailing(b);
-        }
-        let input = input.build(
-            move |s: &mut State| {
-                let q = s
-                    .questions
-                    .iter_mut()
-                    .find(|q| q.form == form_edit)
-                    .expect("question is on screen");
-                &mut q.fields[i].answer
-            },
-            Some(Box::new(move |s: &mut State, _: &mut Tx| {
-                state::answer_question(s, &form_submit)
-            })),
-            t,
-        );
-        col()
-            .key(format!("q-{}-{i}", q.form))
-            .w_full()
-            .gap(space::M)
-            .child(
-                look::words(field.title.clone(), ty::SECTION, t.c.ink)
-                    .role("heading")
-                    .level(2),
-            )
-            .children((!field.options.is_empty()).then(|| {
-                row()
-                    .w_full()
-                    .gap(space::S)
-                    .flex_wrap()
-                    .children(choices)
-                    .mt(space::XS)
-            }))
-            .child(input)
-    });
-    let eyebrow = match &about {
-        Some(job) if name_job => format!("A question for you · {job}"),
-        _ => "A question for you".to_owned(),
+/// A question from the assistant, one part at a time: the offered answers as rows, the person's own
+/// words under them, and the way on. In the chat it takes the composer's place, with `stop` in its
+/// toolbar and a way to skip it; in a job it sits in the detail.
+pub(crate) fn question(q: &Question, stop: Option<El>, t: &Look) -> El {
+    let chat = stop.is_some();
+    let at = q.at.min(q.fields.len().saturating_sub(1));
+    let Some(field) = q.fields.get(at) else {
+        return col();
     };
-    col()
-        .w_full()
-        .key(format!("question-{}", q.form))
-        .role("region")
-        .label("The assistant has a question for you")
-        .gap(space::M)
-        .child(
-            row()
-                .w_full()
-                .gap(space::M)
-                .center_y()
-                .child(look::tile(look::glyph(&icons::MESSAGE_CIRCLE_QUESTION_MARK, look::ICON, t.c.accent), 32.0, t.c.accent_tint))
-                .child(look::line(eyebrow, ty::META_STRONG, t.c.ink_2).grow(1.0)),
-        )
-        .children(fields)
-        .children((!single).then(|| row().w_full().child(send_button(&q.form, ready, t))))
-        .child(look::hint(
-            if ready { "Your answer is kept, so you are only asked once." } else { "Pick an answer or type one to send it. Your answer is kept, so you are only asked once." },
-            t,
-        ))
-}
+    let last = at + 1 == q.fields.len();
+    let ready = field.reply().is_some();
+    // Their own words count instead of a picked answer, so only one of the two shows as chosen.
+    let own = !field.own.text.trim().is_empty();
+    let form = || q.form.clone();
 
-fn send_button(form: &str, ready: bool, t: &Look) -> El {
-    let form = form.to_owned();
-    let b = look::primary("Send my answer")
-        .icon(&icons::SEND)
+    let skip = chat.then(|| {
+        let form = form();
+        look::icon_button(&icons::X, "Skip this question", look::IconKind::Plain, t)
+            .key("skip-question")
+            .on_press(move |s: &mut State| state::skip_question(s, &form))
+    });
+    let head = row()
+        .w_full()
+        .gap(space::S)
+        .center_y()
+        .child(look::glyph(
+            &icons::MESSAGE_CIRCLE_QUESTION_MARK,
+            look::ICON,
+            t.c.accent,
+        ))
+        .child(look::line("A question for you", ty::META_STRONG, t.c.ink_2).grow(1.0))
+        .children((q.fields.len() > 1).then(|| {
+            look::line(
+                format!("{} of {}", at + 1, q.fields.len()),
+                ty::META,
+                t.c.hint,
+            )
+        }))
+        .children(skip);
+    let options = (!field.options.is_empty()).then(|| {
+        col()
+            .w_full()
+            .role("radiogroup")
+            .label(field.title.clone())
+            .gap(2.0)
+            .children(field.options.iter().enumerate().map(|(n, option)| {
+                let form = form();
+                look::answer_row(n + 1, option, !own && field.picked == Some(n), t)
+                    .key(format!("answer-{n}"))
+                    .on_press(move |s: &mut State| state::pick_answer(s, &form, n))
+            }))
+    });
+    let (edit, submit) = (form(), form());
+    let words = look::plain_area(
+        &field.own,
+        &field.title,
+        if field.options.is_empty() {
+            "Type your answer"
+        } else {
+            "Or type your own answer"
+        },
+        move |s: &mut State| {
+            let q = s
+                .questions
+                .iter_mut()
+                .find(|q| q.form == edit)
+                .expect("the question is on screen");
+            &mut q.fields[at].own
+        },
+        Box::new(move |s: &mut State, _: &mut Tx| state::next_answer(s, &submit)),
+        t,
+    );
+    let words = col()
+        .key("own-answer")
+        .w_full()
+        .px(space::XS)
+        .child(words)
+        .border_sides([1.0, 0.0, 0.0, 0.0], t.c.line)
+        .pt(space::XS);
+    let back = (at > 0).then(|| {
+        let form = form();
+        look::secondary("Back", On::Sheet)
+            .small()
+            .build(t)
+            .key("answer-back")
+            .on_press(move |s: &mut State| {
+                if let Some(q) = s.questions.iter_mut().find(|q| q.form == form) {
+                    q.at = q.at.saturating_sub(1);
+                }
+            })
+    });
+    let go = look::primary(if last { "Send answer" } else { "Next" })
         .small()
         .disabled(!ready)
         .build(t)
         .key("send-answer");
-    if ready {
-        b.on_press(move |s: &mut State| state::answer_question(s, &form))
+    let go = if ready {
+        let form = form();
+        go.on_press(move |s: &mut State| state::next_answer(s, &form))
     } else {
-        b
-    }
+        go
+    };
+    let foot = row()
+        .w_full()
+        .gap(space::S)
+        .center_y()
+        .children(back)
+        .child(
+            look::line(
+                "Kept in your answers, so you are asked once",
+                ty::META,
+                t.c.hint,
+            )
+            .grow(1.0)
+            .pl(space::XS),
+        )
+        .children(stop)
+        .child(go);
+    let inner = |e: El| e.px(space::S);
+    let body = col()
+        .key(format!("question-{}", q.form))
+        .role("region")
+        .label("The assistant has a question for you")
+        .w_full()
+        .gap(space::S)
+        .child(inner(head))
+        .child(inner(
+            look::words(field.title.clone(), ty::SECTION, t.c.ink)
+                .role("heading")
+                .level(2),
+        ))
+        .children(options)
+        .child(words)
+        .child(foot);
+    look::composer_frame(t).child(body.pt(space::XS))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rune::{Env, Key, KeyEvent, Mods, Runtime};
+    use rune::{Env, Mods, Runtime};
 
     fn drag(rt: &mut Runtime<State>, from: (f32, f32), to: (f32, f32)) {
         rt.pointer_move(from.0, from.1);
@@ -710,6 +790,7 @@ mod tests {
         let found = scenes::SCENES.iter().find(|(name, _)| *name == scene);
         found.unwrap_or_else(|| panic!("{scene}")).1(&mut s);
         let mut rt = Runtime::new(s, view, (1040.0, 690.0), Env::new(false, 2.0));
+        rt.on_key = Some(window_key);
         rt.frame(1.0);
         (rt, root)
     }
@@ -762,6 +843,117 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    /// The assistant's question takes the composer's place, so it is in sight however long the chat.
+    #[test]
+    fn a_question_in_the_chat_is_in_sight() {
+        let (mut rt, root) = open("assistant-question");
+        rt.state.chat_input = rune::TextEdit::new("a draft");
+        let q = rect(&rt, "question-form1").unwrap();
+        assert!(q[1] + q[3] <= 690.0, "{q:?}");
+        assert!(rect(&rt, "chat-send").is_none(), "nothing else to type in");
+
+        // A number key picks, the first part leads to the next, and there is a way back.
+        let key = |rt: &mut Runtime<State>, key: Key| {
+            rt.key(KeyEvent {
+                key,
+                mods: Mods::default(),
+            });
+            rt.frame(0.016);
+        };
+        key(&mut rt, Key::Text("2".into()));
+        assert_eq!(rt.state.questions[0].at, 1);
+        click(&mut rt, "answer-back");
+        assert_eq!(
+            rt.state.questions[0].fields[0].reply(),
+            Some("Anywhere in Nigeria")
+        );
+        click(&mut rt, "answer-0");
+        // Their own words count instead of a picked answer; a number is then just text.
+        click(&mut rt, "own-answer");
+        key(&mut rt, Key::Text("3 days a week".into()));
+        assert_eq!(
+            rt.state.questions[0].fields[1].reply(),
+            Some("3 days a week")
+        );
+        click(&mut rt, "send-answer");
+        assert!(rt.state.questions.is_empty());
+        let kept = rt.state.paths.load_answers();
+        assert_eq!(
+            kept.iter().map(|a| a.answer.as_str()).collect::<Vec<_>>(),
+            ["Only near Lagos", "3 days a week"]
+        );
+        rt.frame(0.5);
+        assert_eq!(rt.state.chat_input.text, "a draft", "the draft is back");
+        assert!(rect(&rt, "chat-send").is_some());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// Files dropped on the chat go with the next message; one it can't read says so.
+    #[test]
+    fn dropped_files_go_with_the_message() {
+        let (mut rt, root) = open("assistant-chat-draft");
+        let (note, app) = (root.join("Transcript.txt"), root.join("setup.exe"));
+        std::fs::write(&note, "Maths: A").unwrap();
+        std::fs::write(&app, "x").unwrap();
+        let at = Some((600.0, 300.0));
+        rt.drag_files(vec![note.clone(), app.clone()], at);
+        rt.frame(0.016);
+        assert_eq!(rt.state.drop_over, Some("assistant"));
+        rt.drop_files(vec![note, app], at);
+        rt.frame(0.016);
+        assert_eq!(rt.state.chat_files, ["Transcript.txt"]);
+        assert!(rt.state.files_note.as_ref().unwrap().contains("setup.exe"));
+        assert_eq!(rt.state.drop_over, None);
+        click(&mut rt, "chat-file-Transcript.txt");
+        assert!(rt.state.chat_files.is_empty());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// What the assistant kept can be taken out from the chat.
+    #[test]
+    fn a_remembered_fact_can_be_taken_out() {
+        let (mut rt, root) = open("assistant-remembered");
+        let before = rt.state.paths.load_answers().len();
+        let id = rt.state.chat_messages[1].remembered[0].id.clone();
+        click(&mut rt, &format!("msg-1-forget-{id}"));
+        assert_eq!(rt.state.paths.load_answers().len(), before - 1);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// A click on a tag's words leaves it alone, and a long list folds until asked.
+    #[test]
+    fn long_lists_fold_and_only_the_cross_removes() {
+        let (mut rt, root) = open("profile-many");
+        let all = crate::store::split_list(&rt.state.companies.text).len();
+        assert!(rect(&rt, "tag-Employers to follow-9").is_some());
+        assert!(rect(&rt, "tag-Employers to follow-10").is_none());
+        let x = rect(&rt, "tag-Where-1").unwrap();
+        rt.pointer_move(x[0] - 12.0, x[1] + 10.0);
+        rt.pointer_down(x[0] - 12.0, x[1] + 10.0);
+        rt.pointer_up(x[0] - 12.0, x[1] + 10.0);
+        rt.frame(0.016);
+        assert!(!rt.state.profile_changed(), "the words are not a button");
+        rt.state.lists_open.push("Employers to follow");
+        rt.update(|_, _| {});
+        rt.frame(0.016);
+        assert!(rect(&rt, &format!("tag-Employers to follow-{}", all - 1)).is_some());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// The assistant's suggestion: untick one, add the rest, and the profile has them.
+    #[test]
+    fn a_suggestion_is_picked_from_in_the_chat() {
+        let (mut rt, root) = open("assistant-suggests");
+        click(&mut rt, "msg-1-pick-1");
+        click(&mut rt, "msg-1-accept");
+        let p = rt.state.paths.load_profile();
+        assert_eq!(p.other_titles, ["Reporting Analyst"]);
+        assert_eq!(p.companies.len(), 4, "{:?}", p.companies);
+        click(&mut rt, "msg-1-undo");
+        assert!(rt.state.paths.load_profile().companies.is_empty());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     /// The open job's "More" menu holds what the row of icons did, and a thing the job asks for
     /// opens to show what the CV says.
     #[test]
@@ -776,6 +968,34 @@ mod tests {
         click(&mut rt, "delete");
         assert!(!rt.state.job_menu);
         assert_eq!(rt.state.confirm_delete.as_deref(), Some("g1"));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn number_keys_answer_a_question_about_a_job() {
+        let (mut rt, root) = open("question");
+        for key in [Key::Text("2".into()), Key::Enter] {
+            rt.key(KeyEvent {
+                key,
+                mods: Mods::default(),
+            });
+            rt.frame(0.016);
+        }
+        assert!(rt.state.questions.is_empty());
+        let kept = rt.state.paths.load_answers();
+        assert_eq!(kept[0].answer, "Yes, in a project of my own");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn escape_closes_the_open_job() {
+        let (mut rt, root) = open("scored-good");
+        rt.key(KeyEvent {
+            key: Key::Escape,
+            mods: Mods::default(),
+        });
+        rt.frame(0.016);
+        assert_eq!(rt.state.selected, None);
         let _ = std::fs::remove_dir_all(root);
     }
 

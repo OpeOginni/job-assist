@@ -1184,7 +1184,7 @@ pub fn run_query(
         let client = client.clone();
         handle.update(move |s, _| {
             if !client.stopped() {
-                s.chat_progress = words;
+                crate::chat::step(s, words);
             }
         })
     };

@@ -39,7 +39,10 @@ The app is a well-set document about your job search: warm paper, a few white sh
 - `dotted`: facts on one line split by middots (`Moniepoint · Lagos, hybrid`), instead of an icon per fact.
 - `top_bar`: the bar across the top of Jobs and the Assistant. It stays put, text fades out as it scrolls under it, and dragging it moves the window.
 - `tabs`, `tab`: parts of one screen (Profile). Never a second sidebar.
-- `tag`, `tag_fixed`: one thing in a list the person keeps, with an × that takes it out. Never "separate with commas".
+- `tag`: one thing in a list the person keeps. Only its × (`tag_remove`) takes it out, never a click on the words. Never "separate with commas". Past 12 a list folds to 10 with "Show all"; a warning about several entries is one line, with the entries marked.
+- `file_chip`: a document going with a message, in its own icon and colour; its end is the × or, while it is read, a spinner. `drop_here`: laid over a part of the screen while files are dragged on it.
+- `composer_frame`, `answer_row`: a question from the assistant takes the composer's place, one part at a time: offered answers as rows with a number key, the person's own words under them, Next or Send. The same piece sits in a job's detail. A draft in the composer waits and comes back.
+- `pick`: one entry of a suggestion, ticked or not.
 - `rail`, `rail_item`, `rail_icon_button`: the sidebar and its items. Collapses to an icon-only rail with hover tooltips. The selected item is a raised tab (white in light, the well in dark) with a hairline. On a Mac the window's buttons are pinned at the rail's top left (`TRAFFIC_LIGHTS`) in their own band, beside the button that collapses the rail; the collapsed rail is as wide as the three buttons.
 - `need_count`: how many things wait for the person, a small cobalt pill.
 - `notice`: an icon in a tinted circle with words beside it. No coloured box.

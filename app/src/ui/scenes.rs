@@ -9,6 +9,7 @@ use crate::browse::BrowseStatus;
 use crate::chat::ChatMessage;
 use crate::logins::{Login, Logins};
 use crate::opencode::{Account, ModelRef};
+use crate::profile::{Card, CardState, Change};
 use crate::state::{
     Phase, ProfileTab, ProfileTexts, Question, QuestionField, Run, Screen, SignIn, State,
 };
@@ -82,12 +83,87 @@ pub const SCENES: &[Scene] = &[
         s.profile_tab = ProfileTab::Search;
         s.tag_adding = Some("Where");
     }),
+    ("profile-many", |s| {
+        base(s);
+        s.screen = Screen::Profile;
+        s.profile_tab = ProfileTab::Search;
+        many(s);
+    }),
+    ("profile-many-open", |s| {
+        base(s);
+        s.screen = Screen::Profile;
+        s.profile_tab = ProfileTab::Search;
+        many(s);
+        s.lists_open = vec!["Employers to follow", "Job sites to watch"];
+        s.tag_adding = Some("Roles");
+    }),
+    ("profile-many-answers", |s| {
+        base(s);
+        s.screen = Screen::Profile;
+        s.profile_tab = ProfileTab::Answers;
+        s.answers = (0..40)
+            .map(|i| Answer {
+                id: format!("a{i}"),
+                question: format!(
+                    "Question {i}: do you have experience with night shifts on a busy ward?"
+                ),
+                answer: "Yes, two years at Lagos University Teaching Hospital.".into(),
+                date: "2026-12-01".into(),
+                job_id: None,
+            })
+            .collect();
+    }),
+    ("assistant-suggests", |s| {
+        with_chat(s);
+        s.chat_busy = false;
+        s.chat_messages = vec![
+            ChatMessage::user("Which other companies hire analysts like me?"),
+            ChatMessage {
+                profile: Some(card(
+                    r#"{"add_companies":["Moniepoint","Paystack","Kuda","PiggyVest","Flutterwave"],"add_other_titles":["Reporting Analyst","MI Analyst"],"add_sites":["https://www.jobberman.com/jobs?q=data+analyst"]}"#,
+                    CardState::Asked,
+                )),
+                ..ChatMessage::assistant(
+                    "These five hire analysts in Lagos or remotely, and the last two titles are what banks often call the same job. Should I add them to your profile?",
+                )
+            },
+        ];
+        if let Some(c) = &mut s.chat_messages[1].profile {
+            c.off = vec![4];
+        }
+    }),
+    ("assistant-changed", |s| {
+        with_chat(s);
+        s.chat_busy = false;
+        s.chat_messages = vec![
+            ChatMessage::user("Add Tesco and Aldi, and stop following Monzo"),
+            ChatMessage {
+                profile: Some(card(
+                    r#"{"add_companies":["Tesco","Aldi"],"remove_companies":["Monzo"]}"#,
+                    CardState::Done,
+                )),
+                ..ChatMessage::assistant(
+                    "Done. I can't read Aldi's job board yet, so paste links to its jobs when you see one.",
+                )
+            },
+        ];
+    }),
     ("setup-failed", |s| {
         base(s);
         s.phase = Phase::Failed("The bundled server did not answer within 30 seconds.".into());
         s.connected.clear();
         set_cv(s, "", true);
         s.setup_open = true;
+    }),
+    ("setup-cv", |s| {
+        base(s);
+        set_cv(s, "", true);
+        s.setup_open = true;
+    }),
+    ("profile-dropping", |s| {
+        base(s);
+        s.screen = Screen::Profile;
+        s.drop_over = Some("cv");
     }),
     ("setup-cv-paste", |s| {
         base(s);
@@ -101,6 +177,260 @@ pub const SCENES: &[Scene] = &[
         s.selected = Some("g1".into());
         s.job_menu = true;
         s.open_asks = vec![0];
+    }),
+    // Every state the chat can be in, for looking them over together.
+    ("assistant-attached", |s| {
+        with_files(s);
+        s.chat_busy = false;
+        s.chat_messages.clear();
+        s.chat_files = vec![
+            "First aid certificate.pdf".into(),
+            "Reference from Greenfield College, signed by the principal, March 2024.docx".into(),
+            "Transcript.png".into(),
+            "Jobs I applied to.csv".into(),
+        ];
+        s.chat_input = TextEdit::new("Save what matters in these to my answers");
+    }),
+    ("assistant-attaching", |s| {
+        with_files(s);
+        s.chat_busy = false;
+        s.chat_messages.truncate(1);
+        s.adding_files = true;
+        s.files_reading = vec!["Transcript, University of Lagos.pdf".into()];
+        s.chat_files = vec!["First aid certificate.pdf".into()];
+    }),
+    ("assistant-attach-failed", |s| {
+        with_files(s);
+        s.chat_busy = false;
+        s.chat_messages.truncate(1);
+        s.files_note =
+            Some("No text could be read from \"Scan 004.pdf\". Try a Word or text version.".into());
+    }),
+    ("assistant-file-only", |s| {
+        with_files(s);
+        s.chat_busy = false;
+        s.chat_messages[0].text.clear();
+        s.chat_messages[1].files = vec![
+            "Data analyst jobs in Lagos.csv".into(),
+            "Old notes.md".into(),
+        ];
+        s.chat_messages[1].text =
+            "Here is the table. The older notes were deleted from your documents.".into();
+    }),
+    ("assistant-thinking", |s| {
+        with_chat(s);
+        s.chat_messages.truncate(1);
+        s.chat_progress = "Thinking…".into();
+    }),
+    ("assistant-busy-typing", |s| {
+        with_chat(s);
+        s.chat_messages.truncate(1);
+        s.chat_progress = "Looking on Indeed".into();
+        s.chat_input = TextEdit::new("Actually, only remote ones");
+    }),
+    ("assistant-stopped", |s| {
+        with_chat(s);
+        s.chat_busy = false;
+        s.chat_messages.truncate(1);
+        s.chat_messages.push(ChatMessage {
+            again: true,
+            ..ChatMessage::assistant("Stopped.")
+        });
+    }),
+    ("assistant-failed", |s| {
+        with_chat(s);
+        s.chat_busy = false;
+        s.chat_messages.truncate(1);
+        s.chat_messages.push(ChatMessage {
+            notes: vec![crate::opencode::NO_ACCOUNT.into()],
+            again: true,
+            ..ChatMessage::assistant("I could not finish that.")
+        });
+    }),
+    ("assistant-job-states", |s| {
+        with_chat(s);
+        s.chat_busy = false;
+        s.per_job_mut("w1").run = Some(Run {
+            session: "ses1".into(),
+            status: "Reading the job posting".into(),
+        });
+        s.jobs
+            .iter_mut()
+            .find(|(j, _)| j.id == "m1")
+            .unwrap()
+            .0
+            .status = Status::Ready;
+        s.chat_messages = vec![
+            ChatMessage::user("How are these going?"),
+            ChatMessage {
+                job_ids: ["g1", "w1", "z1", "m1", "u1", "f1", "gone"]
+                    .map(String::from)
+                    .to_vec(),
+                ..ChatMessage::assistant("Here is where each one stands.")
+            },
+        ];
+    }),
+    ("assistant-question", |s| {
+        with_chat(s);
+        s.questions.push(chat_question(&[
+            (
+                "Would you move for the right job, or only look near Lagos?",
+                &["Only near Lagos", "Anywhere in Nigeria", "Abroad too"],
+            ),
+            (
+                "How many days a week can you be in an office?",
+                &["Every day", "Two or three", "None, only remote"],
+            ),
+        ]));
+    }),
+    ("assistant-question-picked", |s| {
+        with_chat(s);
+        s.questions.push(chat_question(&[(
+            "Which of these is closest to why you want to leave teaching?",
+            &["I want data work to be my whole job", "I want to work with a team of analysts and learn from people who have done it for years", "Better hours"],
+        )]));
+        s.questions[0].fields[0].picked = Some(1);
+    }),
+    ("assistant-question-open", |s| {
+        with_chat(s);
+        s.questions.push(chat_question(&[(
+            "What is the shortest notice you could give your school?",
+            &[],
+        )]));
+        s.questions[0].fields[0].own =
+            TextEdit::new("One full term, so from January I could start in April");
+    }),
+    ("assistant-steps", |s| {
+        with_chat(s);
+        for words in [
+            "Looking at jobs at Monzo and Wise",
+            "Looking on Indeed and Jobberman in your browser. This is slow on purpose.",
+            "Checking jobs 4 to 6 of 8 against your CV",
+        ] {
+            crate::chat::step(s, words.into());
+        }
+    }),
+    ("assistant-undone", |s| {
+        (SCENES
+            .iter()
+            .find(|(n, _)| *n == "assistant-changed")
+            .unwrap()
+            .1)(s);
+        s.chat_messages[1].profile.as_mut().unwrap().state = CardState::Undone;
+    }),
+    ("assistant-long-reply", |s| {
+        with_chat(s);
+        s.chat_busy = false;
+        s.chat_messages = vec![
+            ChatMessage::user("How should I answer \"why are you leaving teaching\"?"),
+            ChatMessage::assistant(
+                "Keep it about what you are moving towards.\n\nStart with the work you already do: the results tracker 14 teachers use, and the SQL reports for the principal. Then say you want that to be your whole job.\n\nAvoid pay and workload, even if they are part of it. If they press, say you valued teaching and that explaining numbers to people is the part you are bringing with you.\n\nWant to practise it? I can ask you the questions one at a time.",
+            ),
+        ];
+    }),
+    ("assistant-remembered", |s| {
+        with_files(s);
+        s.chat_busy = false;
+        s.chat_messages[0].text = "Here is my certificate.".into();
+        s.chat_messages[1].files.clear();
+        s.chat_messages[1].text =
+            "I read it and saved two things your applications can mention.".into();
+        s.chat_messages[1].remembered = [
+            (
+                "Do you have a first aid certificate?",
+                "Yes. Emergency First Aid at Work, Level 3, from St John Ambulance, 14 March 2026.",
+            ),
+            (
+                "When does your first aid certificate run out?",
+                "14 March 2029",
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(q, a)| {
+            Some(crate::chat::Remembered {
+                id: s.paths.add_answer(q, a, None).ok()??,
+                question: q.into(),
+            })
+        })
+        .collect();
+        s.answers = s.paths.load_answers();
+    }),
+    ("assistant-dropping", |s| {
+        with_files(s);
+        s.chat_busy = false;
+        s.drop_over = Some("assistant");
+    }),
+    ("assistant-chat-signed-out", |s| {
+        with_chat(s);
+        s.chat_busy = false;
+        s.connected.clear();
+        s.models.clear();
+        s.model = None;
+    }),
+    ("assistant-starting", |s| {
+        base(s);
+        s.phase = Phase::Starting;
+        s.connected.clear();
+        s.screen = Screen::Assistant;
+    }),
+    ("assistant-signed-out", |s| {
+        base(s);
+        s.connected.clear();
+        s.screen = Screen::Assistant;
+    }),
+    ("assistant-preview-image", |s| {
+        with_files(s);
+        s.doc_preview = Some(crate::files::Preview {
+            name: "Transcript.png".into(),
+            body: crate::files::PreviewBody::Image(
+                sample_logo([24, 90, 219, 255], [56, 152, 255, 255]),
+                96,
+                96,
+            ),
+        });
+    }),
+    ("assistant-preview-markdown", |s| {
+        with_files(s);
+        s.doc_preview = Some(crate::files::Preview {
+            name: "Interview practice.md".into(),
+            body: crate::files::PreviewBody::Markdown("# Interview practice\n\n1. **Why data analysis?** Lead with the results tracker.\n2. **Tell me about a report you built.** The attendance reports in SQL.\n\n## Before the day\n\n- Read the posting again\n- Bring two questions".into()),
+        });
+    }),
+    ("assistant-preview-pdf", |s| {
+        with_files(s);
+        let (pages, all) =
+            jsa_render::pdf_pages(include_bytes!("../../../tests/fixtures/cv.pdf").to_vec(), 2)
+                .unwrap();
+        let pages = pages
+            .into_iter()
+            .map(|p| {
+                (
+                    Pixels::from_rgba(p.width, p.height, p.rgba),
+                    p.width,
+                    p.height,
+                )
+            })
+            .collect();
+        s.doc_preview = Some(crate::files::Preview {
+            name: "First aid certificate.pdf".into(),
+            body: crate::files::PreviewBody::Pages(pages, all),
+        });
+    }),
+    ("assistant-preview-loading", |s| {
+        with_files(s);
+        s.doc_preview = Some(crate::files::Preview {
+            name: "First aid certificate.pdf".into(),
+            body: crate::files::PreviewBody::Loading,
+        });
+    }),
+    ("assistant-preview-failed", |s| {
+        with_files(s);
+        s.doc_preview = Some(crate::files::Preview {
+            name: "First aid certificate.pdf".into(),
+            body: crate::files::PreviewBody::Failed(
+                "This file can't be previewed here. Open it to see it.".into(),
+            ),
+        });
     }),
     ("assistant-new-chat", |s| {
         with_chat(s);
@@ -190,8 +520,10 @@ pub const SCENES: &[Scene] = &[
                 key: "sql".into(),
                 title: "Have you used SQL outside the school records database, for example in a course or a personal project?".into(),
                 options: vec!["Yes, in a course".into(), "Yes, in a project of my own".into(), "No".into()],
-                answer: TextEdit::default(),
+                picked: None,
+                own: TextEdit::default(),
             }],
+            at: 0,
         });
     }),
     ("error", |s| {
@@ -592,6 +924,72 @@ pub const SCENES: &[Scene] = &[
             Some(sample_logo([99, 91, 255, 255], [148, 138, 255, 255]));
     }),
 ];
+
+fn chat_question(parts: &[(&str, &[&str])]) -> Question {
+    Question {
+        session: "chat".into(),
+        form: "form1".into(),
+        fields: parts
+            .iter()
+            .enumerate()
+            .map(|(i, (title, options))| QuestionField {
+                key: format!("q{i}"),
+                title: title.to_string(),
+                options: options.iter().map(|o| o.to_string()).collect(),
+                picked: None,
+                own: TextEdit::default(),
+            })
+            .collect(),
+        at: 0,
+    }
+}
+
+fn card(change: &str, state: CardState) -> Card {
+    Card {
+        change: Change::from_value(&serde_json::from_str(change).unwrap()),
+        state,
+        ..Card::default()
+    }
+}
+
+/// A profile someone has used for months: long lists, long names, employers the app cannot follow.
+fn many(s: &mut State) {
+    s.roles = TextEdit::new(
+        "Staff Nurse, Senior Staff Nurse, Community Mental Health Nurse, Practice Nurse",
+    );
+    s.other_titles = TextEdit::new(
+        "Registered Nurse, Ward Nurse, RGN, Charge Nurse, Bank Nurse, Agency Nurse, Theatre Nurse, Recovery Nurse, Scrub Nurse, District Nurse, School Nurse, Occupational Health Nurse, Research Nurse, Clinical Nurse Specialist, Advanced Nurse Practitioner",
+    );
+    s.locations = TextEdit::new(
+        "Remote, Lagos, London, Leeds, Manchester, Newcastle upon Tyne, Kingston upon Hull, Bury St Edmunds",
+    );
+    s.avoid = TextEdit::new(
+        "permanent night shifts, anything that needs a full UK driving licence and my own car for work, agency contracts",
+    );
+    s.companies = TextEdit::new(
+        "Monzo, Leeds Teaching Hospitals, Moniepoint, Paystack, Stripe, Cera Care, Marie Curie, Bupa, Nuffield Health, Spire Healthcare, Barchester Healthcare, HC-One, Four Seasons Health Care, Care UK, Priory Group, Ramsay Health Care, Circle Health Group, Sue Ryder, Macmillan Cancer Support, British Red Cross, Newcastle upon Tyne Hospitals NHS Foundation Trust, Wise, Ocado, Deliveroo",
+    );
+    s.check_companies();
+    s.saved = s.profile_texts();
+    s.sites = [
+        "www.jobs.nhs.uk",
+        "www.reed.co.uk",
+        "www.totaljobs.com",
+        "www.cv-library.co.uk",
+        "www.jobberman.com",
+        "www.myjobmag.com",
+        "www.glassdoor.com",
+        "www.adzuna.co.uk",
+        "www.nurses.co.uk",
+        "www.charityjob.co.uk",
+        "www.healthjobsuk.com",
+        "jobs.theguardian.com",
+        "www.careers24.com",
+        "www.simplyhired.com",
+    ]
+    .map(|h| format!("https://{h}/jobs?q=nurse"))
+    .to_vec();
+}
 
 fn account(id: &str, provider: &str, active: bool) -> Account {
     Account {

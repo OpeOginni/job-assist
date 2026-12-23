@@ -647,7 +647,6 @@ pub struct Input<'a> {
     placeholder: String,
     on: On,
     leading: Option<&'static Icon>,
-    trailing: Option<El>,
     secure: bool,
 }
 
@@ -663,7 +662,6 @@ pub fn input<'a>(
         placeholder: placeholder.into(),
         on,
         leading: None,
-        trailing: None,
         secure: false,
     }
 }
@@ -676,11 +674,6 @@ impl Input<'_> {
     /// Shows dots instead of what is typed (an API key).
     pub fn secure(mut self) -> Self {
         self.secure = true;
-        self
-    }
-    /// Something at the field's end, inside it (a send button).
-    pub fn trailing(mut self, e: El) -> Self {
-        self.trailing = Some(e.self_center());
         self
     }
     pub fn build<S: 'static>(
@@ -735,7 +728,7 @@ impl Input<'_> {
             row()
                 .w_full()
                 .pl(pad_l)
-                .pr(if self.trailing.is_some() { 4.0 } else { 6.0 })
+                .pr(6.0)
                 .gap(space::S)
                 .center_y()
                 .child(
@@ -744,8 +737,7 @@ impl Input<'_> {
                         .shrink()
                         .min_w(0.0)
                         .child(field.build(&t.kit)),
-                )
-                .children(self.trailing),
+                ),
         );
         frame = frame.min_h(CONTROL_H);
         frame
@@ -799,18 +791,7 @@ pub fn composer<S: 'static>(
         .on_edit(get)
         .on_submit(move |s: &mut S, tx: &mut Tx| submit(s, tx))
         .build(&t.kit);
-    let c = &t.c;
-    let frame = col()
-        .w_full()
-        .radius(radius::SHEET)
-        .fill(c.sheet)
-        .border(1.0, c.line)
-        .focus_within_ring(2.0, 1.0, c.accent)
-        .clip_rounded(radius::SHEET)
-        .px(space::S)
-        .pt(space::S)
-        .pb(space::S)
-        .gap(space::XS)
+    composer_frame(t)
         .children(above)
         .child(col().w_full().px(space::XS).child(area))
         .child(
@@ -821,8 +802,100 @@ pub fn composer<S: 'static>(
                 .children(left)
                 .child(el().grow(1.0))
                 .children(right),
-        );
-    lift(frame, t, 1.0)
+        )
+}
+
+/// What the composer is drawn in. A question from the assistant takes the composer's place in the
+/// same frame.
+pub fn composer_frame(t: &Look) -> El {
+    let c = &t.c;
+    lift(
+        col()
+            .w_full()
+            .radius(radius::SHEET)
+            .fill(c.sheet)
+            .border(1.0, c.line)
+            .focus_within_ring(2.0, 1.0, c.accent)
+            .clip_rounded(radius::SHEET)
+            .padding(space::S)
+            .gap(space::XS),
+        t,
+        1.0,
+    )
+}
+
+/// The person's own words, in the open: no well, for a frame that is a field already.
+pub fn plain_area<S: 'static>(
+    edit: &TextEdit,
+    label: &str,
+    placeholder: &str,
+    get: impl for<'b> Fn(&'b mut S) -> &'b mut TextEdit + 'static,
+    submit: Submit<S>,
+    t: &Look,
+) -> El {
+    TextArea::new(edit)
+        .plain()
+        .width(None)
+        .auto_grow(1, 6)
+        .label(label.to_owned())
+        .placeholder(placeholder.to_owned())
+        .on_edit(get)
+        .on_submit(move |s: &mut S, tx: &mut Tx| submit(s, tx))
+        .build(&t.kit)
+}
+
+/// One offered answer to a question: a row with a ring, and the number key that picks it.
+pub fn answer_row(n: usize, label: &str, picked: bool, t: &Look) -> El {
+    let c = &t.c;
+    let ring = if picked {
+        el().size(18.0, 18.0)
+            .radius(9.0)
+            .center()
+            .fill(c.accent)
+            .child(glyph(&icons::CHECK, 12.0, c.sheet).icon_stroke_scale(1.4))
+    } else {
+        el().size(18.0, 18.0)
+            .radius(9.0)
+            .fill(c.sheet)
+            .border(1.5, c.line_strong)
+    };
+    row()
+        .role("radio")
+        .label(label.to_owned())
+        .checked(picked)
+        .focusable(true)
+        .focus_ring(2.0, 0.0, c.accent)
+        .w_full()
+        .px(space::S)
+        .py(7.0)
+        .gap(10.0)
+        .items_start()
+        .radius(radius::CONTROL)
+        .fill(if picked {
+            c.accent_tint
+        } else {
+            c.well.alpha(0.0)
+        })
+        .hover_fill(if picked { c.accent_tint } else { c.well })
+        .press_fill(c.well_press)
+        .child(ring.mt(1.5))
+        .child(
+            text(label.to_owned())
+                .font(if picked { ty::BODY_STRONG } else { ty::BODY })
+                .color(c.ink)
+                .wrap()
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0),
+        )
+        .children((n <= 9).then(|| {
+            el().size(20.0, 20.0)
+                .center()
+                .radius(5.0)
+                .border(1.0, c.line)
+                .a11y_hidden()
+                .child(text(n.to_string()).font(ty::META).color(c.hint))
+        }))
 }
 
 // ---- Menus --------------------------------------------------------------------------------------
@@ -872,17 +945,6 @@ pub fn menu_item(mark: Option<El>, label: &str, picked: bool, t: &Look) -> El {
         .children(mark)
         .child(line(label.to_owned(), ty::LABEL, c.ink).grow(1.0))
         .children(picked.then(|| glyph(&icons::CHECK, ICON_SMALL, c.accent)))
-}
-
-/// A [`tag`] that cannot be taken out.
-pub fn tag_fixed(label: &str, t: &Look) -> El {
-    row()
-        .h(CONTROL_H_SMALL)
-        .px(10.0)
-        .center_y()
-        .radius(radius::CONTROL - 1.0)
-        .fill(t.c.well)
-        .child(line(label.to_owned(), ty::LABEL, t.c.ink_2))
 }
 
 /// Something to do, in a [`menu`]: an icon and words.
@@ -1166,27 +1228,122 @@ pub fn tab(label: &str, open: bool, t: &Look) -> El {
         )
 }
 
-/// One thing in a list the person keeps (a role, a place), with an × that takes it out.
-pub fn tag(label: &str, t: &Look) -> El {
+/// One thing in a list the person keeps (a role, a place). `remove` is the × at its end, from
+/// [`tag_remove`]: only that takes it out, so a stray click on the words does nothing. `warn`
+/// marks one that needs a look.
+pub fn tag(label: &str, warn: bool, remove: Option<El>, t: &Look) -> El {
+    let c = &t.c;
+    row()
+        .h(CONTROL_H_SMALL)
+        .max_w(320.0)
+        .min_w(0.0)
+        .shrink()
+        .pl(10.0)
+        .pr(if remove.is_some() { 4.0 } else { 10.0 })
+        .gap(if remove.is_some() { 2.0 } else { 6.0 })
+        .center_y()
+        .radius(radius::CONTROL - 1.0)
+        .fill(c.well)
+        .children(warn.then(|| glyph(&icons::CIRCLE_ALERT, ICON_SMALL, c.caution.fg).mr(4.0)))
+        .child(line(label.to_owned(), ty::LABEL, c.ink))
+        .children(remove)
+}
+
+/// A document going with a message: its own icon and colour, like its card once sent. `end` is the
+/// × that leaves it out, or a spinner while it is read.
+pub fn file_chip(name: &str, end: El, t: &Look) -> El {
+    let (icon, _, light, dark) = file_kind(name);
+    row()
+        .h(CONTROL_H_SMALL)
+        .max_w(320.0)
+        .min_w(0.0)
+        .shrink()
+        .pl(space::S)
+        .pr(4.0)
+        .gap(6.0)
+        .center_y()
+        .radius(radius::CONTROL - 1.0)
+        .fill(t.c.well)
+        .child(glyph(
+            icon,
+            ICON_SMALL,
+            hex(if t.dark { dark } else { light }),
+        ))
+        .child(line(short_name(name), ty::LABEL, t.c.ink))
+        .child(end)
+}
+
+/// Laid over a part of the screen while files are dragged on it: what letting go does.
+pub fn drop_here(words: &str, t: &Look) -> El {
+    let c = &t.c;
+    el().absolute(0.0, 0.0)
+        .w_full()
+        .h_full()
+        .padding(space::S)
+        .fill(c.canvas.alpha(0.95))
+        .child(
+            col()
+                .w_full()
+                .h_full()
+                .center()
+                .gap(space::S)
+                .radius(radius::SHEET)
+                .fill(c.accent_tint.alpha(0.7))
+                .border(2.0, c.accent)
+                .child(glyph(&icons::UPLOAD, 22.0, c.accent))
+                .child(text(words.to_owned()).font(ty::BODY_STRONG).color(c.accent)),
+        )
+}
+
+/// The × in a [`tag`].
+pub fn tag_remove(label: &str, t: &Look) -> El {
     let c = &t.c;
     row()
         .role("button")
         .label(format!("Remove {label}"))
         .help(format!("Remove {label}"))
         .focusable(true)
+        .focus_ring(2.0, 0.0, c.accent)
+        .size(20.0, 20.0)
+        .center()
+        .radius(5.0)
+        .fill(c.well.alpha(0.0))
+        .hover_fill(c.well_press)
+        .press_fill(c.line_strong)
+        .child(glyph(&icons::X, 12.0, c.ink_2))
+}
+
+/// One entry of a suggestion, ticked or not: a press flips it.
+pub fn pick(label: &str, on: bool, t: &Look) -> El {
+    let c = &t.c;
+    let fg = if on { c.accent } else { c.ink_2 };
+    let r = row()
+        .role("checkbox")
+        .label(label.to_owned())
+        .checked(on)
+        .focusable(true)
         .focus_ring(2.0, 2.0, c.accent)
         .h(CONTROL_H_SMALL)
         .max_w(320.0)
-        .pl(10.0)
-        .pr(space::S)
+        .min_w(0.0)
+        .shrink()
+        .px(10.0)
         .gap(6.0)
         .center_y()
         .radius(radius::CONTROL - 1.0)
-        .fill(c.well)
-        .hover_fill(c.well_hover)
-        .press_fill(c.well_press)
-        .child(line(label.to_owned(), ty::LABEL, c.ink))
-        .child(glyph(&icons::X, 12.0, c.hint))
+        .child(glyph(
+            if on { &icons::CHECK } else { &icons::PLUS },
+            ICON_SMALL,
+            fg,
+        ))
+        .child(line(label.to_owned(), ty::LABEL, fg));
+    if on {
+        r.fill(c.accent_tint).border(1.0, c.accent)
+    } else {
+        r.fill(c.well)
+            .border(1.0, c.line_strong)
+            .hover_fill(c.well_hover)
+    }
 }
 
 /// A compact square icon button on the sidebar rail, with a visible fill and hairline at rest.

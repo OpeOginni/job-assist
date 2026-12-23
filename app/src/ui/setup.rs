@@ -155,8 +155,12 @@ fn done(s: &State, t: &Look) -> El {
         )
 }
 
-/// The CV step: choose a file, or paste the text.
+/// The CV step's name as a place to drop a file.
+const DROP: &str = "setup-cv";
+
+/// The CV step: choose a file, drop one, or paste the text.
 fn cv(s: &State, t: &Look) -> El {
+    let over = s.drop_over == Some(DROP);
     if s.importing {
         return col()
             .w_full()
@@ -184,9 +188,7 @@ fn cv(s: &State, t: &Look) -> El {
         .build(t)
         .key("choose-cv")
         .on_press(|_: &mut State, tx: &mut Tx| super::profile::pick_cv(tx));
-    let step = col()
-        .w_full()
-        .gap(space::M)
+    let step = super::profile::drop_cv(col().w_full().gap(space::M), DROP)
         .children(
             s.import_note
                 .as_ref()
@@ -194,7 +196,17 @@ fn cv(s: &State, t: &Look) -> El {
                 .map(|e| problem(e, t)),
         )
         .child(choose)
-        .child(look::hint("PDF, Word (.docx) or text", t).align(Align::Center));
+        .child(
+            look::hint(
+                if over {
+                    "Let go to add it"
+                } else {
+                    "Or drop it here. PDF, Word (.docx) or text"
+                },
+                t,
+            )
+            .align(Align::Center),
+        );
     if !paste {
         return step.child(
             quiet("Paste the text instead", t)

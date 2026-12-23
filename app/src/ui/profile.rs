@@ -81,24 +81,27 @@ pub fn page(s: &State, t: &Look) -> El {
 }
 
 fn cv(s: &State, t: &Look) -> El {
-    look::sheet(t).key("cv").child(look::section(
-        "cv-section",
-        "Your CV",
-        Some("Every job is compared with this, and the assistant only says what it backs up."),
-        col()
-            .w_full()
-            .gap(space::M)
-            .child(choose_file(s, On::Sheet, t))
-            .child(col().key("cv-field").w_full().child(look::text_area(
-                &s.cv,
-                "Your CV",
-                "Paste the text of your CV here",
-                14,
-                |s: &mut State| &mut s.cv,
-                t,
-            ))),
-        t,
-    ))
+    let over = s.drop_over == Some("cv");
+    drop_cv(look::sheet(t).key("cv"), "cv")
+        .child(look::section(
+            "cv-section",
+            "Your CV",
+            Some("Every job is compared with this, and the assistant only says what it backs up."),
+            col()
+                .w_full()
+                .gap(space::M)
+                .child(choose_file(s, On::Sheet, t))
+                .child(col().key("cv-field").w_full().child(look::text_area(
+                    &s.cv,
+                    "Your CV",
+                    "Paste the text of your CV here",
+                    14,
+                    |s: &mut State| &mut s.cv,
+                    t,
+                ))),
+            t,
+        ))
+        .children(over.then(|| look::drop_here("Drop your CV to read it", t)))
 }
 
 /// What the person is looking for: a line each, with the things they keep as tags.
@@ -144,7 +147,7 @@ fn search(s: &State, t: &Look) -> El {
             t,
         ),
         line(
-            "Employers to follow",
+            EMPLOYERS,
             "Their jobs are checked every day",
             employers(s, t),
             t,
@@ -188,11 +191,56 @@ fn line(name: &str, about: &str, setting: El, t: &Look) -> El {
 
 type Field = fn(&mut State) -> &mut TextEdit;
 
+const EMPLOYERS: &str = "Employers to follow";
+
+/// How many tags a list shows before the rest fold away, and how many show then.
+const FOLD_OVER: usize = 12;
+const FOLDED: usize = 10;
+
+/// How much of a list to show, and the button that shows the rest or folds it again. A list being
+/// added to is open, so what was just added is in sight.
+fn fold(name: &'static str, total: usize, s: &State, t: &Look) -> (usize, Option<El>) {
+    if total <= FOLD_OVER || s.tag_adding == Some(name) {
+        return (total, None);
+    }
+    let open = s.lists_open.contains(&name);
+    let b = look::secondary(
+        if open {
+            "Show fewer".to_owned()
+        } else {
+            format!("Show all {total}")
+        },
+        On::Sheet,
+    )
+    .icon_end(if open {
+        &icons::CHEVRON_UP
+    } else {
+        &icons::CHEVRON_DOWN
+    })
+    .small()
+    .build(t)
+    .key(format!("fold-{name}"))
+    .on_press(
+        move |s: &mut State| match s.lists_open.iter().position(|n| *n == name) {
+            Some(at) => drop(s.lists_open.remove(at)),
+            None => s.lists_open.push(name),
+        },
+    );
+    (if open { total } else { FOLDED }, Some(b))
+}
+
 /// A list kept as comma separated text, shown as tags with an × each and "Add" at the end.
 fn tags(name: &'static str, edit: &TextEdit, get: Field, example: &str, s: &State, t: &Look) -> El {
     let kept = store::split_list(&edit.text);
-    let tags = kept.iter().enumerate().map(|(i, words)| {
-        look::tag(words, t)
+    let (show, more) = fold(name, kept.len(), s, t);
+    let unknown = |words: &str| {
+        name == EMPLOYERS
+            && s.company_checks
+                .iter()
+                .any(|(n, known)| !known && n == words)
+    };
+    let tags = kept.iter().take(show).enumerate().map(|(i, words)| {
+        let remove = look::tag_remove(words, t)
             .key(format!("tag-{name}-{i}"))
             .on_press(move |s: &mut State| {
                 let mut kept = store::split_list(&get(s).text);
@@ -201,7 +249,8 @@ fn tags(name: &'static str, edit: &TextEdit, get: Field, example: &str, s: &Stat
                 }
                 *get(s) = TextEdit::new(kept.join(", "));
                 s.check_companies();
-            })
+            });
+        look::tag(words, unknown(words), Some(remove), t)
     });
     row()
         .w_full()
@@ -209,6 +258,7 @@ fn tags(name: &'static str, edit: &TextEdit, get: Field, example: &str, s: &Stat
         .center_y()
         .flex_wrap()
         .children(tags)
+        .children(more)
         .child(if s.tag_adding == Some(name) {
             adder(name, get, example, s, t)
         } else {
@@ -372,7 +422,17 @@ fn documents(s: &State, t: &Look) -> El {
     } else {
         add.on_press(|_: &mut State, tx: &mut Tx| files::pick(tx, false))
     };
-    look::sheet(t).key("documents").child(look::section(
+    let over = s.drop_over == Some("documents");
+    look::sheet(t)
+        .key("documents")
+        .on_drop_files(|s: &mut State, dropped: &[std::path::PathBuf], _: &mut Tx| {
+            s.drop_over = None;
+            files::add_all(s, dropped.to_vec(), false);
+        })
+        .on_drop_hover(|s: &mut State, over: bool, _: &mut Tx| {
+            s.drop_over = over.then_some("documents");
+        })
+        .child(look::section(
         "documents-section",
         "Your other documents",
         Some("Certificates, references, an older CV. The assistant reads these when you ask about them, and keeps what it makes for you here."),
@@ -396,6 +456,7 @@ fn documents(s: &State, t: &Look) -> El {
             ),
         t,
     ))
+    .children(over.then(|| look::drop_here("Drop files to add them", t)))
 }
 
 /// Asks for the CV: a PDF, Word or text file, read into the CV box.
@@ -410,6 +471,21 @@ pub fn pick_cv(tx: &mut Tx) {
         Ok(None) => {}
         Err(e) => s.import_note = Some(format!("The file could not be opened: {e}")),
     });
+}
+
+/// Makes a part of the screen take a dropped CV. `place` is its name in `drop_over`.
+pub fn drop_cv(e: El, place: &'static str) -> El {
+    e.on_drop_files(
+        |s: &mut State, dropped: &[std::path::PathBuf], _: &mut Tx| {
+            s.drop_over = None;
+            if let Some(file) = dropped.first() {
+                state::import_file(s, file);
+            }
+        },
+    )
+    .on_drop_hover(move |s: &mut State, over: bool, _: &mut Tx| {
+        s.drop_over = over.then_some(place);
+    })
 }
 
 /// "Choose a file", and what reading it came to.
@@ -469,16 +545,32 @@ fn level(s: &State, t: &Look) -> El {
         }))
 }
 
-/// An employer the app cannot follow, said plainly under the tags.
-fn cannot_follow(i: usize, name: &str, t: &Look) -> El {
-    let words =
-        format!("{name}: we can't follow them yet. Add their jobs page to Job sites to watch.");
-    row()
-        .key(format!("company-{i}"))
-        .w_full()
-        .gap(6.0)
-        .child(look::status_mark(Tone::Caution, false, &icons::CIRCLE_ALERT, t).mt(2.0))
-        .child(look::words(words, ty::META, t.c.ink_2).shrink())
+/// The employers the app cannot follow, in one plain line however many there are.
+fn cannot_follow(s: &State, t: &Look) -> Option<El> {
+    let names: Vec<&str> = s
+        .company_checks
+        .iter()
+        .filter(|(_, known)| !known)
+        .map(|(name, _)| name.as_str())
+        .collect();
+    let words = match names.as_slice() {
+        [] => return None,
+        [one] => {
+            format!("We can't follow {one} yet. Add their jobs page to Job sites to watch instead.")
+        }
+        many => format!(
+            "We can't follow the {} marked employers yet. Add their jobs pages to Job sites to watch instead.",
+            many.len()
+        ),
+    };
+    Some(
+        row()
+            .key("cannot-follow")
+            .w_full()
+            .gap(6.0)
+            .child(look::status_mark(Tone::Caution, false, &icons::CIRCLE_ALERT, t).mt(2.0))
+            .child(look::words(words, ty::META, t.c.ink_2).shrink()),
+    )
 }
 
 /// The employers followed, the ones the app cannot follow, and the assistant's suggestions, each
@@ -534,7 +626,7 @@ fn employers(s: &State, t: &Look) -> El {
         .gap(space::S)
         .child(
             tags(
-                "Employers to follow",
+                EMPLOYERS,
                 &s.companies,
                 |s| &mut s.companies,
                 "Moniepoint",
@@ -543,30 +635,27 @@ fn employers(s: &State, t: &Look) -> El {
             )
             .child(suggest),
         )
-        .children(
-            s.company_checks
-                .iter()
-                .enumerate()
-                .filter(|(_, (_, known))| !known)
-                .map(|(i, (name, _))| cannot_follow(i, name, t)),
-        )
+        .children(cannot_follow(s, t))
         .children((!s.suggestions.is_empty()).then_some(rows))
 }
 
 /// The results pages the person saved from job sites, a box for another, and how the sites are
 /// searched. Indeed is always searched.
 fn sites(s: &State, t: &Look) -> El {
-    let kept = s
+    const NAME: &str = "Job sites to watch";
+    let pages: Vec<(&String, String)> = s
         .sites
         .iter()
         .filter_map(|link| Some((link, find::page_host(link)?)))
-        .map(|(link, host)| {
-            let remove = link.clone();
-            look::tag(&host, t)
-                .key(format!("page-{link}"))
-                .help(link.clone())
-                .on_press(move |s: &mut State| state::toggle_site(s, &remove))
-        });
+        .collect();
+    let (show, more) = fold(NAME, pages.len(), s, t);
+    let kept = pages.into_iter().take(show).map(|(link, host)| {
+        let gone = link.clone();
+        let remove = look::tag_remove(&host, t)
+            .key(format!("page-{link}"))
+            .on_press(move |s: &mut State| state::toggle_site(s, &gone));
+        look::tag(&host, false, Some(remove), t).help(link.clone())
+    });
     let typed = s.site_link.text.trim();
     let usable = find::page_host(typed).is_some();
     let add = look::secondary("Add", On::Sheet)
@@ -582,8 +671,9 @@ fn sites(s: &State, t: &Look) -> El {
                 .w_full()
                 .gap(6.0)
                 .flex_wrap()
-                .child(look::tag_fixed("Indeed", t))
-                .children(kept),
+                .child(look::tag("Indeed", false, None, t))
+                .children(kept)
+                .children(more),
         )
         .child(
             row()

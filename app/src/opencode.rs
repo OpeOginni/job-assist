@@ -789,6 +789,12 @@ impl Client {
         .map(|_| ())
     }
 
+    /// Puts a question away without an answer.
+    pub fn cancel_form(&self, session: &str, form: &str) -> Result<(), String> {
+        self.delete(&format!("/api/session/{session}/form/{form}"))
+            .map(|_| ())
+    }
+
     /// Questions waiting for an answer, across all sessions.
     pub fn pending_forms(&self) -> Result<Vec<Value>, String> {
         let v = self.get("/api/form")?;

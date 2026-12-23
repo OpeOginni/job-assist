@@ -16,6 +16,7 @@ mod logo;
 mod opencode;
 mod paths;
 mod prepare;
+mod profile;
 mod selftest;
 mod state;
 mod store;
@@ -41,6 +42,7 @@ fn main() {
         ui::view,
     );
     spec.min_size = Some((820.0, 540.0));
+    spec.on_key = Some(ui::window_key);
     // Headless snapshots (`--scene NAME`) are for development only.
     #[cfg(debug_assertions)]
     {

@@ -1,7 +1,7 @@
 //! Assistant: ask in plain words. The assistant finds and ranks jobs, checks links, prepares an
 //! application or updates the profile, and answers questions about the person's jobs.
 
-use rune::{El, Tx, col, row, text};
+use rune::{El, Tx, col, el, row, text};
 
 use super::icons;
 use super::jobs::{busy, employer, job_name, standing};
@@ -10,7 +10,8 @@ use super::notices;
 use crate::chat::{self, ChatMessage};
 use crate::files;
 use crate::opencode;
-use crate::state::{Phase, State};
+use crate::profile::{Card, CardState, List};
+use crate::state::{Phase, ProfileTab, Screen, State};
 use crate::store::Status;
 
 const STARTERS: &[&str] = &[
@@ -21,6 +22,7 @@ const STARTERS: &[&str] = &[
 ];
 
 pub fn page(s: &State, t: &Look) -> El {
+    let started = !s.chat_messages.is_empty();
     let conversation = col()
         .key("conversation")
         .role("log")
@@ -29,14 +31,17 @@ pub fn page(s: &State, t: &Look) -> El {
         .gap(space::L)
         .pt(space::M)
         .pb(space::L)
-        .children(notices(s, t))
-        .children(s.chat_messages.is_empty().then(|| empty(s, t)))
+        // What needs the person comes last, where the conversation is: above it, a longer one
+        // would push it out of sight.
+        .children(if started { Vec::new() } else { notices(s, t) })
+        .children((!started).then(|| empty(s, t)))
         .children(
             s.chat_messages
                 .iter()
                 .enumerate()
                 .map(|(i, m)| message(s, i, m, t)),
         )
+        .children(if started { notices(s, t) } else { Vec::new() })
         .children(s.chat_busy.then(|| progress(s, t)));
     let column = |e: El| e.w_full().max_w(READ_W).self_center().px(space::XL);
 
@@ -60,7 +65,23 @@ pub fn page(s: &State, t: &Look) -> El {
                 ))
                 .child(composer(s, t)),
         )
+        .on_drop_files(
+            |s: &mut State, dropped: &[std::path::PathBuf], _: &mut Tx| {
+                s.drop_over = None;
+                files::add_all(s, dropped.to_vec(), true);
+            },
+        )
+        .on_drop_hover(|s: &mut State, over: bool, _: &mut Tx| {
+            s.drop_over = over.then_some(DROP);
+        })
+        .children(
+            (s.drop_over == Some(DROP))
+                .then(|| look::drop_here("Drop files to add them to your message", t)),
+        )
 }
+
+/// The Assistant screen's name as a place to drop files.
+const DROP: &str = "assistant";
 
 /// The bar over the conversation. It stays put, so a message that scrolls up fades out under it
 /// instead of meeting the window's edge.
@@ -141,9 +162,7 @@ fn empty(s: &State, t: &Look) -> El {
         (Phase::Starting, _) => {
             "The assistant is starting up. Once it is ready, ask it anything about your search."
         }
-        (Phase::Ready, false) => {
-            "Connect an AI account first, then ask it anything about your search."
-        }
+        (Phase::Ready, false) => "Connect an AI account, then ask it anything about your search.",
         _ => {
             "It looks at the employers you name and on Indeed, checks each job against your CV, and brings back the best fits."
         }
@@ -157,10 +176,10 @@ fn empty(s: &State, t: &Look) -> El {
             &icons::MESSAGE_SQUARE,
             "What are you looking for?",
             about,
-            None,
+            needs_account(s).then(|| connect_button(t)),
             t,
         ))
-        .child(
+        .children((!needs_account(s)).then(|| {
             row()
                 .key("starters")
                 .w_full()
@@ -169,8 +188,20 @@ fn empty(s: &State, t: &Look) -> El {
                 .gap(space::S)
                 .flex_wrap()
                 .justify_center()
-                .children(starters),
-        )
+                .children(starters)
+        }))
+}
+
+fn needs_account(s: &State) -> bool {
+    matches!(s.phase, Phase::Ready) && !s.signed_in()
+}
+
+fn connect_button(t: &Look) -> El {
+    look::primary("Connect an AI account")
+        .icon(&icons::LOG_IN)
+        .build(t)
+        .key("chat-connect")
+        .on_press(|s: &mut State| s.setup_open = true)
 }
 
 /// A turn in the conversation. The person's words sit in a small bubble on the right; the
@@ -231,8 +262,9 @@ fn message(s: &State, i: usize, m: &ChatMessage, t: &Look) -> El {
         .gap(space::S)
         .children((!m.text.trim().is_empty()).then(|| look::body(m.text.clone(), t)))
         .children(documents(s, i, &m.files, t))
+        .children(copy(s, i, m, t))
         .children(m.notes.iter().map(|n| note(n, t)))
-        .children(m.notes.iter().find_map(|n| super::setup_button(n, t)))
+        .children(way_on(s, i, m, t))
         .children((missing > 0).then(|| {
             look::hint(
                 if missing == 1 {
@@ -244,6 +276,324 @@ fn message(s: &State, i: usize, m: &ChatMessage, t: &Look) -> El {
             )
         }))
         .children(card)
+        .children(m.profile.as_ref().and_then(|c| profile_card(s, i, c, t)))
+        .children(remembered(s, i, m, t))
+}
+
+/// From this many characters a reply is worth copying: a draft, an answer to practise.
+const COPY_FROM: usize = 200;
+
+fn copy(s: &State, i: usize, m: &ChatMessage, t: &Look) -> Option<El> {
+    let words = m.text.trim().to_owned();
+    if words.chars().count() < COPY_FROM {
+        return None;
+    }
+    let copied = s.chat_copied == Some(i);
+    let (icon, label) = if copied {
+        (&icons::CHECK, "Copied")
+    } else {
+        (&icons::COPY, "Copy")
+    };
+    Some(
+        look::secondary(label, On::Canvas)
+            .icon(icon)
+            .small()
+            .build(t)
+            .key(format!("msg-{i}-copy"))
+            .on_press(move |s: &mut State, tx: &mut Tx| {
+                tx.copy(words.clone());
+                s.chat_copied = Some(i);
+            }),
+    )
+}
+
+/// After a turn that went wrong or was stopped: the button that fixes it, and "Try again" while
+/// nothing has been said since.
+fn way_on(s: &State, i: usize, m: &ChatMessage, t: &Look) -> Option<El> {
+    let setup = m.notes.iter().find_map(|n| super::setup_button(n, t));
+    let again = (m.again && i + 1 == s.chat_messages.len() && chat::ready(s)).then(|| {
+        look::secondary("Try again", On::Canvas)
+            .icon(&icons::REFRESH_CW)
+            .small()
+            .build(t)
+            .key("chat-again")
+            .on_press(chat::try_again)
+    });
+    (setup.is_some() || again.is_some()).then(|| {
+        row()
+            .gap(space::S)
+            .flex_wrap()
+            .children(setup)
+            .children(again)
+    })
+}
+
+/// The facts a turn kept with the person's answers, each with a way to take it out again. What
+/// they have changed or deleted since shows as it is now.
+fn remembered(s: &State, i: usize, m: &ChatMessage, t: &Look) -> Option<El> {
+    if m.remembered.is_empty() {
+        return None;
+    }
+    let kept: Vec<_> = m
+        .remembered
+        .iter()
+        .filter_map(|r| {
+            s.answers
+                .iter()
+                .find(|a| a.id == r.id && a.question == r.question)
+        })
+        .collect();
+    if kept.is_empty() {
+        return Some(
+            row()
+                .w_full()
+                .child(look::hint("Taken out of your saved answers.", t)),
+        );
+    }
+    let mut rows = col().w_full();
+    for (n, a) in kept.into_iter().enumerate() {
+        if n > 0 {
+            rows = rows.child(look::rule(t));
+        }
+        let id = a.id.clone();
+        rows = rows.child(
+            row()
+                .w_full()
+                .py(space::S)
+                .gap(space::M)
+                .items_start()
+                .child(
+                    col()
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0)
+                        .gap(1.0)
+                        .child(look::meta(a.question.clone(), t))
+                        .child(look::body(a.answer.clone(), t)),
+                )
+                .child(
+                    look::icon_button(
+                        &icons::TRASH_2,
+                        "Take this out of my answers",
+                        look::IconKind::Danger,
+                        t,
+                    )
+                    .key(format!("msg-{i}-forget-{}", a.id))
+                    .on_press(move |s: &mut State| chat::forget(s, &id)),
+                ),
+        );
+    }
+    Some(
+        look::sheet(t)
+            .key(format!("msg-{i}-remembered"))
+            .role("group")
+            .label("Saved to your answers")
+            .padding(space::L - space::XS)
+            .gap(space::S)
+            .mt(space::XS)
+            .child(
+                row()
+                    .gap(space::S)
+                    .center_y()
+                    .child(look::glyph(&icons::CIRCLE_CHECK, look::ICON, t.c.good.fg))
+                    .child(look::line(
+                        "Saved to your answers",
+                        ty::BODY_STRONG,
+                        t.c.ink,
+                    )),
+            )
+            .child(rows)
+            .child(
+                look::secondary("See all my answers", On::Sheet)
+                    .small()
+                    .build(t)
+                    .on_press(|s: &mut State| {
+                        s.screen = Screen::Profile;
+                        s.profile_tab = ProfileTab::Answers;
+                    }),
+            ),
+    )
+}
+
+/// A change to the profile under a message. Suggested, its entries can be unticked before they
+/// are added; made, it can be undone.
+fn profile_card(s: &State, i: usize, card: &Card, t: &Look) -> Option<El> {
+    let items = &card.change.items;
+    let asked = card.state == CardState::Asked;
+    if card.state == CardState::Declined || card.change.is_empty() {
+        return None;
+    }
+    // A suggestion leaves out what the lists have had added since.
+    let shown: Vec<usize> = if asked {
+        items
+            .iter()
+            .enumerate()
+            .filter(|(_, x)| has(s, x.list, &x.value) == x.remove)
+            .map(|(n, _)| n)
+            .collect()
+    } else {
+        (0..items.len()).collect()
+    };
+    if shown.is_empty() && card.change.level.is_none() {
+        return None;
+    }
+    let ticked = shown.iter().filter(|n| !card.off.contains(n)).count();
+    let all = |remove: bool| items.iter().all(|x| x.remove == remove) && !items.is_empty();
+    let title = match (card.state, all(false), all(true)) {
+        (CardState::Asked, true, _) => "Add these to your profile?",
+        (CardState::Asked, _, true) => "Take these out of your profile?",
+        (CardState::Asked, ..) => "Change your profile?",
+        (CardState::Undone, ..) => "Undone",
+        (_, true, _) => "Added to your profile",
+        (_, _, true) => "Taken out of your profile",
+        _ => "Your profile is changed",
+    };
+    let mark = match card.state {
+        CardState::Asked => look::glyph(&icons::USER_ROUND, look::ICON, t.c.accent),
+        CardState::Undone => look::glyph(&icons::REFRESH_CW, look::ICON, t.c.hint),
+        _ => look::glyph(&icons::CIRCLE_CHECK, look::ICON, t.c.good.fg),
+    };
+    // One line a list; what goes out has a line of its own when both happen.
+    let mixed = !all(true) && !all(false);
+    let mut groups = Vec::new();
+    for list in List::ALL {
+        for remove in [false, true] {
+            let mine: Vec<usize> = shown
+                .iter()
+                .copied()
+                .filter(|&n| items[n].list == list && items[n].remove == remove)
+                .collect();
+            if mine.is_empty() {
+                continue;
+            }
+            let name = match (mixed, remove, asked) {
+                (false, ..) => list.name().to_owned(),
+                (_, false, true) => format!("Add to {}", list.name()),
+                (_, true, true) => format!("Take out of {}", list.name()),
+                (_, false, false) => format!("Added to {}", list.name()),
+                (_, true, false) => format!("Taken out of {}", list.name()),
+            };
+            let entries = mine.into_iter().map(|n| {
+                let label = list.label(&items[n].value);
+                if asked {
+                    look::pick(&label, !card.off.contains(&n), t)
+                        .key(format!("msg-{i}-pick-{n}"))
+                        .on_press(move |s: &mut State| chat::toggle_suggested(s, i, n))
+                } else {
+                    look::tag(&label, false, None, t)
+                }
+            });
+            groups.push(group(
+                name,
+                row().w_full().gap(6.0).flex_wrap().children(entries),
+                t,
+            ));
+        }
+    }
+    if let Some(level) = &card.change.level {
+        let words = match level.as_str() {
+            "junior" => "Starting out",
+            "mid" => "Some experience",
+            "senior" => "Experienced",
+            _ => "Any level",
+        };
+        groups.push(group(
+            "Level".into(),
+            row().child(look::tag(words, false, None, t)),
+            t,
+        ));
+    }
+    let actions = match card.state {
+        CardState::Asked => {
+            let some = ticked > 0 || card.change.level.is_some();
+            let go = look::primary(match (all(true), all(false)) {
+                (true, _) => format!("Take out {ticked}"),
+                (_, true) => format!("Add {ticked}"),
+                _ => "Change it".to_owned(),
+            })
+            .small()
+            .disabled(!some)
+            .build(t)
+            .key(format!("msg-{i}-accept"));
+            row()
+                .gap(space::S)
+                .child(if some {
+                    go.on_press(move |s: &mut State| chat::accept_suggested(s, i))
+                } else {
+                    go
+                })
+                .child(
+                    look::secondary("No thanks", On::Sheet)
+                        .small()
+                        .build(t)
+                        .key(format!("msg-{i}-decline"))
+                        .on_press(move |s: &mut State| chat::decline_suggested(s, i)),
+                )
+        }
+        CardState::Undone => {
+            return Some(
+                row()
+                    .w_full()
+                    .child(look::hint("Undone. Your profile is as it was.", t)),
+            );
+        }
+        _ => row()
+            .gap(space::S)
+            .child(
+                look::secondary("Undo", On::Sheet)
+                    .small()
+                    .build(t)
+                    .key(format!("msg-{i}-undo"))
+                    .on_press(move |s: &mut State| chat::undo_change(s, i)),
+            )
+            .child(
+                look::secondary("See my profile", On::Sheet)
+                    .small()
+                    .build(t)
+                    .on_press(|s: &mut State| {
+                        s.screen = Screen::Profile;
+                        s.profile_tab = ProfileTab::Search;
+                    }),
+            ),
+    };
+    Some(
+        look::sheet(t)
+            .key(format!("msg-{i}-profile"))
+            .role("group")
+            .label(title)
+            .padding(space::L - space::XS)
+            .gap(space::M)
+            .mt(space::XS)
+            .child(row().gap(space::S).center_y().child(mark).child(look::line(
+                title,
+                ty::BODY_STRONG,
+                t.c.ink,
+            )))
+            .children(groups)
+            .child(actions),
+    )
+}
+
+fn group(name: String, entries: El, t: &Look) -> El {
+    col()
+        .w_full()
+        .gap(6.0)
+        .child(look::line(name, ty::META, t.c.ink_2))
+        .child(entries)
+}
+
+/// Whether a Profile list, as it was last saved, holds this.
+fn has(s: &State, list: List, value: &str) -> bool {
+    let saved = |text: &str| crate::store::split_list(text);
+    let kept = match list {
+        List::Roles => saved(&s.saved.roles),
+        List::OtherTitles => saved(&s.saved.other_titles),
+        List::Locations => saved(&s.saved.locations),
+        List::Avoid => saved(&s.saved.avoid),
+        List::Companies => saved(&s.saved.companies),
+        List::Sites => s.sites.clone(),
+    };
+    list.find(&kept, value).is_some()
 }
 
 /// The documents sent with a message or made in answer to it, as cards: a click previews one,
@@ -268,10 +618,6 @@ fn file_card(s: &State, i: usize, name: &str, t: &Look) -> El {
     let open = name.to_owned();
     let face = row()
         .key(format!("msg-{i}-file-{name}"))
-        .role("button")
-        .label(format!("Preview {name}"))
-        .focusable(true)
-        .focus_ring(2.0, 2.0, t.c.accent)
         .grow(1.0)
         .shrink()
         .min_w(0.0)
@@ -279,7 +625,6 @@ fn file_card(s: &State, i: usize, name: &str, t: &Look) -> El {
         .gap(space::S)
         .center_y()
         .radius(look::radius::CONTROL)
-        .hover_fill(t.c.well)
         .child(look::file_tile(name, 36.0, t))
         .child(
             col()
@@ -291,7 +636,12 @@ fn file_card(s: &State, i: usize, name: &str, t: &Look) -> El {
                 .child(look::line(about, ty::META, t.c.ink_2)),
         );
     let face = if here {
-        face.on_press(move |s: &mut State| files::preview(s, &open))
+        face.role("button")
+            .label(format!("Preview {name}"))
+            .focusable(true)
+            .focus_ring(2.0, 2.0, t.c.accent)
+            .hover_fill(t.c.well)
+            .on_press(move |s: &mut State| files::preview(s, &open))
     } else {
         face
     };
@@ -315,8 +665,10 @@ fn file_card(s: &State, i: usize, name: &str, t: &Look) -> El {
         .key(format!("msg-{i}-save-{name}"))
         .on_press(move |s: &mut State| files::save_to_downloads(s, &save))
     });
-    look::file_card(t)
-        .w(300.0)
+    let card = look::file_card(t);
+    // A file that is gone cannot be opened, so its card does not look as if it could.
+    let card = if here { card } else { card.opacity(0.55) };
+    card.w(300.0)
         .pr(space::XS)
         .gap(space::XS)
         .center_y()
@@ -409,32 +761,42 @@ fn progress(s: &State, t: &Look) -> El {
         .w_full()
         .gap(space::S)
         .children((!s.chat_stream.trim().is_empty()).then(|| look::body(s.chat_stream.clone(), t)))
-        .child(row().role("status").w_full().child(look::status(
-            Tone::Quiet,
-            true,
-            &icons::CLOCK,
-            words,
-            t,
-        )))
+        .children(steps(s, t))
+        // While a question waits under it, the question says what is going on.
+        .children(s.chat_question().is_none().then(|| {
+            row().role("status").w_full().child(look::status(
+                Tone::Quiet,
+                true,
+                &icons::CLOCK,
+                words,
+                t,
+            ))
+        }))
+}
+
+/// What a search has finished so far, a line each; what it is doing now comes under them.
+fn steps(s: &State, t: &Look) -> Option<El> {
+    let (_, done) = s.chat_steps.split_last()?;
+    (!done.is_empty()).then(|| {
+        col()
+            .key("chat-steps")
+            .w_full()
+            .gap(space::S)
+            .children(done.iter().map(|step| {
+                look::with_icon(
+                    &icons::CHECK,
+                    chat::step_done(step),
+                    ty::META,
+                    t.c.ink_2,
+                    t.c.good.fg,
+                )
+            }))
+    })
 }
 
 /// The composer: the message on top; Attach, the model and Send underneath.
 /// While the assistant works there is Stop, and a new message stops what it was doing.
 fn composer(s: &State, t: &Look) -> El {
-    let written = !s.chat_input.text.trim().is_empty() || !s.chat_files.is_empty();
-    let can = chat::connected(s) && written;
-    let send = (written || !s.chat_busy).then(|| {
-        let b = look::primary("Send")
-            .small()
-            .disabled(!can)
-            .build(t)
-            .key("chat-send");
-        if can {
-            b.on_press(|s: &mut State| chat::send(s, s.chat_input.text.clone()))
-        } else {
-            b
-        }
-    });
     let stop = s.chat_busy.then(|| {
         look::stop("Stop")
             .icon(&icons::SQUARE)
@@ -444,19 +806,39 @@ fn composer(s: &State, t: &Look) -> El {
             .help("Stop what the assistant is doing, so you can ask for something else")
             .on_press(chat::stop)
     });
+    // A question takes the composer's place. What was being typed waits, and comes back.
+    if let Some(q) = s.chat_question() {
+        let ask = super::question(q, Some(stop.unwrap_or_else(rune::el)), t);
+        return col().key("composer").w_full().child(ask);
+    }
+    let written = !s.chat_input.text.trim().is_empty() || !s.chat_files.is_empty();
+    // Files still being read would be left out of the message.
+    let can = chat::connected(s) && written && s.files_reading.is_empty();
+    let send = (written || !s.chat_busy).then(|| {
+        let b = look::primary("Send")
+            .small()
+            .disabled(!can)
+            .build(t)
+            .key("chat-send");
+        let b = if s.chat_busy {
+            b.help("Stops what it is doing and sends this instead")
+        } else {
+            b
+        };
+        if can {
+            b.on_press(|s: &mut State| chat::send(s, s.chat_input.text.clone()))
+        } else {
+            b
+        }
+    });
     let attach = look::secondary("Attach", On::Sheet)
         .icon(&icons::PAPERCLIP)
         .small()
-        .busy(s.adding_files)
         .build(t)
         .key("chat-attach");
-    let attach = if s.adding_files {
-        attach
-    } else {
-        attach
-            .help("Give the assistant a document: a certificate, a reference, a spreadsheet, a picture")
-            .on_press(|_: &mut State, tx: &mut Tx| files::pick(tx, true))
-    };
+    let attach = attach
+        .help("Give the assistant a document: a certificate, a reference, a spreadsheet, a picture")
+        .on_press(|_: &mut State, tx: &mut Tx| files::pick(tx, true));
     let model = look::secondary(chat::model_name(s), On::Sheet)
         .icon(look::provider_icon(
             s.model.as_ref().map_or("openai", |m| m.provider.as_str()),
@@ -477,17 +859,39 @@ fn composer(s: &State, t: &Look) -> El {
         .flex_wrap()
         .children(s.chat_files.iter().map(|name| {
             let drop = name.clone();
-            look::secondary(look::short_name(name), On::Sheet)
-                .icon(&icons::FILE_TEXT)
-                .icon_end(&icons::X)
-                .small()
-                .build(t)
+            let remove = look::tag_remove(name, t)
                 .key(format!("chat-file-{name}"))
-                .help(format!("Leave {name} out of this message"))
-                .on_press(move |s: &mut State| s.chat_files.retain(|n| *n != drop))
+                .on_press(move |s: &mut State| s.chat_files.retain(|n| *n != drop));
+            look::file_chip(name, remove, t)
+        }))
+        .children(s.files_reading.iter().enumerate().map(|(n, name)| {
+            let busy =
+                el().size(20.0, 20.0)
+                    .center()
+                    .child(look::spinner(look::ICON_SMALL, t.c.ink_2, t));
+            look::file_chip(name, busy, t)
+                .key(format!("reading-{n}"))
+                .role("status")
+                .label(format!("Reading {name}"))
         }))
         .children(s.files_note.as_ref().map(|e| note(e, t)));
-    let above = (!s.chat_files.is_empty() || s.files_note.is_some()).then_some(waiting);
+    let account = (needs_account(s) && !s.chat_messages.is_empty()).then(|| {
+        row()
+            .w_full()
+            .px(space::XS)
+            .gap(space::M)
+            .center_y()
+            .child(look::line("No AI account is connected.", ty::BODY, t.c.ink_2).grow(1.0))
+            .child(connect_button(t).self_center())
+    });
+    let files = !s.chat_files.is_empty() || !s.files_reading.is_empty() || s.files_note.is_some();
+    let above = (files || account.is_some()).then(|| {
+        col()
+            .w_full()
+            .gap(space::S)
+            .children(account)
+            .children(files.then_some(waiting))
+    });
     let field = look::composer(
         &s.chat_input,
         "Message the assistant",
@@ -495,7 +899,7 @@ fn composer(s: &State, t: &Look) -> El {
         (2, 10),
         |s: &mut State| &mut s.chat_input,
         Box::new(|s: &mut State, _: &mut Tx| {
-            if chat::connected(s) {
+            if chat::connected(s) && s.files_reading.is_empty() {
                 chat::send(s, s.chat_input.text.clone());
             }
         }),
@@ -542,6 +946,31 @@ fn preview(s: &State, p: &files::Preview, t: &Look, layer: &mut Vec<El>) {
                         .role("img")
                         .label(p.name.clone()),
                 ),
+                t,
+            )
+        }
+        PreviewBody::Pages(pages, all) => {
+            let more = all - pages.len();
+            look::scroll_area(
+                "doc-preview-scroll",
+                col()
+                    .w_full()
+                    .gap(space::M)
+                    .children(pages.iter().enumerate().map(|(n, (px, _, _))| {
+                        // A hairline frame, so a white page reads on a white panel.
+                        col().w_full().padding(1.0).fill(t.c.line_strong).child(
+                            el().role("img")
+                                .label(format!("{}, page {} of {all}", p.name, n + 1))
+                                .w_full()
+                                .pixels(px),
+                        )
+                    }))
+                    .children((more > 0).then(|| {
+                        look::hint(
+                            format!("{more} more pages. Open the file to see them all."),
+                            t,
+                        )
+                    })),
                 t,
             )
         }

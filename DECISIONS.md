@@ -87,6 +87,16 @@ The app is named **J*b Assist** (filesystem paths, folders and installer filenam
   action (`chat-action.json`), and the app runs the real ATS feeds, browser job sites, and
   scoring itself — keeping every safety gate intact and never inventing postings.
 
+- **A question takes the composer's place (2026-12-23),** as in T3 Code: one part at a time, picked by a
+  click or a number key or answered in their own words, and it can be skipped. Errors and the extension's
+  steps sit under the newest message, where they are in sight. A stopped or failed turn has "Try again",
+  and facts the assistant keeps show in a card that can take them out again. Files can be dropped on the
+  chat, on the CV step and on Profile.
+- **The Assistant can change the Profile lists (extended 2026-12-23).** Asked outright, it adds to or takes
+  out of any list and the change shows under its reply with Undo. When it thinks of something itself, it
+  suggests: a card whose entries the person ticks, with "Add" and "No thanks". Nothing changes before
+  that, and what they turn down is not suggested again. A site must be a public https link. The agent
+  writes only its request; the app checks it and makes the change (`app/src/profile.rs`).
 - **The person can stop the chat and ask again (added 2026-12-16):** Stop, or sending a new message,
   ends the running turn with everything under it: the conversation, the browser search and the checks
   against the CV. The next turn starts once the old one has ended, because both use the same files.
@@ -150,6 +160,8 @@ The app is named **J*b Assist** (filesystem paths, folders and installer filenam
 
 ## 4. PDF rendering and preview
 
+- **Other PDFs** (a certificate someone adds) preview as pages through hayro, the PDF renderer Typst already
+  brings, the first 10 pages at most. One that can't be drawn shows its text.
 - **Typst compiled into the app** turns the CV and letter data into a PDF, and the same compile gives
   page images. Rune shows the images, and "Open PDF" opens the file in the system viewer.
   Pure Rust, no browser engine, same output on Windows and macOS.

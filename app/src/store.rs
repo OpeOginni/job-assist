@@ -339,7 +339,7 @@ impl Paths {
         question: &str,
         answer: &str,
         job_id: Option<String>,
-    ) -> Result<(), String> {
+    ) -> Result<Option<String>, String> {
         let _guard = lock(&ANSWERS_LOCK);
         let path = self.data.join("answers.json");
         let mut answers: Vec<Answer> = read_list(&path)?;
@@ -347,7 +347,7 @@ impl Paths {
             .iter()
             .any(|a| a.question == question && a.answer == answer && a.job_id == job_id)
         {
-            return Ok(());
+            return Ok(None);
         }
         let next = answers
             .iter()
@@ -355,14 +355,15 @@ impl Paths {
             .max()
             .unwrap_or(0)
             + 1;
+        let id = format!("a{next}");
         answers.push(Answer {
-            id: format!("a{next}"),
+            id: id.clone(),
             question: question.into(),
             answer: answer.into(),
             date: today(),
             job_id,
         });
-        write_json(&path, &answers)
+        write_json(&path, &answers).map(|_| Some(id))
     }
 
     /// Changes a saved answer's words, or removes it with `None`. A file that cannot be read is

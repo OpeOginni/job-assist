@@ -57,19 +57,11 @@ pub fn page(s: &State, t: &Look) -> El {
         .child(add_bar(s, t))
         .children(said)
         .child(body)
-        // Escape closes the open job, back to the whole list.
-        .on_key(|s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx| {
-            let close = matches!(ev.key, rune::Key::Escape) && s.selected.is_some();
-            if close {
-                close_job(s, tx);
-            }
-            close
-        })
 }
 
 /// Back to the whole list. The list widens at once: an open job fading out over rows that grow
 /// under it reads as a mess.
-fn close_job(s: &mut State, tx: &mut Tx) {
+pub fn close_job(s: &mut State, tx: &mut Tx) {
     tx.instant();
     s.select(None);
 }
