@@ -814,7 +814,8 @@ fn composer(s: &State, t: &Look) -> El {
     }
     let written = !s.chat_input.text.trim().is_empty() || !s.chat_files.is_empty();
     // Files still being read would be left out of the message.
-    let can = chat::connected(s) && written && s.files_reading.is_empty();
+    let reading = files::attaching(s);
+    let can = chat::connected(s) && written && reading.is_empty();
     let send = (written || !s.chat_busy).then(|| {
         let b = look::primary("Send")
             .small()
@@ -865,7 +866,7 @@ fn composer(s: &State, t: &Look) -> El {
                 .on_press(move |s: &mut State| s.chat_files.retain(|n| *n != drop));
             look::file_chip(name, remove, t)
         }))
-        .children(s.files_reading.iter().enumerate().map(|(n, name)| {
+        .children(reading.iter().enumerate().map(|(n, name)| {
             let busy =
                 el().size(20.0, 20.0)
                     .center()
@@ -885,7 +886,7 @@ fn composer(s: &State, t: &Look) -> El {
             .child(look::line("No AI account is connected.", ty::BODY, t.c.ink_2).grow(1.0))
             .child(connect_button(t).self_center())
     });
-    let files = !s.chat_files.is_empty() || !s.files_reading.is_empty() || s.files_note.is_some();
+    let files = !s.chat_files.is_empty() || !reading.is_empty() || s.files_note.is_some();
     let above = (files || account.is_some()).then(|| {
         col()
             .w_full()
@@ -900,7 +901,7 @@ fn composer(s: &State, t: &Look) -> El {
         (2, 10),
         |s: &mut State| &mut s.chat_input,
         Box::new(|s: &mut State, _: &mut Tx| {
-            if chat::connected(s) && s.files_reading.is_empty() {
+            if chat::connected(s) && files::attaching(s).is_empty() {
                 chat::send(s, s.chat_input.text.clone());
             }
         }),

@@ -189,6 +189,16 @@ pub fn add_all(s: &mut State, files: Vec<PathBuf>, attach: bool) {
     }
 }
 
+/// Files picked or dropped for the next message that are still being read, or waiting to be.
+pub fn attaching(s: &State) -> Vec<String> {
+    let waiting = s.files_next.iter().filter(|(_, attach)| *attach);
+    s.files_reading
+        .iter()
+        .cloned()
+        .chain(waiting.filter_map(|(f, _)| Some(f.file_name()?.to_string_lossy().into_owned())))
+        .collect()
+}
+
 /// Opens a document in the program the computer uses for it.
 pub fn open(s: &mut State, name: &str) {
     if list(&s.paths).iter().any(|n| n == name) {
@@ -385,6 +395,21 @@ pub fn remove(s: &mut State, name: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A file dropped on the chat while a Profile upload is read waits its turn: Send waits too.
+    #[test]
+    fn a_waiting_attachment_holds_the_message() {
+        let root =
+            std::env::temp_dir().join(format!("jsa-files-{}", uuid::Uuid::new_v4().simple()));
+        let mut s = State::open(Paths::under(root.join("data"), root), None);
+        s.adding_files = true;
+        add_all(&mut s, vec!["/x/reference.pdf".into()], false);
+        assert!(attaching(&s).is_empty(), "not for the message");
+        add_all(&mut s, vec!["/x/certificate.pdf".into()], true);
+        assert_eq!(attaching(&s), ["certificate.pdf"]);
+        crate::chat::send(&mut s, "Check this".into());
+        assert!(s.chat_messages.is_empty());
+    }
 
     #[test]
     fn spreadsheets_preview_as_rows_with_quoted_cells() {

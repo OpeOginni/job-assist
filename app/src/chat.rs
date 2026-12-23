@@ -361,6 +361,9 @@ fn text_of(v: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// Shown before a search of LinkedIn, which only happens when the person asks for it.
+const LINKEDIN_WARNING: &str = "LinkedIn doesn't allow apps to search it for you, and it can restrict your account. The search stops if LinkedIn asks for a check. Press Stop if you would rather look there yourself.";
+
 /// How many job sites one search visits.
 const MAX_SITES: usize = 5;
 /// How many links one message can add.
@@ -540,8 +543,10 @@ fn write_context(paths: &Paths) -> Result<(), String> {
         .messages
         .iter()
         .filter_map(|m| m.profile.as_ref())
-        .filter(|c| c.state == CardState::Declined)
-        .flat_map(|c| &c.change.items)
+        .flat_map(|c| match c.state {
+            CardState::Declined => &c.change.items,
+            _ => &c.left_out,
+        })
         .map(|i| json!({ "list": i.list, "value": i.value }))
         .collect();
     write_json(
@@ -611,7 +616,7 @@ fn tell(handle: &AppHandle<State>, client: &Client, f: impl FnOnce(&mut State) +
 /// The person sent a message. One still being answered is stopped first.
 pub fn send(s: &mut State, text: String) {
     let text = text.trim().to_owned();
-    if text.is_empty() && s.chat_files.is_empty() {
+    if !files::attaching(s).is_empty() || (text.is_empty() && s.chat_files.is_empty()) {
         return;
     }
     stop(s);
@@ -664,6 +669,8 @@ pub fn send(s: &mut State, text: String) {
             }),
             Ok(turn) => {
                 let made = files::changed(&paths, &before);
+                let warn = matches!(&turn.action, Action::Search(q) if q.on_linkedin())
+                    .then(|| LINKEDIN_WARNING.to_owned());
                 tell(&handle, &client, move |s| {
                     s.chat_session = Some(turn.session);
                     // The reply replaces what streamed in while it was written.
@@ -698,6 +705,7 @@ pub fn send(s: &mut State, text: String) {
                         && made.is_empty()
                         && suggest.is_none()
                         && remembered.is_empty()
+                        && warn.is_none()
                     {
                         s.save_chat();
                     } else {
@@ -705,7 +713,7 @@ pub fn send(s: &mut State, text: String) {
                             files: made,
                             profile: suggest,
                             remembered,
-                            notes: notes.into_iter().collect(),
+                            notes: notes.into_iter().chain(warn).collect(),
                             ..ChatMessage::assistant(turn.reply)
                         });
                     }
@@ -739,8 +747,13 @@ pub fn try_again(s: &mut State) {
 
 /// Takes a remembered fact out of the person's answers again.
 pub fn forget(s: &mut State, id: &str) {
-    if let Err(e) = s.paths.change_answer(id, None) {
-        s.error = Some(e);
+    match s.paths.change_answer(id, None) {
+        // Open for editing on the Profile: there is nothing left to edit.
+        Ok(()) if s.answer_edit.as_ref().is_some_and(|(open, _)| open == id) => {
+            s.answer_edit = None
+        }
+        Ok(()) => {}
+        Err(e) => s.error = Some(e),
     }
     s.answers = s.paths.load_answers();
 }
@@ -1164,11 +1177,17 @@ pub fn accept_suggested(s: &mut State, message: usize) {
     else {
         return;
     };
-    let mut at = 0..;
-    change
-        .items
-        .retain(|_| !off.contains(&at.next().unwrap_or(0)));
-    settle(s, message, &change, CardState::Done);
+    let (out, taken): (Vec<_>, Vec<_>) = std::mem::take(&mut change.items)
+        .into_iter()
+        .enumerate()
+        .partition(|(n, _)| off.contains(n));
+    change.items = taken.into_iter().map(|(_, item)| item).collect();
+    if settle(s, message, &change, CardState::Done)
+        && let Some(card) = card(s, message)
+    {
+        card.left_out = out.into_iter().map(|(_, item)| item).collect();
+        s.save_chat();
+    }
 }
 
 /// Takes back a change shown in the chat.
@@ -1189,8 +1208,8 @@ fn card(s: &mut State, message: usize) -> Option<&mut Card> {
     s.chat_messages.get_mut(message)?.profile.as_mut()
 }
 
-/// Makes a change from a card and leaves the card saying so.
-fn settle(s: &mut State, message: usize, change: &Change, state: CardState) {
+/// Makes a change from a card and leaves the card saying so. Whether it was made.
+fn settle(s: &mut State, message: usize, change: &Change, state: CardState) -> bool {
     match profile::apply(s, change) {
         Ok(done) => {
             if let Some(card) = card(s, message) {
@@ -1202,8 +1221,12 @@ fn settle(s: &mut State, message: usize, change: &Change, state: CardState) {
                 card.state = state;
             }
             s.save_chat();
+            true
         }
-        Err(e) => s.error = Some(e),
+        Err(e) => {
+            s.error = Some(e);
+            false
+        }
     }
 }
 
@@ -1249,7 +1272,7 @@ pub fn bar_route(text: &str) -> BarRoute {
 /// Whether the assistant can take a message now: the engine is up, the person is signed in, and
 /// it is not answering another.
 pub fn ready(s: &State) -> bool {
-    connected(s) && !s.chat_busy
+    connected(s) && !s.chat_busy && files::attaching(s).is_empty()
 }
 
 /// Whether the assistant can take a message, if only by stopping the one it is on.
@@ -1896,6 +1919,13 @@ mod tests {
             s.chat_messages,
             "kept in chat.json"
         );
+        // What they left unticked is turned down as much as a whole card is.
+        write_context(&s.paths).unwrap();
+        let context: Value = read_json(&s.paths.app_file("chat-context.json")).unwrap();
+        assert_eq!(
+            context["declined"],
+            json!([{ "list": "companies", "value": "Wise" }])
+        );
 
         s.chat_messages[0].profile.as_mut().unwrap().state = CardState::Asked;
         decline_suggested(&mut s, 0);
@@ -1905,6 +1935,37 @@ mod tests {
             context["declined"][0],
             json!({ "list": "companies", "value": "Monzo" })
         );
+    }
+
+    /// Forgetting an answer in the chat closes its editor on the Profile, and its id is not given
+    /// to the next answer: saving the old edit would have overwritten that one.
+    #[test]
+    fn a_forgotten_answer_is_gone_everywhere() {
+        let mut s = State::open(temp_paths(), None);
+        let id = s.paths.add_answer("First aid?", "Yes", None).unwrap();
+        let id = id.unwrap();
+        s.answer_edit = Some((id.clone(), TextEdit::new("Yes, level 3")));
+        forget(&mut s, &id);
+        assert!(s.answer_edit.is_none() && s.answers.is_empty());
+        let next = s.paths.add_answer("SQL?", "Two years", None).unwrap();
+        assert_ne!(next.unwrap(), id);
+        assert!(s.paths.change_answer(&id, Some("Yes, level 3")).is_err());
+        assert_eq!(s.paths.load_answers()[0].answer, "Two years");
+    }
+
+    #[test]
+    fn a_search_on_linkedin_warns_first() {
+        let on = |action: &str| {
+            let file = format!(r#"{{"reply":"x","action":{action}}}"#);
+            let (_, action) = parse_action(Some(&file), "");
+            matches!(action, Action::Search(q) if q.on_linkedin())
+        };
+        assert!(on(r#"{"kind":"search","sites":["linkedin.com"]}"#));
+        assert!(on(
+            r#"{"kind":"search","missions":[{"brief":"Remote.","sites":["google.com","LinkedIn"]}]}"#
+        ));
+        assert!(!on(r#"{"kind":"search","sites":["indeed.com"]}"#));
+        assert!(!on(r#"{"kind":"search"}"#));
     }
 
     #[test]

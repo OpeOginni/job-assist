@@ -85,6 +85,17 @@ pub fn site_of(url: &str) -> Option<&'static (&'static str, &'static str, &'stat
         .find(|(_, _, h)| host == *h || host.ends_with(&format!(".{h}")))
 }
 
+/// LinkedIn, by its name, host or link: searched only when the person asks for it, never every day.
+/// Its terms forbid automated browsing, and it restricts accounts for it (DECISIONS.md, 1a).
+pub fn only_when_asked(site: &str) -> bool {
+    let site = site.trim().to_ascii_lowercase();
+    let link = match site.contains("://") {
+        true => site.clone(),
+        false => format!("https://{site}"),
+    };
+    site == "linkedin" || site_of(&link).is_some_and(|(id, _, _)| *id == "linkedin")
+}
+
 fn ats_name(ats: &str) -> &str {
     match ats {
         "greenhouse" => "Greenhouse",
@@ -145,10 +156,12 @@ pub fn run(handle: AppHandle<State>, client: Client, model: ModelRef, paths: Pat
 }
 
 /// Where every search looks unless the person names a site: Indeed, and the results pages they
-/// saved. LinkedIn only when named: it can restrict an account for automated browsing, so it is
-/// never part of the daily run (DECISIONS.md, section 1a).
+/// saved. Never LinkedIn, saved or not: see [`only_when_asked`].
 fn usual_sites(profile: &Profile) -> Vec<String> {
-    let pages = profile.sites.iter().filter(|s| page_host(s).is_some());
+    let pages = profile
+        .sites
+        .iter()
+        .filter(|s| page_host(s).is_some() && !only_when_asked(s));
     std::iter::once("indeed".to_owned())
         .chain(pages.cloned())
         .collect()
@@ -753,6 +766,14 @@ impl Mission {
             hosts.push("google.com".to_owned());
         }
         hosts
+    }
+}
+
+impl SearchQuery {
+    /// Whether it searches LinkedIn in the browser, because the person asked for it.
+    pub fn on_linkedin(&self) -> bool {
+        let planned = self.missions.iter().flat_map(|m| &m.sites);
+        self.use_sites && self.sites.iter().chain(planned).any(|s| only_when_asked(s))
     }
 }
 
@@ -1765,6 +1786,22 @@ mod tests {
         assert_eq!(ask(&["indeed"], &profile), ["indeed"], "only the one named");
         assert_eq!(ask(&["linkedin"], &Profile::default()), ["linkedin"]);
         assert_eq!(ask(&[], &profile), ["indeed", page]);
+        // LinkedIn is searched when asked for, never every day, whatever the profile holds.
+        let saved = Profile {
+            sites: vec![
+                "https://www.linkedin.com/jobs/search/".into(),
+                "https://uk.linkedin.com/jobs/nurse-jobs".into(),
+                page.into(),
+            ],
+            ..Profile::default()
+        };
+        assert_eq!(usual_sites(&saved), ["indeed", page]);
+        for site in ["linkedin", "LinkedIn.com", "http://linkedin.com/jobs"] {
+            assert!(only_when_asked(site), "{site}");
+        }
+        for site in ["indeed", "notlinkedin.com", "https://x.test/linkedin.com"] {
+            assert!(!only_when_asked(site), "{site}");
+        }
         assert!(sites_for(&SearchQuery::default(), &profile).is_empty());
     }
 

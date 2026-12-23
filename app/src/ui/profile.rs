@@ -652,7 +652,8 @@ fn sites(s: &State, t: &Look) -> El {
         look::tag(&host, false, Some(remove), t).help(link.clone())
     });
     let typed = s.site_link.text.trim();
-    let usable = find::page_host(typed).is_some();
+    let linkedin = find::only_when_asked(typed);
+    let usable = find::page_host(typed).is_some() && !linkedin;
     let add = look::secondary("Add", On::Sheet)
         .icon(&icons::PLUS)
         .build(t)
@@ -699,12 +700,16 @@ fn sites(s: &State, t: &Look) -> El {
                 Tone::Caution,
                 false,
                 &icons::CIRCLE_ALERT,
-                "Paste the whole link, starting with https://",
+                if linkedin {
+                    "LinkedIn can't be searched every day. Ask the Assistant instead."
+                } else {
+                    "Paste the whole link, starting with https://"
+                },
                 t,
             )
         }))
         .child(look::hint(
-            "The app only reads these sites; it never applies or messages anyone there. LinkedIn is searched only when you ask the Assistant, because it can restrict accounts for this.",
+            "The app only reads these sites; it never applies or messages anyone there. LinkedIn is searched only when you ask the Assistant, because it doesn't allow this and can restrict accounts.",
             t,
         ))
 }

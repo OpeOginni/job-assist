@@ -185,6 +185,9 @@ pub struct State {
     pub saved: ProfileTexts,
     /// Why the last save failed.
     pub profile_note: Option<String>,
+    /// The saved profile could not be read when the app opened, so its fields started empty.
+    /// The file is copied aside before the person saves over it.
+    pub profile_unread: bool,
     /// Runs, steps, failures and logos, by job id.
     pub per_job: HashMap<String, PerJob>,
     pub questions: Vec<Question>,
@@ -325,7 +328,10 @@ impl State {
     /// The state for the data in `paths`.
     pub fn open(paths: Paths, handle: Option<AppHandle<State>>) -> State {
         let _ = paths.ensure();
-        let profile = paths.load_profile();
+        let (profile, unread) = match paths.profile_to_change() {
+            Ok(profile) => (profile, None),
+            Err(e) => (Profile::default(), Some(e)),
+        };
         let jobs = paths.load_jobs();
         let cv = paths.load_cv();
         let mut s = State {
@@ -366,9 +372,10 @@ impl State {
             avoid: TextEdit::new(profile.avoid.join(", ")),
             saved: Default::default(),
             profile_note: None,
+            profile_unread: unread.is_some(),
             per_job: HashMap::new(),
             questions: Vec::new(),
-            error: None,
+            error: unread,
             search_query: TextEdit::default(),
             search_hits: Vec::new(),
             finding: false,
@@ -504,6 +511,7 @@ impl State {
             self.submit_for_me = false;
             self.line_edit = None;
             self.open_asks.clear();
+            self.status_menu = None;
             self.posting_text = TextEdit::default();
         }
         self.job_menu = false;
@@ -975,12 +983,16 @@ pub fn save_profile(s: &mut State) {
         avoid: store::split_list(&s.avoid.text),
         sites: s.sites.clone(),
     };
-    match s
-        .paths
-        .save_cv(&s.cv.text)
+    let kept = match s.profile_unread {
+        true => s.paths.keep_unread_profile(),
+        false => Ok(()),
+    };
+    match kept
+        .and_then(|_| s.paths.save_cv(&s.cv.text))
         .and_then(|_| s.paths.save_profile(&profile))
     {
         Ok(()) => {
+            s.profile_unread = false;
             s.saved = s.profile_texts();
             s.profile_note = None;
         }
@@ -2109,9 +2121,11 @@ pub fn add_employer(s: &mut State, name: &str) {
     if !companies.iter().any(|c| c.eq_ignore_ascii_case(name)) {
         companies.push(name.to_owned());
     }
-    let mut profile = s.paths.load_profile();
-    profile.companies = companies.clone();
-    match s.paths.save_profile(&profile) {
+    let saved = s.paths.profile_to_change().and_then(|mut profile| {
+        profile.companies = companies.clone();
+        s.paths.save_profile(&profile)
+    });
+    match saved {
         Ok(()) => {
             set_saved(
                 &mut s.companies,
@@ -2127,22 +2141,25 @@ pub fn add_employer(s: &mut State, name: &str) {
 
 /// Adds or removes a saved results page, saved straight away.
 pub fn toggle_site(s: &mut State, site: &str) {
-    if let Some(at) = s.sites.iter().position(|x| x == site) {
-        s.sites.remove(at);
-    } else {
-        s.sites.push(site.to_owned());
+    let mut sites = s.sites.clone();
+    match sites.iter().position(|x| x == site) {
+        Some(at) => drop(sites.remove(at)),
+        None => sites.push(site.to_owned()),
     }
-    let mut profile = s.paths.load_profile();
-    profile.sites = s.sites.clone();
-    if let Err(e) = s.paths.save_profile(&profile) {
-        s.profile_note = Some(format!("Your changes could not be saved: {e}"));
+    let saved = s.paths.profile_to_change().and_then(|mut profile| {
+        profile.sites = sites.clone();
+        s.paths.save_profile(&profile)
+    });
+    match saved {
+        Ok(()) => s.sites = sites,
+        Err(e) => s.profile_note = Some(format!("Your changes could not be saved: {e}")),
     }
 }
 
 /// Saves the typed link of a job site's results page, read with the job sites from then on.
 pub fn add_site_page(s: &mut State) {
     let link = s.site_link.text.trim().to_owned();
-    if find::page_host(&link).is_none() {
+    if find::page_host(&link).is_none() || find::only_when_asked(&link) {
         return;
     }
     if !s.sites.contains(&link) {

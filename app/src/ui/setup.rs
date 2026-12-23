@@ -14,7 +14,7 @@ use crate::state::{self, Phase, SignIn, State};
 const STEP_W: f32 = 400.0;
 
 pub fn page(s: &State, t: &Look) -> El {
-    let cv_done = s.cv_saved() && !s.profile_changed();
+    let cv_done = cv_done(s);
     // Which step, how many there are, what it asks, and what to do about it.
     let (step, title, about, action) = if let Phase::Failed(e) = &s.phase {
         (
@@ -80,6 +80,12 @@ pub fn page(s: &State, t: &Look) -> El {
             col().w_full().py(space::XL).child(content),
             t,
         ))
+}
+
+/// A CV is saved and not being changed. Other changes on the Profile can wait unsaved: they used to
+/// keep someone who came back to connect an account on the CV step.
+fn cv_done(s: &State) -> bool {
+    s.cv_saved() && s.cv.text == s.saved.cv
 }
 
 /// How far along the steps are, as two short bars.
@@ -553,4 +559,25 @@ pub fn extension_help(s: &State, about: &str, t: &Look) -> El {
                 .child(look::body_2(about, t))
                 .children(next),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::paths::Paths;
+    use rune::TextEdit;
+
+    #[test]
+    fn only_the_cv_holds_up_setup() {
+        let root =
+            std::env::temp_dir().join(format!("jsa-setup-{}", uuid::Uuid::new_v4().simple()));
+        let paths = Paths::under(root.join("data"), root);
+        paths.ensure().unwrap();
+        paths.save_cv("Amara Okafor\nTeacher").unwrap();
+        let mut s = State::open(paths, None);
+        s.locations = TextEdit::new("Leeds");
+        assert!(s.profile_changed() && cv_done(&s));
+        s.cv = TextEdit::new("Amara Okafor");
+        assert!(!cv_done(&s));
+    }
 }
