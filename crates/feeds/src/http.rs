@@ -16,8 +16,11 @@ const USER_AGENT: &str = concat!(
 );
 /// Pause between the pages of one board, and between two requests for one link.
 pub const PAUSE: Duration = Duration::from_millis(600);
-/// Wait before the one retry of a request that timed out or found the board busy.
+/// Wait before the one retry of a request that timed out or found the board busy, when the
+/// board does not say how long.
 const RETRY_AFTER: Duration = Duration::from_secs(1);
+/// The longest wait a board's `Retry-After` gets: past this, the person is better told to try later.
+const MAX_RETRY_AFTER: u64 = 15;
 /// Requests in flight to one host. Greenhouse serves every Greenhouse board from one host.
 const PER_HOST: usize = 2;
 /// Ashby and Workable send every description in one answer: a big board is megabytes.
@@ -31,7 +34,10 @@ const NO_ANSWER: &str =
 
 static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
     ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(20)))
+        .timeout_connect(Some(Duration::from_secs(10)))
+        .timeout_recv_response(Some(Duration::from_secs(20)))
+        // A board of 100 MB on a slow line takes minutes, not seconds.
+        .timeout_recv_body(Some(Duration::from_secs(120)))
         .user_agent(USER_AGENT)
         .http_status_as_error(false)
         .build()
@@ -40,62 +46,99 @@ static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
 
 /// GET a JSON document. `gone` is the message for a 404.
 pub fn get_json(url: &str, gone: &str) -> Result<Value, String> {
-    let (_slot, mut response) = send(url, || {
+    read_json(url, gone, || {
         AGENT.get(url).header("Accept", "application/json").call()
-    })?;
-    let status = response.status().as_u16();
-    if !(200..=299).contains(&status) {
-        return Err(failure(status, gone));
-    }
-    response
-        .body_mut()
-        .with_config()
-        .limit(MAX_BODY)
-        .read_json()
-        .map_err(|_| UNREADABLE.into())
+    })
+}
+
+fn read_json(
+    url: &str,
+    gone: &str,
+    request: impl Fn() -> Result<Response<Body>, ureq::Error>,
+) -> Result<Value, String> {
+    send(url, request, |mut response| {
+        let status = response.status().as_u16();
+        if !(200..=299).contains(&status) {
+            return Err(failure(status, gone));
+        }
+        // A body cut off or too slow is no answer, and gets the retry; one that does not parse
+        // or is too big is unreadable.
+        let body = response
+            .body_mut()
+            .with_config()
+            .limit(MAX_BODY)
+            .read_to_vec()
+            .map_err(|e| match e {
+                ureq::Error::Timeout(_) | ureq::Error::Io(_) | ureq::Error::BodyStalled => {
+                    NO_ANSWER.to_string()
+                }
+                _ => UNREADABLE.to_string(),
+            })?;
+        serde_json::from_slice(&body).map_err(|_| UNREADABLE.into())
+    })
 }
 
 /// Where a URL redirects to, without following it.
 pub fn redirect_target(url: &str) -> Result<Option<String>, String> {
-    let (_slot, response) = send(url, || {
-        AGENT.get(url).config().max_redirects(0).build().call()
-    })?;
-    if response.status().is_redirection() {
-        let target = response
-            .headers()
-            .get("location")
-            .and_then(|v| v.to_str().ok());
-        return Ok(target.map(str::to_string));
-    }
-    let status = response.status().as_u16();
-    if status >= 400 {
-        return Err(failure(status, POSTING_GONE));
-    }
-    Ok(None)
+    send(
+        url,
+        || AGENT.get(url).config().max_redirects(0).build().call(),
+        |response| {
+            if response.status().is_redirection() {
+                let target = response
+                    .headers()
+                    .get("location")
+                    .and_then(|v| v.to_str().ok());
+                return Ok(target.map(str::to_string));
+            }
+            let status = response.status().as_u16();
+            if status >= 400 {
+                return Err(failure(status, POSTING_GONE));
+            }
+            Ok(None)
+        },
+    )
 }
 
-/// Make the request, once more after a pause when it timed out, the host asked the app to slow
-/// down (429) or failed on its side (5xx). The host's slot is held until the answer is read.
-fn send(
+/// Make the request and `read` its answer, once more after a pause when it timed out, the
+/// host asked the app to slow down (429) or failed on its side (5xx), or `read` found no
+/// whole answer (`NO_ANSWER`). The host's slot is held until the answer is read.
+fn send<T>(
     url: &str,
     request: impl Fn() -> Result<Response<Body>, ureq::Error>,
-) -> Result<(Slot, Response<Body>), String> {
+    read: impl Fn(Response<Body>) -> Result<T, String>,
+) -> Result<T, String> {
     let host = url::Url::parse(url)
         .ok()
         .and_then(|u| u.host_str().map(str::to_string))
         .unwrap_or_default();
     for retry in [true, false] {
         let slot = Slot::take(&host);
-        match request() {
-            Ok(r) if retry && (r.status() == 429 || r.status().is_server_error()) => {}
-            Err(ureq::Error::Timeout(_)) if retry => {}
-            Ok(r) => return Ok((slot, r)),
+        let wait = match request() {
+            Ok(r) if retry && (r.status() == 429 || r.status().is_server_error()) => {
+                retry_wait(r.headers().get("retry-after").and_then(|v| v.to_str().ok()))
+            }
+            Err(ureq::Error::Timeout(_)) if retry => RETRY_AFTER,
+            Ok(r) => match read(r) {
+                Err(e) if retry && e == NO_ANSWER => RETRY_AFTER,
+                answer => return answer,
+            },
             Err(_) => return Err(NO_ANSWER.into()),
-        }
+        };
         drop(slot);
-        std::thread::sleep(RETRY_AFTER);
+        std::thread::sleep(wait);
     }
     unreachable!("the second try always returns")
+}
+
+/// The wait a `Retry-After` header asks for, when it gives seconds, up to `MAX_RETRY_AFTER`.
+/// A date or nothing gets the usual second.
+fn retry_wait(header: Option<&str>) -> Duration {
+    header
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .map_or(RETRY_AFTER, |secs| {
+            Duration::from_secs(secs.min(MAX_RETRY_AFTER))
+        })
 }
 
 static IN_FLIGHT: LazyLock<(Mutex<HashMap<String, usize>>, Condvar)> =
@@ -176,5 +219,65 @@ mod tests {
         let target =
             super::redirect_target(&serve(&["503 Service Unavailable", "302 Found"])).unwrap();
         assert_eq!(target.as_deref(), Some("/acme/j/ABC"));
+    }
+
+    #[test]
+    fn retry_after_in_seconds_is_honoured_up_to_a_limit() {
+        use std::time::{Duration, Instant};
+        assert_eq!(super::retry_wait(Some("3")), Duration::from_secs(3));
+        assert_eq!(super::retry_wait(Some(" 0 ")), Duration::ZERO);
+        assert_eq!(super::retry_wait(Some("3600")), Duration::from_secs(15));
+        assert_eq!(
+            super::retry_wait(Some("Wed, 21 Oct 2026 07:28:00 GMT")),
+            Duration::from_secs(1)
+        );
+        assert_eq!(super::retry_wait(None), Duration::from_secs(1));
+
+        let start = Instant::now();
+        let target = super::redirect_target(&serve(&[
+            "429 Too Many Requests\r\nRetry-After: 2",
+            "302 Found",
+        ]))
+        .unwrap();
+        assert_eq!(target.as_deref(), Some("/acme/j/ABC"));
+        assert!(
+            start.elapsed() >= Duration::from_secs(2),
+            "{:?}",
+            start.elapsed()
+        );
+    }
+
+    #[test]
+    fn a_body_that_stalls_is_tried_again() {
+        use std::time::Duration;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            // First answer: the headers and half the body, then nothing.
+            let (mut first, _) = listener.accept().unwrap();
+            let _ = first.read(&mut [0; 4096]);
+            let _ = write!(
+                first,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 13\r\n\r\n{{\"jobs\":"
+            );
+            let (mut second, _) = listener.accept().unwrap();
+            let _ = second.read(&mut [0; 4096]);
+            let _ = write!(
+                second,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 12\r\nConnection: close\r\n\r\n{{\"jobs\": []}}"
+            );
+            std::thread::sleep(Duration::from_secs(2));
+            drop(first);
+        });
+        let url = format!("http://{addr}/postings");
+        let json = super::read_json(&url, super::BOARD_GONE, || {
+            ureq::get(&url)
+                .config()
+                .timeout_recv_body(Some(Duration::from_millis(300)))
+                .build()
+                .call()
+        })
+        .unwrap();
+        assert_eq!(json, serde_json::json!({ "jobs": [] }));
     }
 }

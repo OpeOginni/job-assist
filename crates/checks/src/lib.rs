@@ -10,7 +10,7 @@
 //! claims more scope, seniority or ownership than its sources is left to that second reading
 //! (the ja-verify skill): word lists cannot tell "Drove a van" from "Drove the strategy".
 
-use jsa_doc::{Claim, ClaimKind};
+use jsa_doc::{Claim, ClaimKind, is_rtl, needs_joiners};
 use regex::Regex;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -149,10 +149,15 @@ impl Sources {
 /// What an answer vouches for: its sentences that deny nothing, and the question only when the
 /// answer opens with a plain yes. "No, I have never used Tableau." vouches for nothing. What
 /// follows "without" is dropped, not the whole sentence: "Yes, I ran it without any issues."
+/// A yes to a question that names several things vouches for all of them only when the answer
+/// names nothing itself: "Yes, Looker." to "Have you used Tableau, Power BI or Looker?" is about
+/// Looker alone.
 fn answer_evidence(a: &AnswerSource) -> String {
     static SENTENCE_END: LazyLock<Regex> = LazyLock::new(|| re(r"[.!?;]+(?:\s+|$)|\n"));
     static NEGATION: LazyLock<Regex> = LazyLock::new(|| {
-        re(r"(?i)\b(?:no|not|never|none|nothing|nobody|neither|nor|unfortunately|cannot)\b|n't\b")
+        re(
+            r"(?i)\b(?:no|not|never|none|nothing|nobody|neither|nor|unfortunately|cannot|lack|lacks|lacking|unable|still learning)\b|n't\b",
+        )
     });
     static WITHOUT: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)\bwithout\b"));
     static AFFIRMATIVE: LazyLock<Regex> = LazyLock::new(|| {
@@ -197,9 +202,43 @@ fn answer_evidence(a: &AnswerSource) -> String {
         .first()
         .is_some_and(|s| AFFIRMATIVE.is_match(s) && !NEGATION.is_match(s))
     {
-        kept.push(&a.question);
+        let rest = AFFIRMATIVE
+            .find(&answer)
+            .map_or(answer.as_str(), |m| &answer[m.end()..]);
+        if things_named(&a.question) < 2 || !names_anything(rest) {
+            kept.push(&a.question);
+        }
     }
     kept.join("\n")
+}
+
+/// The names in a text, each with where it starts: tokens that name something, without the
+/// ordinary word that opens a sentence ("Have", "Mostly") or a month.
+fn names_in(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    TOKEN.find_iter(text).filter_map(move |m| {
+        let tok = clean_token(m.as_str());
+        let ordinary = at_sentence_start(text, m.start()) && is_ordinary(tok, &HashSet::new());
+        (is_name(tok) && !ordinary && month_number(tok).is_none()).then_some((m.start(), tok))
+    })
+}
+
+fn names_anything(text: &str) -> bool {
+    names_in(&normalise(text)).next().is_some()
+}
+
+/// How many things a text names: names next to each other are one ("Power BI"), so "Have you
+/// used Tableau, Power BI or Looker?" names three.
+fn things_named(text: &str) -> usize {
+    let text = normalise(text);
+    let mut count = 0;
+    let mut end = None;
+    for (start, tok) in names_in(&text) {
+        if end.is_none_or(|e| !text[e..start].trim().is_empty()) {
+            count += 1;
+        }
+        end = Some(start + tok.len());
+    }
+    count
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1340,6 +1379,34 @@ const FRAME_WORDS: &[&str] = &[
     "colleagues",
 ];
 
+/// The words of standard greetings and closings in French, German, Spanish, Portuguese,
+/// Italian and Dutch, one string each: "Madame, Monsieur,", "Mit freundlichen Grüßen,".
+const FRAME_WORDS_ELSEWHERE: &[&str] = &[
+    "madame monsieur mesdames messieurs mme mlle m cher chère chers chères bonjour à a \
+     l'attention attention de du des la le les équipe recrutement responsable ressources \
+     humaines service direction cordialement bien sincères salutations distinguées distingués \
+     meilleures respectueusement je vous prie d'agréer agréer veuillez recevez l'expression \
+     expression mes sentiments avec remerciements merci et en",
+    "sehr geehrte geehrter geehrtes damen und herren frau herr liebe lieber liebes hallo \
+     guten tag mit freundlichen freundliche grüßen grüße grüssen grüsse beste besten viele \
+     herzliche herzlichen hochachtungsvoll personalabteilung das die der des",
+    "estimado estimada estimados estimadas señor señora señores señoras sr sra srta a quien \
+     corresponda pueda interesar muy mío míos hola buenos días atentamente un cordial \
+     cordiales saludo saludos cordialmente reciba le les equipo de del la el los las y \
+     selección recursos humanos departamento responsable contratación",
+    "prezado prezada prezados prezadas caro cara caros caras senhor senhora senhores \
+     senhoras exmo exma exmos exmas olá bom boa dia tarde atenciosamente cordialmente com os \
+     as melhores cumprimentos saudações respeitosamente obrigado obrigada quem possa \
+     interessar equipa equipe da do dos das recrutamento responsável",
+    "gentile gentili egregio egregia egregi spettabile spett spettle sig sigra sigg dott \
+     dottssa signore signora signori signorina alla cortese attenzione di della delle dell \
+     buongiorno salve cordiali distinti saluti con i migliori ringraziando azienda responsabile \
+     risorse umane ufficio personale selezione",
+    "geachte heer mevrouw heren dames beste hallo met vriendelijke groet groeten \
+     hoogachtend hartelijke selectiecommissie sollicitatiecommissie commissie afdeling \
+     personeelszaken wervingsteam en van de het",
+];
+
 // ---------------------------------------------------------------------------------------------
 // check_claims
 
@@ -1403,7 +1470,14 @@ pub fn check_claims(claims: &[Claim], sources: &Sources) -> Vec<Finding> {
             continue;
         }
 
-        let (cited, ev) = if claim.kind == ClaimKind::Frame {
+        let frame = matches!(claim.kind, ClaimKind::Frame | ClaimKind::ClosingSentence);
+        let (cited, ev) = if claim.kind == ClaimKind::Heading {
+            // A section title may use any word the person's CV or answers use.
+            (
+                Vec::new(),
+                Evidence::of(all.iter().map(|(_, t)| t.as_str())),
+            )
+        } else if frame {
             // A frame names only the person, the company and the job. The name is the first CV
             // line that is not a "Curriculum Vitae" heading; contact lines follow it.
             let at = sources
@@ -1423,6 +1497,12 @@ pub fn check_claims(claims: &[Claim], sources: &Sources) -> Vec<Finding> {
             let mut ev = Evidence::of([job.as_str(), name_line.as_str()]);
             ev.numbers.extend(Evidence::of([contact.as_str()]).numbers);
             ev.words.extend(FRAME_WORDS.iter().map(|w| w.to_string()));
+            ev.words.extend(
+                FRAME_WORDS_ELSEWHERE
+                    .iter()
+                    .flat_map(|l| l.split_whitespace())
+                    .map(str::to_string),
+            );
             (Vec::new(), ev)
         } else {
             if claim.sources.is_empty() {
@@ -1451,7 +1531,9 @@ pub fn check_claims(claims: &[Claim], sources: &Sources) -> Vec<Finding> {
                 Evidence::of(cited.iter().map(|(_, t)| t.as_str())),
             )
         };
-        let cited_ids = if cited.is_empty() {
+        let cited_ids = if claim.kind == ClaimKind::Heading {
+            "the person's CV or answers".to_string()
+        } else if cited.is_empty() {
             "the job's company and title, and the person's name".to_string()
         } else {
             cited
@@ -1461,7 +1543,7 @@ pub fn check_claims(claims: &[Claim], sources: &Sources) -> Vec<Finding> {
                 .join(", ")
         };
         let elsewhere = |hit: &dyn Fn(&Evidence) -> bool| -> String {
-            if claim.kind == ClaimKind::Frame {
+            if matches!(claim.kind, ClaimKind::Frame | ClaimKind::Heading) {
                 return String::new();
             }
             match all_ev.iter().find(|(_, e)| hit(e)) {
@@ -1472,7 +1554,7 @@ pub fn check_claims(claims: &[Claim], sources: &Sources) -> Vec<Finding> {
 
         // A letter sentence may name the company and the job title, each as a whole.
         let mut text = normalise(&claim.text);
-        if claim.kind == ClaimKind::Sentence {
+        if matches!(claim.kind, ClaimKind::Sentence | ClaimKind::ClosingSentence) {
             for phrase in [&sources.job_title, &sources.job_company] {
                 text = without_phrase(&text, phrase);
             }
@@ -1513,8 +1595,10 @@ pub fn check_claims(claims: &[Claim], sources: &Sources) -> Vec<Finding> {
                 continue;
             }
             let lenient = in_label
-                || (matches!(claim.kind, ClaimKind::Bullet | ClaimKind::Sentence)
-                    && at_sentence_start(&text, m.start()));
+                || (matches!(
+                    claim.kind,
+                    ClaimKind::Bullet | ClaimKind::Sentence | ClaimKind::ClosingSentence
+                ) && at_sentence_start(&text, m.start()));
             if let Some(month) = month_number(tok) {
                 let by_number = text[m.end()..]
                     .trim_start()
@@ -1548,12 +1632,17 @@ pub fn check_claims(claims: &[Claim], sources: &Sources) -> Vec<Finding> {
             };
             for word in missing {
                 let hint = elsewhere(&|e: &Evidence| e.has_word(word));
-                let what = if claim.kind == ClaimKind::Frame {
-                    format!(
+                let what = match claim.kind {
+                    ClaimKind::Frame => format!(
                         "\"{word}\" is not the job's company or title or the person's name. A greeting, closing or signature may name only those."
-                    )
-                } else {
-                    format!("\"{word}\" is not in the cited sources ({cited_ids}).")
+                    ),
+                    ClaimKind::ClosingSentence => format!(
+                        "\"{word}\" is not the job's company or title or the person's name. A last sentence that cites nothing may name only those: cite the source that states it, or remove it."
+                    ),
+                    ClaimKind::Heading => format!(
+                        "\"{word}\" is not in the person's CV or answers. A section title states nothing new: use a plain heading such as \"Certifications\", or the CV's own."
+                    ),
+                    _ => format!("\"{word}\" is not in the cited sources ({cited_ids})."),
                 };
                 problems.push(format!("{what}{hint}"));
             }
@@ -1748,6 +1837,23 @@ fn without_ranges(text: &str) -> String {
     RANGE.replace_all(text, "$1 to $2").into_owned()
 }
 
+/// Whether the invisible character `hidden`, at `at` in `text`, is part of the writing: a joiner
+/// or non-joiner next to a letter of a script that needs them (Persian, Urdu, Hindi), or a
+/// direction mark in text with right-to-left letters.
+fn part_of_the_writing(text: &str, at: usize, hidden: &str) -> bool {
+    match hidden {
+        "\u{200C}" | "\u{200D}" => {
+            text[..at].chars().next_back().is_some_and(needs_joiners)
+                || text[at + hidden.len()..]
+                    .chars()
+                    .next()
+                    .is_some_and(needs_joiners)
+        }
+        "\u{200E}" | "\u{200F}" => text.chars().any(is_rtl),
+        _ => false,
+    }
+}
+
 /// `own_text` is the person's base CV plus their answers: the voice reference.
 pub fn check_voice(claims: &[Claim], own_text: &str) -> Vec<Finding> {
     static HIDDEN: LazyLock<Regex> = LazyLock::new(|| {
@@ -1782,9 +1888,16 @@ pub fn check_voice(claims: &[Claim], own_text: &str) -> Vec<Finding> {
     for claim in claims {
         let text = straighten(&claim.text);
         let kind = claim.kind;
-        let prose = matches!(kind, ClaimKind::Bullet | ClaimKind::Sentence);
+        let prose = matches!(
+            kind,
+            ClaimKind::Bullet | ClaimKind::Sentence | ClaimKind::ClosingSentence
+        );
+        let sentence = matches!(kind, ClaimKind::Sentence | ClaimKind::ClosingSentence);
 
-        if HIDDEN.is_match(&text) {
+        if HIDDEN
+            .find_iter(&text)
+            .any(|m| !part_of_the_writing(&text, m.start(), m.as_str()))
+        {
             push(claim, "The text contains a hidden or zero-width character. Remove it; applicant systems read it as junk.".into());
         }
         // "[Hons]" or "[Band 6]" in the person's own CV is their text, not a placeholder.
@@ -1845,7 +1958,7 @@ pub fn check_voice(claims: &[Claim], own_text: &str) -> Vec<Finding> {
                 );
             }
         }
-        if kind == ClaimKind::Sentence {
+        if sentence {
             if SPACED_HYPHEN.is_match(&without_ranges(&text))
                 && !SPACED_HYPHEN.is_match(&own_ranges)
             {
