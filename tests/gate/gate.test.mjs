@@ -6,7 +6,7 @@ import assert from "node:assert/strict"
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { fileURLToPath } from "node:url"
+import { fileURLToPath, pathToFileURL } from "node:url"
 import gate from "../../opencode-config/plugins/submit-gate.js"
 
 const FAKE = fileURLToPath(new URL("./fake-browse.mjs", import.meta.url))
@@ -86,6 +86,18 @@ const PAGES = {
       registercv: { tag: "button", text: "Register", attrs: { type: "submit" }, form: "password+file" },
       // A sign-in label whose tooltip says it submits the application.
       hidden: { tag: "button", text: "Create account", attrs: { type: "submit", title: "Submit application" }, form: "password" },
+      // Sending in other languages, from ordinary buttons outside a form.
+      absenden: button("Bewerbung absenden"),
+      enviar: button("Enviar candidatura"),
+      wyslij: button("Wyślij"),
+      gonder: button("Başvuruyu gönder"),
+      bevestig: button("Bevestig en verstuur"),
+      // "Postuler" is "Apply": it sends on a form, and elsewhere opens one.
+      postuler: { ...button("Postuler"), form: true },
+      postulerlink: button("Postuler"),
+      weiter: button("Weiter"),
+      // The joined label stops at 200 characters, before the aria-label.
+      long: button("Read the terms and conditions carefully. ".repeat(6), { "aria-label": "Submit application" }),
       // A box labelled by a password field's label: not the password field itself.
       pwlabel: { tag: "label", text: "Password", control: { tag: "input", attrs: { type: "password" }, form: "password" } },
     },
@@ -111,8 +123,18 @@ const PAGES = {
   14: { url: APPLY, covered: true, elements: { next: { tag: "button", text: "Next", attrs: { type: "submit" }, form: true } } },
   // LinkedIn, open in the person's own tab or reached by a link.
   16: { url: "https://www.linkedin.com/jobs/view/1/", text: "Data Analyst", elements: { next: button("Next", { "aria-label": "View next page" }) } },
-  17: { url: "https://company.com/jobs", elements: { lead: { tag: "a", text: "Data Analyst on LinkedIn", attrs: { href: "https://uk.linkedin.com/jobs/view/1" } } } },
+  17: {
+    url: "https://company.com/jobs",
+    elements: {
+      lead: { tag: "a", text: "Data Analyst on LinkedIn", attrs: { href: "https://uk.linkedin.com/jobs/view/1" } },
+      mail: { tag: "a", text: "Email us", attrs: { href: "https://mail.google.com/mail/?view=cm&to=jobs@company.com" } },
+    },
+  },
   15: { url: "https://mail.google.com/mail/u/0/#inbox", covered: true, elements: {} },
+  // Tabs the agent opened that a link took to the person's mail, a sign-in page, and a page over plain http.
+  18: { url: "https://mail.google.com/mail/u/0/#inbox", text: "Inbox: your bank statement", elements: { inbox: { tag: "a", text: "Inbox", attrs: { href: "#inbox" } } } },
+  19: { url: "https://accounts.google.com/v3/signin/identifier", text: "Sign in", elements: {} },
+  20: { url: "http://company.com/careers", text: "Careers", elements: {} },
 }
 
 const dir = mkdtempSync(join(tmpdir(), "jsa-gate-"))
@@ -128,8 +150,16 @@ writeFileSync(KEY, "the-app-key\n")
 const store = () => JSON.parse(readFileSync(STORE, "utf8"))
 const setStore = (value) => writeFileSync(STORE, JSON.stringify({ key: "the-app-key", vault: "job-sites", locked: false, items: [], ...value }))
 setStore({})
-process.env.JSA_DEADBOLT = JSON.stringify({ bin: FAKE_DEADBOLT, key: KEY, vault: "job-sites", env: { DEADBOLT_HOME: join(dir, "store"), FAKE_DEADBOLT_STORE: STORE } })
+// The fake Deadbolt, behind a check that OpenCode's password does not reach it.
+const DEADBOLT = join(dir, "deadbolt.mjs")
+writeFileSync(
+  DEADBOLT,
+  `#!/usr/bin/env node\nif (process.env.OPENCODE_PASSWORD) {\n  console.error("error: OPENCODE_PASSWORD must not reach Deadbolt")\n  process.exit(1)\n}\nawait import(${JSON.stringify(pathToFileURL(FAKE_DEADBOLT).href)})\n`,
+)
+chmodSync(DEADBOLT, 0o755)
+process.env.JSA_DEADBOLT = JSON.stringify({ bin: DEADBOLT, key: KEY, vault: "job-sites", env: { DEADBOLT_HOME: join(dir, "store"), FAKE_DEADBOLT_STORE: STORE } })
 process.env.DEADBOLT_PASSPHRASE = "never passed on"
+process.env.OPENCODE_PASSWORD = "the server's password"
 const hooks = {}
 const tools = {}
 await gate.setup({
@@ -296,6 +326,80 @@ test("a page's whole text is read only in the agent's own tabs", async () => {
   for (const sessionID of ["applyA", "none"]) assert.match(await read(12, sessionID), /refused: Pages are read this way only/)
 })
 
+// Makes a tab one the session opened, as Browse's answer to navigate does.
+const openedBy = (sessionID, tab) =>
+  hooks["execute.after"]({ tool: "browse_navigate", input: { url: RESULTS }, sessionID, id: "o", status: "completed", result: { content: [{ type: "text", text: `{ "tab": ${tab} }` }] } })
+
+test("a tab the agent opened is read only while it shows a job page", async () => {
+  SESSIONS.wander = { metadata: { kind: "find", hosts: ["jobboard.example"] }, location: { directory: dir } }
+  const look = (tool, input) => verdict(tool, input, "wander")
+  for (const tab of [17, 18, 19, 20]) await openedBy("wander", tab)
+  for (const tab of [18, 19, 20]) {
+    for (const tool of ["snapshot", "wait_for", "scroll"]) assert.match(await look(tool, { tab }), /go back to job pages/, `${tool} ${tab}`)
+    await assert.rejects(tools.page_text.execute({ tab }, { sessionID: "wander" }), /go back to job pages/)
+  }
+  assert.match(await look("click", { tab: 18, ref: "inbox" }), /go back to job pages/)
+  assert.match(await look("navigate", { tab: 18, action: "reload" }), /go back to job pages/)
+  assert.equal(await look("tabs", { action: "close", tab: 18 }), true)
+  // The person's accounts are not opened by their address or a link either.
+  assert.match(await look("navigate", { url: "https://mail.google.com/mail/u/0/" }), /person's own accounts/)
+  assert.match(await look("tabs", { action: "new", url: "https://www.paypal.com/myaccount" }), /person's own accounts/)
+  assert.match(await look("click", { tab: 17, ref: "mail" }), /person's own accounts/)
+  assert.equal(await look("snapshot", { tab: 17 }), true)
+  // An id the agent chooses could name a tab that is already open, someone else's.
+  assert.match(await look("tabs", { action: "new", id: "work-mail" }), /without an id/)
+})
+
+test("the tab list shows a session its own tabs only", async () => {
+  SESSIONS.lister = { metadata: { kind: "find", hosts: ["jobboard.example"] }, location: { directory: dir } }
+  for (const tab of [61, 62, 65]) await openedBy("lister", tab)
+  const TABS = [
+    { tab: 61, url: RESULTS, title: "Jobs" },
+    // Opened by the agent, then a link took it to the person's mail.
+    { tab: 62, url: "https://mail.google.com/mail/u/0/#inbox", title: "Inbox (3) - amara@example.com" },
+    { tab: 65, url: "about:blank", title: "" },
+    // Another search's tab, a tab the person lent, the application's site, a blank tab of someone else's.
+    { tab: 63, url: "https://www.jobboard.example/jobs/2", title: "Data Analyst" },
+    { tab: 64, url: "https://bank.example/accounts", title: "Your accounts", lent: true },
+    { tab: 3, url: APPLY, title: "Apply" },
+    { tab: 6, url: APPLY.replace("://", "://www."), title: "Apply" },
+    { tab: 66, url: "about:blank", title: "" },
+  ]
+  const answer = { content: [{ type: "text", text: JSON.stringify({ tabs: TABS }) }] }
+  const list = async (sessionID, result = structuredClone(answer), input = { action: "list" }) => {
+    const event = { tool: "browse_tabs", input, sessionID, id: "t", status: "completed", result }
+    await hooks["execute.after"](event)
+    const text = event.result.content.map((c) => c.text).join("")
+    try {
+      return JSON.parse(text).tabs.map((t) => t.tab)
+    } catch {
+      return text
+    }
+  }
+  assert.deepEqual(await list("lister"), [61, 65])
+  assert.deepEqual(await list("lister", { output: JSON.stringify({ tabs: TABS }), content: [] }, {}), [61, 65])
+  assert.deepEqual(await list("applyA"), [3, 6])
+  assert.deepEqual(await list("none"), [])
+  assert.match(await list("lister", { content: [{ type: "text", text: "62: Inbox (3) - amara@example.com" }] }), /could not be read/)
+})
+
+test("Indeed and Google's results stay closed on every country's site", async () => {
+  const fetch = (url) => hooks["execute.before"]({ tool: "webfetch", input: { url }, sessionID: "none", id: "f" })
+  for (const url of [
+    "https://de.indeed.com/jobs?q=x",
+    "https://indeed.co.uk/viewjob?jk=1",
+    "https://www.indeed.de/jobs",
+    "https://www.indeed.com.au/jobs",
+    "https://www.google.co.uk/search?q=jobs",
+    "https://www.google.de/search?q=x",
+    "https://google.com.ng/search?q=y",
+  ]) {
+    assert.match(await verdict("navigate", { url }, "web"), /Use web search/, url)
+    await assert.rejects(fetch(url), /Use web search/, url)
+  }
+  for (const url of ["https://www.google.de/maps", "https://careers.google.com/jobs/results/", "https://notindeed.com/jobs"]) await fetch(url)
+})
+
 test("a cookie box can be turned down, never accepted", async () => {
   await allowed("click", { tab: 13, ref: "reject" })
   await refused("click", { tab: 13, ref: "accept" })
@@ -360,6 +464,12 @@ test("controls that send are found", async () => {
   for (const ref of ["submit", "icon", "golabel", "applylink", "submitdiv"])
     assert.match(await verdict("click", { tab: 3, ref }, "applyA"), /has not approved/, ref)
   for (const ref of ["name", "add", "next", "attach"]) assert.equal(await verdict("click", { tab: 3, ref }, "applyA"), true, ref)
+})
+
+test("controls that send are found in other languages, and in any one label", async () => {
+  for (const ref of ["absenden", "enviar", "wyslij", "gonder", "bevestig", "postuler", "long"])
+    assert.match(await verdict("click", { tab: 3, ref }, "applyA"), /has not approved/, ref)
+  for (const ref of ["postulerlink", "weiter"]) assert.equal(await verdict("click", { tab: 3, ref }, "applyA"), true, ref)
 })
 
 test("files go to a file field", async () => {
@@ -449,15 +559,40 @@ test("an applying session writes only its own job's record", async () => {
   ])
     assert.match(await patch(...lines), /Write only/, lines.join(" / "))
   for (const input of [{}, { patchText: 1 }, { patchText: "" }, { patch: `*** Add File: ${own}` }]) assert.match(await edit("patch", input, "applyA"), /Write only/)
-  // Sessions that are not applying are left to their own permissions, including scoring and preparing, which name a job.
-  assert.equal(await edit("edit", { filePath: "cv.md" }, "none"), true)
-  for (const id of ["score", "prepare"]) {
-    SESSIONS[id] = { metadata: { jobID: "Acme Data Analyst (2)", kind: id }, location: { directory: dir } }
-    assert.equal(await edit("write", { filePath: "jobs/Acme Data Analyst (2)/score.json" }, id), true, id)
-    assert.equal(await edit("patch", { patchText: "*** Update File: jobs/Acme Data Analyst (2)/cv.json" }, id), true, id)
-  }
   // A session the gate cannot read is refused.
   assert.match(await edit("write", { filePath: "x.json" }, "missing"), /Could not check/)
+})
+
+test("every other session writes only the files its kind writes", async () => {
+  const job = "jobs/Acme Data Analyst (2)"
+  const WRITES = {
+    score: [`${job}/score.json`, `${job}/Job posting.txt`],
+    prepare: [`${job}/cv.json`, `${job}/letter.json`, join(dir, job, "verify.json")],
+    import: ["App files/cv.tidy.txt", "App files/profile.suggested.json"],
+    sources: ["App files/sources.json"],
+    find: ["App files/browse-found.json", "App files/browse-found-3.json"],
+    chat: ["App files/chat-action.json", "Documents/Interview notes.md", "Documents/CV.txt"],
+  }
+  const never = ["cv.md", "answers.json", "profile.json", `${job}/job.json`, `${job}/application.json`, "jobs/Other/score.json", "Documents/sub/x.md", "Documents/../cv.md", "App files/known-jobs.json"]
+  for (const [kind, files] of Object.entries(WRITES)) {
+    const id = `${kind}Writer`
+    SESSIONS[id] = { metadata: { jobID: "Acme Data Analyst (2)", kind }, location: { directory: dir } }
+    for (const filePath of files) {
+      assert.equal(await edit("write", { filePath }, id), true, `${kind} ${filePath}`)
+      assert.equal(await edit("patch", { patchText: `*** Update File: ${filePath}` }, id), true, `${kind} patch ${filePath}`)
+    }
+    for (const filePath of never) {
+      assert.match(await edit("edit", { filePath }, id), /Write only/, `${kind} ${filePath}`)
+      assert.match(await edit("patch", { patchText: `*** Add File: ${files[0]}\n+{}\n*** Add File: ${filePath}\n+{}` }, id), /Write only/, `${kind} patch ${filePath}`)
+    }
+  }
+  assert.match(await edit("write", { filePath: `${job}/score.json` }, "prepareWriter"), /Write only jobs\/Acme Data Analyst \(2\)\/cv\.json/)
+  // A job file needs a job folder that is one.
+  SESSIONS.dottedScore = { metadata: { jobID: "..", kind: "score" }, location: { directory: dir } }
+  assert.match(await edit("write", { filePath: "jobs/../score.json" }, "dottedScore"), /Write only/)
+  // A session of no kind the app makes writes nothing.
+  SESSIONS.odd = { metadata: { kind: "constructor" }, location: { directory: dir } }
+  for (const id of ["none", "odd"]) assert.match(await edit("write", { filePath: "cv.md" }, id), /writes no files/, id)
 })
 
 test("job ids follow the app's folder rule", async () => {

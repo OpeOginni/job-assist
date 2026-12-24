@@ -12,7 +12,11 @@
 //   submitAllowed  true once the person chose "Submit it for me". Before that, anything that can send a form is
 //                  refused. After it, one submit click goes through and nothing can change the filled values.
 //
-// In an applying session the agent may write one file: jobs/<jobID>/application.json. Every other edit is refused.
+// In an applying session the agent may write one file: jobs/<jobID>/application.json. Every other session writes only
+// the files the app reads back from its `kind` (WRITES), and a session of no such kind writes nothing.
+//
+// A looking session reads a tab only while it shows a job page: re-checked on every read and click, as a link may take
+// a tab it opened to the person's mail or bank. The tab list shows each session only its own tabs.
 //
 // Job site logins (DECISIONS.md, section 11): when the app passes its Deadbolt in JSA_DEADBOLT, this plugin adds the
 // `site_password` tool. It types the saved password for the page's site into a password field, making and saving a
@@ -25,15 +29,42 @@
 
 import { execFile } from "node:child_process"
 import { appendFileSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs"
-import { basename, extname, isAbsolute, relative, resolve } from "node:path"
+import { basename, dirname, extname, isAbsolute, relative, resolve } from "node:path"
 
 const LOG = process.env.JSA_GATE_LOG
 const HANDOFF = "Call handoff so the person can do this step in the tab themselves."
 
+// Any of the words, each whole, in any language: \b knows only ASCII letters, so it would never find the end of "złóż".
+const anyWord = (words) => new RegExp(`(?<![\\p{L}\\p{N}_])(?:${words.join("|")})(?![\\p{L}\\p{N}_])`, "iu")
 // Labels that mean "send it". Checked on whatever is clicked, whether or not it is a form button.
-const SEND = /\b(submit|send|finish|finali[sz]e|complete|confirm|place order|pay)\b/i
+const SEND = anyWord([
+  "submit", "send", "finish", "finali[sz]e", "complete", "confirm", "place order", "pay",
+  "absenden", "abschicken", "senden", "einreichen", "übermitteln", "bestätigen", "abschließen", "bezahlen", // de
+  "envoyer", "soumettre", "transmettre", "valider", "terminer", "finaliser", "confirmer", "payer", // fr
+  "enviar", "finalizar", "terminar", "completar", "confirmar", "pagar", "submeter", "concluir", // es, pt
+  "invia", "inviare", "inoltra", "conferma", "confermare", "completa", "termina", "concludi", "paga", // it
+  "verzenden", "verzend", "versturen", "verstuur", "indienen", "insturen", "bevestigen", "bevestig", "afronden", "voltooien", "betalen", // nl
+  "wyślij", "prześlij", "zatwierdź", "potwierdź", "zakończ", "zapłać", "złóż", // pl
+  "skicka", "bekräfta", "slutför", "betala", // sv
+  "indsend", "bekræft", "afslut", "fuldfør", "betal", // da (and nb: send, betal)
+  "bekreft", "fullfør", "avslutt", // nb
+  "gönder\\p{L}*", "onayla", "tamamla", "bitir", "öde", // tr
+])
 // "Apply" sends only when it sits on a form.
-const APPLY = /\bappl(y|ication)\b/i
+const APPLY = anyWord([
+  "apply", "application",
+  "bewerben", "bewerbung", // de
+  "postuler", "candidater", "candidature", // fr
+  "postular\\p{L}*", "postúlate", "aplicar", "solicitar", "solicitud", "candidatura", // es, pt, it
+  "candidatar\\p{L}*", "candidate-se", // pt
+  "candidati", "candidarsi", // it
+  "solliciteren", "solliciteer", "sollicitatie", // nl
+  "aplikuj", "aplikacj\\p{L}*", // pl
+  "ansök", "ansökan", // sv
+  "ansøg", "ansøgning", // da
+  "søknad", // nb
+  "başvur\\p{L}*", // tr
+])
 // Labels that move through a form. A submit button with one of these labels may be clicked (multi-step forms).
 const MOVE = /^(next|continue|back|previous|add\b|upload\b|attach\b|remove\b|delete\b|edit\b|skip\b|save (and|&) (continue|next))/i
 // Labels of the button that sends a sign-in or new-account form. On a form with a password field it signs in, it does
@@ -98,10 +129,43 @@ const onHosts = (url, hosts, secure) => {
   }
 }
 
-const neverOpened = (url) =>
-  onHosts(url, ["linkedin.com", "lnkd.in", "licdn.com", "indeed.com"], false) ||
-  (onHosts(url, ["google.com"], false) && new URL(url).pathname === "/search")
+// The site a host belongs to, without a public-suffix list: the last two labels, or three under a country's
+// "co.uk" or "com.ng" style suffix. www.acme.com and acme.com, job-boards. and boards.greenhouse.io are one site.
+const siteOf = (host) => {
+  const labels = host.toLowerCase().split(".")
+  const n = labels.length >= 3 && labels.at(-1).length === 2 && /^(co|com|org|net|gov|ac|edu|ltd|plc|nhs)$/.test(labels.at(-2)) ? 3 : 2
+  return labels.slice(-n).join(".")
+}
+
+// LinkedIn, Indeed on any country's host (uk.indeed.com, indeed.co.uk, indeed.de), and Google's results on any google.<tld>.
+const neverOpened = (url) => {
+  try {
+    const u = new URL(url)
+    if (!["https:", "http:"].includes(u.protocol)) return false
+    const name = siteOf(u.hostname.replace(/\.+$/, "")).split(".")[0]
+    return onHosts(url, ["linkedin.com", "lnkd.in", "licdn.com"], false) || name === "indeed" || (name === "google" && u.pathname.startsWith("/search"))
+  } catch {
+    return false
+  }
+}
 const LEAVE_CLOSED = "Use web search to find the posting on the employer's site."
+
+// The person's own accounts, where they are signed in. A looking session reads none of them, also in a tab it opened that a
+// link took there. Banks are too many to list.
+const PERSONAL = [
+  // mail
+  "mail.google.com", "outlook.live.com", "outlook.office.com", "outlook.office365.com", "mail.yahoo.com", "mail.aol.com", "mail.proton.me", "www.icloud.com",
+  // sign-in and account pages
+  "accounts.google.com", "myaccount.google.com", "login.microsoftonline.com", "login.live.com", "account.microsoft.com", "appleid.apple.com", "account.apple.com", "login.yahoo.com", "account.proton.me",
+  // files
+  "drive.google.com", "docs.google.com", "photos.google.com", "dropbox.com", "onedrive.live.com",
+  // messages
+  "web.whatsapp.com", "messenger.com", "web.telegram.org",
+  // payments
+  "paypal.com", "wise.com", "revolut.com", "venmo.com", "cash.app",
+]
+const personal = (url) => onHosts(url, PERSONAL, false)
+const PERSONAL_PAGE = "That is one of the person's own accounts, not a job page. Go back to job pages."
 
 // An https address on the open internet: not this computer, a local network or a bare IP address.
 const isPublic = (url) => {
@@ -114,6 +178,9 @@ const isPublic = (url) => {
   }
 }
 
+// A page a looking session may read: public, and neither a page left closed nor one of the person's own accounts.
+const jobPage = (url) => isPublic(url) && !neverOpened(url) && !personal(url)
+
 const log = (entry) => {
   if (!LOG) return
   try {
@@ -123,20 +190,15 @@ const log = (entry) => {
 
 const clickable = (input) => !!(input.ref || input.selector) && Object.keys(input).every((k) => CLICK_KEYS.has(k) || input[k] == null)
 
-// The site a host belongs to, without a public-suffix list: the last two labels, or three under a country's
-// "co.uk" or "com.ng" style suffix. www.acme.com and acme.com, job-boards. and boards.greenhouse.io are one site.
-const siteOf = (host) => {
-  const labels = host.toLowerCase().split(".")
-  const n = labels.length >= 3 && labels.at(-1).length === 2 && /^(co|com|org|net|gov|ac|edu|ltd|plc|nhs)$/.test(labels.at(-2)) ? 3 : 2
-  return labels.slice(-n).join(".")
+// Every name a control has: the joined text, cut at 200 characters, and each label apart, so a long first label cannot
+// push "Submit" out of sight.
+const names = (el) => [el.text, ...(Array.isArray(el.labels) ? el.labels : [])].filter((l) => typeof l === "string")
+const isSend = (el) => {
+  const words = names(el)
+  return words.some((l) => SEND.test(l)) || (el.submitControl && !MOVE.test(el.text)) || (words.some((l) => APPLY.test(l)) && (el.submitControl || el.inForm))
 }
-
-const isSend = (el) => SEND.test(el.text) || (el.submitControl && !MOVE.test(el.text)) || (APPLY.test(el.text) && (el.submitControl || el.inForm))
 // The button of a sign-in or new-account form: a password field in its form, and words that only sign in.
-const signsIn = (el) => {
-  const words = [...(Array.isArray(el.labels) ? el.labels : []), el.text].filter((l) => typeof l === "string")
-  return el.authForm === true && AUTH.test(el.text) && !words.some((l) => SEND.test(l) || APPLY.test(l))
-}
+const signsIn = (el) => el.authForm === true && AUTH.test(el.text) && !names(el).some((l) => SEND.test(l) || APPLY.test(l))
 const isPassword = (el) => el?.tag === "input" && el.type === "password"
 const NO_PASSWORDS = "Fill password fields with site_password, which saves the password for the person."
 
@@ -177,6 +239,46 @@ const inside = (dir, file) => {
   return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel)
 }
 
+// What each kind of session (its metadata's `kind`) writes, by the names the app reads back; <job> is its job folder. A
+// session of any other kind writes nothing, so a page that talks one into it cannot rewrite the CV, the answers or a job.
+const WRITES = {
+  score: ["jobs/<job>/score.json", "jobs/<job>/Job posting.txt"],
+  prepare: ["jobs/<job>/cv.json", "jobs/<job>/letter.json", "jobs/<job>/verify.json"],
+  import: ["App files/cv.tidy.txt", "App files/profile.suggested.json"],
+  sources: ["App files/sources.json"],
+  find: ["App files/browse-found.json", "App files/browse-found-*.json"],
+  chat: ["App files/chat-action.json", "Documents/*"],
+}
+
+// Whether a path, however spelled, is one of `files`, where "*" stands for any file name.
+const oneOf = (root, jobID, files) => (path) => {
+  const target = resolve(root, path)
+  return files.some((file) => {
+    if (file.includes("<job>") && !jobIdOk(jobID)) return false
+    const name = new RegExp(`^${basename(file).replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace("*", ".+")}$`)
+    return dirname(target) === resolve(root, dirname(file).replace("<job>", () => jobID)) && name.test(basename(target))
+  })
+}
+
+// Browse's answer to a tab list with only the tabs `keep` says yes to. One that cannot be read passes nothing on.
+const tabList = (result, keep) => {
+  for (const text of [...(result?.content ?? []).map((c) => c?.text), result?.output]) {
+    try {
+      const tabs = JSON.parse(text)?.tabs
+      if (Array.isArray(tabs)) return JSON.stringify({ tabs: tabs.filter(keep) })
+    } catch {}
+  }
+  return "The tab list could not be read. Use the tab ids your own calls returned."
+}
+
+// Browse's environment, without the app's secrets: OpenCode's password and the Deadbolt settings.
+const browseEnv = (extra) => {
+  const env = { ...process.env, ...extra }
+  delete env.OPENCODE_PASSWORD
+  delete env.JSA_DEADBOLT
+  return env
+}
+
 export default {
   id: "jsa.submit-gate",
   setup: async (ctx) => {
@@ -191,7 +293,7 @@ export default {
     const ask = (command, args) =>
       new Promise((done) => {
         if (!browse.bin) return done(null)
-        execFile(browse.bin, [command, "--json", JSON.stringify(args)], { env: { ...process.env, ...browse.env }, timeout: 20000, windowsHide: true }, (error, stdout) => {
+        execFile(browse.bin, [command, "--json", JSON.stringify(args)], { env: browseEnv(browse.env), timeout: 20000, windowsHide: true }, (error, stdout) => {
           try {
             done(error ? null : JSON.parse(stdout))
           } catch {
@@ -237,32 +339,53 @@ export default {
       }
     }
 
-    // Whether a looking session may read a tab: one it opened, or one on its hosts. Any other tab is the person's own
-    // (mail, bank).
+    // Whether a looking session may read or act in a tab: true, or why not. The tab must be one it opened or one on its
+    // hosts (any other is the person's own), and show a job page now, whatever it showed before: a link may have taken a
+    // tab the session opened to the person's mail or bank, where they are signed in.
     const maySee = async (tab, hosts, sessionID) => {
       const url = await tabUrl(tab)
-      if (neverOpened(url)) return false
-      if (opened.get(sessionID)?.has(String(tab))) return true
-      return url === "about:blank" || (url !== null && onHosts(url, hosts, true))
+      if (url === "about:blank") return true
+      if (!opened.get(sessionID)?.has(String(tab)) && !(url !== null && onHosts(url, hosts, true)))
+        return "This tab is not on a job site you may use. Use the tab you opened."
+      return jobPage(url) || "This tab is not on a job site you may use now. Close it and go back to job pages."
+    }
+
+    // The tabs a session sees in the tab list: the ones it may use. A looking session's own tabs on job pages, an
+    // applying session's tabs on the application's site. The person's other tabs and other sessions' stay out of it.
+    const listable = (meta, sessionID) => {
+      const mine = (t) => opened.get(sessionID)?.has(String(t?.tab)) ?? false
+      if (meta?.jobID === undefined && meta?.kind === "find" && Array.isArray(meta.hosts)) return (t) => mine(t) && (t.url === "about:blank" || jobPage(t.url))
+      let site
+      try {
+        site = new URL(meta?.applyUrl)
+      } catch {
+        return () => false
+      }
+      return (t) => (t?.url === "about:blank" && mine(t)) || onHosts(t?.url, [siteOf(site.hostname)], site.protocol === "https:")
     }
 
     // Looking at job sites: reading and clicking through results, starting on the session's hosts.
     const decideFind = async (tool, input, hosts, sessionID) => {
       const where = `Start from ${hosts.join(" or ") || "web search"}, and reach other sites by a link on the page or in your web search results.`
       if (input.url !== undefined && neverOpened(input.url)) return LEAVE_CLOSED
-      const ours = (tab) => maySee(tab, hosts, sessionID)
-      const notOurs = `This tab is not on a job site you may use. Use the tab you opened. ${where}`
+      if (input.url !== undefined && personal(input.url)) return PERSONAL_PAGE
+      const ours = async (tab) => {
+        const seen = await maySee(tab, hosts, sessionID)
+        return seen === true || `${seen} ${where}`
+      }
       switch (tool) {
         case "status":
           return true
         case "snapshot":
         case "wait_for":
         case "scroll":
-          return (await ours(input.tab)) || notOurs
+          return ours(input.tab)
         case "tabs": {
           if (input.url !== undefined && !onHosts(input.url, hosts, true) && !wasSearched(sessionID, input.url)) return `Open only https addresses on the job sites. ${where}`
           const action = input.action ?? "list"
-          if (action === "list" || action === "new") return true
+          if (action === "list") return true
+          // An id that names a tab already open returns that tab, which would then count as this session's.
+          if (action === "new") return input.id === undefined || "Open a new tab without an id."
           if (action === "close") {
             if (input.group !== undefined) return "Close tabs by their id."
             const tabs = [input.tab, ...[input.tabs ?? []].flat()].filter((t) => t !== undefined && t !== null)
@@ -274,7 +397,8 @@ export default {
         }
         case "navigate": {
           const action = input.action ?? "goto"
-          if (input.tab !== undefined && !(await ours(input.tab))) return notOurs
+          const seen = input.tab === undefined || (await ours(input.tab))
+          if (seen !== true) return seen
           if (action === "back" || action === "forward") return "Open the results page by its address instead."
           if (action === "reload" && input.tab !== undefined) return true
           if (action === "goto" && (onHosts(input.url, hosts, true) || wasSearched(sessionID, input.url))) return true
@@ -287,11 +411,14 @@ export default {
         }
         case "click": {
           if (!clickable(input)) return "Click by ref or selector only, so the target can be checked."
+          const seen = await ours(input.tab)
+          if (seen !== true) return seen
           const el = await inspect(input)
           if (!el) return "Could not check what this click would do."
-          if (!(await ours(input.tab)) || !isPublic(el.url)) return notOurs
+          if (!jobPage(el.url)) return `This tab is not on a job site you may use now. Close it and go back to job pages. ${where}`
           if (typeof el.href === "string" && el.href !== "" && !isPublic(el.href)) return `This link cannot be opened (${el.href.slice(0, 100)}).`
           if (neverOpened(el.href)) return LEAVE_CLOSED
+          if (personal(el.href)) return PERSONAL_PAGE
           if (declinesCookies(el)) return true
           if (isSend(el)) return `This click could send something ("${el.text}"). Looking for jobs only reads.`
           if (el.inForm) return "Forms stay untouched while looking for jobs. Open search results by their address."
@@ -443,17 +570,17 @@ export default {
       return "This browser action is not available while applying."
     }
 
-    // An applying session writes only its own job's record, however the path is spelled. Other sessions (scoring,
-    // preparing documents) carry a jobID too and are left to their agent's own permissions.
+    // What a session may write, however the path is spelled: an applying session only its own job's record, any other
+    // only the files its kind writes (WRITES).
     const decideEdit = (tool, input, session) => {
       if (!session) return "Could not check this session."
-      const meta = session.metadata
-      if (meta?.applyUrl === undefined) return true
+      const meta = session.metadata ?? {}
       const jobID = meta.jobID
-      const root = session?.location?.directory
-      const only = `Write only jobs/${jobID}/application.json.`
-      if (!jobIdOk(jobID) || !root) return only
-      const own = (path) => resolve(root, path) === resolve(root, "jobs", jobID, "application.json")
+      const root = session.location?.directory
+      const files = meta.applyUrl !== undefined ? ["jobs/<job>/application.json"] : Object.hasOwn(WRITES, meta.kind) ? WRITES[meta.kind] : []
+      const only = files.length ? `Write only ${files.map((f) => f.replace("<job>", () => jobID)).join(" or ")}.` : "This task writes no files."
+      if (!root) return only
+      const own = oneOf(root, jobID, files)
       if (PATCHES.has(tool)) return patchOnly(input.patchText, own) || only
       const path = input[EDITS[tool]]
       if (typeof path !== "string" || path.includes("\0")) return only
@@ -483,7 +610,8 @@ export default {
         execute: async (input, context) => {
           const meta = (await ctx.session.get({ sessionID: context.sessionID }).catch(() => null))?.metadata
           if (meta?.jobID !== undefined || meta?.kind !== "find" || !Array.isArray(meta.hosts)) throw new Error("Pages are read this way only while looking for jobs.")
-          if (!(await maySee(input?.tab, meta.hosts, context.sessionID))) throw new Error("This tab is not on a job site you may use. Use the tab you opened.")
+          const seen = await maySee(input?.tab, meta.hosts, context.sessionID)
+          if (seen !== true) throw new Error(seen)
           const text = await evaluate({ tab: input.tab, expression: PAGE_TEXT })
           log({ sessionID: context.sessionID, tool: "page_text", tab: input.tab, length: text?.length ?? null })
           if (typeof text !== "string" || text === "") throw new Error("This page shows no text yet. Wait for it to load and try again.")
@@ -529,6 +657,12 @@ export default {
         }
         searched.set(event.sessionID, urls)
         log({ sessionID: event.sessionID, tool: "websearch", addresses: urls.size })
+        return
+      }
+      // The tab list names every agent's tabs and the ones the person lent, with their titles: a session sees its own.
+      if (event.status === "completed" && event.tool === "browse_tabs" && (event.input?.action ?? "list") === "list") {
+        const keep = listable((await ctx.session.get({ sessionID: event.sessionID }).catch(() => null))?.metadata, event.sessionID)
+        event.result = { content: [{ type: "text", text: tabList(event.result, keep) }] }
         return
       }
       if (event.status === "completed" && event.tool === "browse_tabs" && event.input?.action === "close") {
@@ -579,6 +713,7 @@ const LOCKED = 3
 const deadbolt = (logins) => {
   const env = { ...process.env, ...logins.env }
   delete env.DEADBOLT_PASSPHRASE
+  delete env.OPENCODE_PASSWORD
   return async (args, input) => {
     let result = await run(logins.bin, args, env, input)
     if (result.code === LOCKED) {
@@ -670,7 +805,7 @@ const sitePasswordTool = (logins, { browse, inspect, tabUrl, session }) => {
     const args = { tab: input.tab, value }
     if (input.ref) args.ref = input.ref
     else args.selector = input.selector
-    const result = await run(bin, ["fill", "--json", JSON.stringify(args)], { ...process.env, ...env })
+    const result = await run(bin, ["fill", "--json", JSON.stringify(args)], browseEnv(env))
     if (result.code !== 0) throw new Error("The browser could not fill the password field. Take a fresh snapshot and try again with its ref.")
   }
 
