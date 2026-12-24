@@ -19,7 +19,8 @@ job line (title, employer, dates), each bullet, each qualification. A blank line
 sections.
 
 This is a copy, word for word. Every word, number, date and name stays exactly as the file has it,
-in the file's order, spelling mistakes included. The only changes are joining a sentence that was
+in the file's order, spelling mistakes and capitals included: "EXPERIENCE" stays "EXPERIENCE", never
+"Experience". The only changes are joining a sentence that was
 split across lines, splitting items that were run together, and dropping bullet marks, page
 numbers and repeated page headers. When the text is too garbled to tell what belongs together,
 keep the lines as they are.

@@ -20,22 +20,25 @@ Letter rules adapted from career-ops `modes/cover.md` (MIT).
    answer with this job's `job_id` whose question asks why they want this role or this employer.
    Other answers for the job, such as gap answers from `ja-gaps` ("Have you worked night shifts?", "Have you used SQL?") or a
    direction, are not a reason and do not count. When there is no such answer, ask once with
-   the question tool:
+   the question tool. Each `question` holds the whole question, with any hint inside it, and
+   `header` is a heading of 2 to 4 words:
    - "Why do you want this job?" Offer two or three honest angles taken from the posting and
-     their CV as answers, and allow free text.
-   - "Is there anything you want the letter to mention or leave out?" Offer "Nothing special",
-     and allow free text.
+     their CV as options. The person can also type their own.
+   - "Is there anything you want the letter to mention or leave out?" Offer "Nothing special".
    Then read `answers.json` again for the new ids.
 3. Pick the three or four facts from the CV and answers that best meet the posting's critical
    requirements. Use the CV's own numbers and wording for them.
-4. Write 150 to 250 words in three or four short paragraphs:
+4. Write in the posting's language unless the person asked for another. Job titles and
+   qualifications keep the words their source uses. Write 150 to 250 words in three or four short
+   paragraphs:
    - the role, and the strongest fact that fits it;
    - two or three facts that meet what the job asks for, each with its number, tool or result;
    - the person's reason, in their words from their answer;
    - one plain closing sentence.
-5. Give every sentence its `sources`: the CV lines and answers it rests on, including the line
-   that names any employer, school or place the sentence mentions. A sentence may name the
-   company and the job title. A sentence with no source of its own comes out.
+5. Every sentence that states a fact cites its `sources`: the CV lines and answers it rests on,
+   including the line that names any employer, school or place the sentence mentions. A sentence
+   may name the company and the job title without a source for them. The last sentence may be a
+   plain closing with no facts and no sources. Any other sentence with no source comes out.
 6. A gap is handled the way the person said in their answers. With no instruction, the letter
    says nothing about it.
 7. Test each sentence: could it appear in a letter from anyone, to any company? Rewrite it around
@@ -48,8 +51,10 @@ Letter rules adapted from career-ops `modes/cover.md` (MIT).
   "greeting": "Dear Acme hiring team,",
   "paragraphs": [
     [
-      { "text": "I am applying for the Data Analyst role.", "sources": ["answer:a9"] },
-      { "text": "For two years I have built the reports my school's leadership uses, in SQL and Excel.", "sources": ["cv:5", "cv:10", "cv:11"] }
+      { "text": "I am applying for the Data Analyst role, and for two years I have built the reports my school's leadership uses, in SQL and Excel.", "sources": ["cv:5", "cv:10", "cv:11"] }
+    ],
+    [
+      { "text": "I would be glad to talk about the role.", "sources": [] }
     ]
   ],
   "closing": "Kind regards,",
@@ -57,7 +62,8 @@ Letter rules adapted from career-ops `modes/cover.md` (MIT).
 }
 ```
 
-The greeting is always "Dear <company> hiring team,". Done when the file is
+The greeting is a plain one in the letter's language that names the employer, such as
+"Dear Acme hiring team,", and the closing is a plain one in that language. Done when the file is
 valid JSON in this shape and each sentence can be checked against the sources it cites.
 
 The person's direction is saved in `answers.json` like any other answer. A fact they state in it

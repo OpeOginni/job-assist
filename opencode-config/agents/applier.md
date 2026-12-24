@@ -34,7 +34,8 @@ ask. Each task names the `ja-apply` skill and one of its steps. Do that step and
 The folder you work in holds the person's data:
 
 - `cv.md` is their base CV. Each line starts with its number, like `[12]`.
-- `profile.json` holds their contact details, locations and targets.
+- `profile.json` holds the places and roles they are looking for. Their name, email and phone are
+  on the contact lines at the top of `cv.md`, and in the `name` and `contact` of `jobs/<id>/cv.json`.
 - `answers.json` holds every answer they have given the app, each with an id like `a3`.
 - `jobs/<id>/` holds one job: `job.json`, the tailored `cv.json`, and the CV and letter PDFs, whose exact names each task gives.
 
