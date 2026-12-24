@@ -835,12 +835,17 @@ pub const SCENES: &[Scene] = &[
                     "DeepSeek Flash Latest",
                 ),
                 ("openrouter/~openai/gpt-terra-latest", "GPT Terra Latest"),
-                (
-                    "opencode/deepseek-v4.1-flash-free",
-                    "DeepSeek V4.1 Flash Free",
-                ),
-                ("opencode-go/kimi-k3.1-pro", "Kimi K3.1 Pro"),
+                // The newest of each, as OpenCode 2.6.7 lists them: Go's GLM-5.4 replaced its
+                // GLM-5.3, while Zen's newest is still GLM-5.3.
+                ("opencode/claude-opus-5-6", "Claude Opus 5.6"),
+                ("opencode/claude-sonnet-5-6", "Claude Sonnet 5.6"),
+                ("opencode/glm-5.3-fast", "GLM-5.3 Fast"),
+                ("opencode/gemini-4-neon", "Gemini 4 Neon"),
+                ("opencode/glm-5.3", "GLM-5.3"),
+                ("opencode-go/kimi-k3.2-flash", "Kimi K3.2 Flash"),
+                ("opencode-go/glm-5.3-fast", "GLM-5.3 Fast"),
                 ("opencode-go/glm-5.4", "GLM-5.4"),
+                ("opencode-go/minimax-m4", "MiniMax M4"),
             ]
             .map(|(id, name)| (ModelRef::parse(id), name.to_owned())),
         );
@@ -1090,22 +1095,17 @@ fn with_files(s: &mut State) {
     s.chat_busy = false;
 }
 
-/// The models the composer offers, the first one picked.
+/// The models the composer offers (the newest of each), the first one picked.
 fn with_models(s: &mut State) {
-    s.models = crate::chat::newest_models(
-        [
-            ("gpt-6.2-sol", "GPT-6.2 Sol"),
-            ("gpt-6.2-sol-fast", "GPT-6.2 Sol Fast"),
-            ("gpt-6.2-astra", "GPT-6.2 Astra"),
-            ("gpt-6.1-terra", "GPT-6.1 Terra"),
-            ("gpt-6.1-sol", "GPT-6.1 Sol"),
-            ("gpt-6-luna", "GPT-6 Luna"),
-            ("gpt-6-astra", "GPT-6 Astra"),
-            ("gpt-5.6-luna", "GPT-5.6 Luna"),
-        ]
-        .map(|(a, b)| (ModelRef::parse(a), b.to_owned()))
-        .to_vec(),
-    );
+    s.models = [
+        ("gpt-6.2-sol", "GPT-6.2 Sol"),
+        ("gpt-6.2-sol-fast", "GPT-6.2 Sol Fast"),
+        ("gpt-6.2-astra", "GPT-6.2 Astra"),
+        ("gpt-6.1-terra", "GPT-6.1 Terra"),
+        ("gpt-6-luna", "GPT-6 Luna"),
+    ]
+    .map(|(a, b)| (ModelRef::parse(a), b.to_owned()))
+    .to_vec();
     s.model = Some(ModelRef::parse("gpt-6.2-sol"));
 }
 
