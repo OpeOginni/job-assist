@@ -1198,3 +1198,237 @@ fn bracketed_text_from_the_cv_is_not_a_placeholder() {
         "\"[Company]\""
     ));
 }
+
+#[test]
+fn other_section_titles_are_checked_against_the_whole_cv() {
+    let s = with_lines(&["CLINICAL PLACEMENTS"]);
+    let cv = |title: &str| CvDoc {
+        sections: vec![Section {
+            title: title.into(),
+            lines: vec![sourced(
+                "Google Data Analytics Certificate (2023)",
+                &["cv:19"],
+            )],
+            ..Default::default()
+        }],
+        ..faithful_cv()
+    };
+    let f = check_claims(&cv("Certifications: CPA").claims(), &s);
+    assert!(
+        f.len() == 1 && f[0].path == "sections[0].title" && mentions(&f, "\"CPA\""),
+        "{f:?}"
+    );
+    for title in [
+        "Certifications",
+        "Clinical Placements",
+        "Data Volunteering",
+        "Certifications: Google",
+        "Formation et certifications",
+    ] {
+        assert_eq!(check_claims(&cv(title).claims(), &s), vec![], "{title}");
+    }
+    assert!(mentions(
+        &check_claims(&cv("Harvard Courses").claims(), &s),
+        "\"Harvard\""
+    ));
+    assert!(mentions(
+        &check_claims(&cv("Experience (10 years)").claims(), &s),
+        "\"10\""
+    ));
+}
+
+#[test]
+fn a_yes_to_several_things_vouches_for_what_the_answer_names() {
+    let mut s = sources();
+    for (id, answer) in [
+        ("bare", "Yes."),
+        ("context", "Yes, for two years at the food bank."),
+        ("one", "Yes, Looker."),
+        ("other", "Yes, Metabase mostly."),
+        ("all", "Yes, I have used all three."),
+    ] {
+        s.answers.push(AnswerSource {
+            id: id.into(),
+            question: "Have you used Tableau, Power BI or Looker?".into(),
+            answer: answer.into(),
+        });
+    }
+    s.answers.push(AnswerSource {
+        id: "single".into(),
+        question: "Have you used Power BI?".into(),
+        answer: "Yes, at Lagos Food Bank for a year.".into(),
+    });
+    let check =
+        |text: &str, id: &str| check_with(&s, ClaimKind::Bullet, text, &[&format!("answer:{id}")]);
+    for id in ["bare", "context", "all"] {
+        assert_eq!(check("Built dashboards in Tableau", id), vec![], "{id}");
+    }
+    assert_eq!(check("Built dashboards in Looker", "one"), vec![]);
+    assert!(mentions(
+        &check("Built dashboards in Tableau", "one"),
+        "\"Tableau\""
+    ));
+    assert_eq!(check("Built dashboards in Metabase", "other"), vec![]);
+    assert!(mentions(
+        &check("Built dashboards in Tableau", "other"),
+        "\"Tableau\""
+    ));
+    // A question about one thing: a yes vouches for it whatever else the answer says.
+    assert_eq!(
+        check_with(
+            &s,
+            ClaimKind::Bullet,
+            "Used Power BI at Lagos Food Bank",
+            &["answer:single"]
+        ),
+        vec![]
+    );
+}
+
+#[test]
+fn more_ways_to_say_no() {
+    let mut s = sources();
+    for (i, answer) in [
+        "I lack experience with Tableau.",
+        "I am unable to use Tableau.",
+        "I'm still learning Tableau.",
+        "Not yet, but Tableau is next.",
+        "I haven't used Tableau.",
+        "Never used Tableau.",
+    ]
+    .iter()
+    .enumerate()
+    {
+        s.answers.push(AnswerSource {
+            id: format!("no{i}"),
+            question: "Have you used Tableau?".into(),
+            answer: answer.to_string(),
+        });
+        let f = check_with(
+            &s,
+            ClaimKind::Bullet,
+            "Built reports in Tableau",
+            &["cv:11", &format!("answer:no{i}")],
+        );
+        assert!(mentions(&f, "\"Tableau\""), "{answer}: {f:?}");
+    }
+}
+
+#[test]
+fn greetings_and_closings_in_other_languages() {
+    let s = sources();
+    for (greeting, closing) in [
+        ("Madame, Monsieur,", "Cordialement,"),
+        (
+            "Mesdames, Messieurs,",
+            "Je vous prie d'agréer, Madame, Monsieur, l'expression de mes salutations distinguées.",
+        ),
+        (
+            "Chère équipe de Brightpath Analytics,",
+            "Bien cordialement,",
+        ),
+        ("Sehr geehrte Damen und Herren,", "Mit freundlichen Grüßen,"),
+        ("Liebes Brightpath Analytics Team,", "Beste Grüße,"),
+        ("Estimados señores:", "Atentamente,"),
+        ("A quien corresponda:", "Un cordial saludo,"),
+        ("Prezados senhores,", "Atenciosamente,"),
+        ("Exmos. Senhores,", "Com os melhores cumprimentos,"),
+        (
+            "Gentile Responsabile delle Risorse Umane,",
+            "Cordiali saluti,",
+        ),
+        ("Spett.le Brightpath Analytics,", "Distinti saluti,"),
+        ("Geachte heer/mevrouw,", "Met vriendelijke groet,"),
+        ("Geachte selectiecommissie,", "Hoogachtend,"),
+    ] {
+        let letter = LetterDoc {
+            greeting: greeting.into(),
+            closing: closing.into(),
+            ..faithful_letter()
+        };
+        assert_eq!(
+            check_claims(&letter.claims(), &s),
+            vec![],
+            "{greeting} / {closing}"
+        );
+    }
+    let letter = LetterDoc {
+        greeting: "Madame, Monsieur de Google,".into(),
+        ..faithful_letter()
+    };
+    assert!(mentions(&check_claims(&letter.claims(), &s), "\"Google\""));
+}
+
+#[test]
+fn one_plain_closing_sentence_may_cite_nothing() {
+    let s = sources();
+    let ending = |last: &str| {
+        let mut letter = faithful_letter();
+        letter.paragraphs.push(vec![sourced(last, &[])]);
+        check_claims(&letter.claims(), &s)
+    };
+    for last in [
+        "I would welcome the chance to talk about the role.",
+        "I would welcome the chance to talk about the Junior Data Analyst role at Brightpath Analytics.",
+        "Thank you for reading.",
+        "Please get in touch at any time.",
+        "I look forward to hearing from you.",
+    ] {
+        assert_eq!(ending(last), vec![], "{last}");
+    }
+    let f =
+        ending("I would welcome the chance to tell you about my 6 years at Greenfield College.");
+    assert!(
+        mentions(&f, "\"6\"") && mentions(&f, "\"Greenfield\"") && mentions(&f, "cite cv:8"),
+        "{f:?}"
+    );
+    assert!(mentions(
+        &ending("I look forward to putting my CPA to work."),
+        "\"CPA\""
+    ));
+    // Only the last sentence, and only when it cites nothing.
+    let mut letter = faithful_letter();
+    letter.paragraphs[0].insert(1, sourced("I would welcome the chance to talk.", &[]));
+    assert!(mentions(
+        &check_claims(&letter.claims(), &s),
+        "cites no source"
+    ));
+    // It is still a letter sentence for the voice check.
+    let mut letter = faithful_letter();
+    letter.paragraphs.push(vec![sourced(
+        "Thank you for your time and consideration.",
+        &[],
+    )]);
+    assert!(mentions(
+        &check_voice(&letter.claims(), &own_text()),
+        "stock cover-letter line"
+    ));
+}
+
+#[test]
+fn joiners_stay_in_scripts_that_need_them() {
+    for text in [
+        "می\u{200C}خواهم",
+        "کتاب\u{200C}ها",
+        "क्\u{200D}ष",
+        "ক্\u{200C}ষ",
+        "مدرس رياضيات\u{200F} 2018",
+        "\u{200E}+234 800 000 0000 مدرس",
+        "מורה\u{200F} (2018)",
+    ] {
+        assert_eq!(voice(ClaimKind::Fact, text), vec![], "{text:?}");
+    }
+    for text in [
+        "Excel,\u{200C} SQL",
+        "Excel\u{200D}",
+        "Excel\u{200E} SQL",
+        "می\u{200B}خواهم",
+        "کتاب\u{FEFF}ها",
+        "क्\u{2060}ष",
+    ] {
+        assert!(
+            mentions(&voice(ClaimKind::Fact, text), "zero-width"),
+            "{text:?}"
+        );
+    }
+}
