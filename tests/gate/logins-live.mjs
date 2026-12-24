@@ -18,11 +18,13 @@ import { start } from "./server.js"
 import gate from "../../opencode-config/plugins/submit-gate.js"
 
 const repo = fileURLToPath(new URL("../..", import.meta.url))
+const target = { "darwin-arm64": "aarch64-apple-darwin", "darwin-x64": "x86_64-apple-darwin", "win32-x64": "x86_64-pc-windows-msvc" }[
+  `${process.platform}-${process.arch}`
+]
 const sidecar = (name) => {
-  const own = process.env[`JSA_${name.toUpperCase()}_BIN`]
-  const target = process.platform === "darwin" ? "aarch64-apple-darwin" : "x86_64-pc-windows-msvc"
-  const path = own || join(repo, "sidecars", target, name)
-  if (!existsSync(path)) throw new Error(`${name} is missing: run scripts/fetch-sidecars.sh or set JSA_${name.toUpperCase()}_BIN`)
+  const exe = process.platform === "win32" ? ".exe" : ""
+  const path = process.env[`JSA_${name.toUpperCase()}_BIN`] || (target && join(repo, "sidecars", target, name + exe))
+  if (!path || !existsSync(path)) throw new Error(`${name} is missing: run scripts/fetch-sidecars.sh or set JSA_${name.toUpperCase()}_BIN`)
   return path
 }
 const DEADBOLT = sidecar("deadbolt")

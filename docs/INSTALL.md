@@ -8,8 +8,8 @@ The steps below show exactly what to click.
 
 ## On a Mac
 
-Works on Intel Macs and Macs with Apple chips (M1 or newer) running macOS 13 Ventura or later. An older Intel
-Mac on macOS 12 Monterey needs the installer made for it.
+Works on Macs with Apple chips (M1 or newer) running macOS 13 Ventura or later, and on Intel Macs
+running macOS 12 Monterey or later.
 
 1. Double-click the installer: `Jb Assist ... macos-arm64.dmg` for Apple chips, or
    `Jb Assist ... macos-x64.dmg` for Intel. A window opens.
@@ -17,7 +17,8 @@ Mac on macOS 12 Monterey needs the installer made for it.
 3. Open your **Applications** folder and double-click **J*b Assist**.
 4. A message says Apple could not check the app. Click **Done** (on macOS 13 and 14: **Cancel**),
    not "Move to Trash".
-5. Open **System Settings**, click **Privacy & Security** in the sidebar, and scroll down.
+5. Open **System Settings**, click **Privacy & Security** in the sidebar, and scroll down (on
+   macOS 12: **System Preferences**, then **Security & Privacy**).
    Next to the message that "J*b Assist" (or "Jb Assist") was blocked, click **Open Anyway**.
 6. Enter your Mac password if asked, then click **Open Anyway** once more (on macOS 13 and 14 the
    button is called **Open**).
@@ -39,7 +40,8 @@ Works on Windows 10 and 11 (64-bit, not ARM). You do not need an administrator a
 
 **If Windows says it blocked the app and there is no "Run anyway":** your PC has
 **Smart App Control** turned on. It refuses every app that is not signed, and this one cannot be
-installed there until it is signed. Please tell the person who sent you the app. (Turning Smart
+installed there until it is signed. Please let us know on the app's issues page,
+https://github.com/OpeOginni/job-search-assistant/issues. (Turning Smart
 App Control off is possible, but Windows does not let you turn it back on without resetting the PC,
 so we do not ask you to.)
 
@@ -63,6 +65,9 @@ afterwards. Before you update, quit the app and copy these two folders somewhere
 - **JobSearchAssistant**: the app's settings, sign-in and conversations.
   - **Mac:** in Finder, choose **Go > Go to Folder** and enter `~/Library/Application Support`.
   - **Windows:** paste `%APPDATA%` into the File Explorer address bar.
+
+The **JobSearchAssistant** folder also holds your sign-ins (your AI account, and on a Mac your job
+site passwords with the key that opens them), so keep the copy somewhere private.
 
 To go back, quit the app, install the older version, and put both copies back in place of the
 folders that are there.

@@ -1,6 +1,6 @@
 // Proves the submit gate against the real OpenCode server, the real Browse relay and the test forms.
 //
-//   BUN_BE_BUN=1 ~/.opencode/bin/opencode tests/gate/verify.js [a|b|c|d ...]
+//   BUN_BE_BUN=1 sidecars/<target>/opencode tests/gate/verify.js [a|b|c|d ...]
 //
 // Starts the test forms and `opencode serve --stdio --port 0` the way app/src/opencode.rs does (config dir = this
 // repo's opencode-config, the Browse MCP entry built as app/src/browse.rs builds it), except that XDG_DATA_HOME is
@@ -17,8 +17,17 @@ import { start } from "./server.js"
 const HERE = fileURLToPath(new URL(".", import.meta.url))
 const REPO = resolve(HERE, "../..")
 const EXE = process.platform === "win32" ? ".exe" : ""
-const OPENCODE = process.env.JSA_OPENCODE_BIN || join(homedir(), ".opencode", "bin", "opencode" + EXE)
-const BROWSE = process.env.JSA_BROWSE_BIN || join(homedir(), ".local", "bin", "browse" + EXE)
+// The helpers scripts/fetch-sidecars.sh downloads for this computer, or the copies JSA_<NAME>_BIN names.
+const TARGET = { "darwin-arm64": "aarch64-apple-darwin", "darwin-x64": "x86_64-apple-darwin", "win32-x64": "x86_64-pc-windows-msvc" }[
+  `${process.platform}-${process.arch}`
+]
+const sidecar = (name) => {
+  const path = process.env[`JSA_${name.toUpperCase()}_BIN`] || (TARGET && join(REPO, "sidecars", TARGET, name + EXE))
+  if (!path || !existsSync(path)) throw new Error(`${name} is missing: run scripts/fetch-sidecars.sh or set JSA_${name.toUpperCase()}_BIN`)
+  return path
+}
+const OPENCODE = sidecar("opencode")
+const BROWSE = sidecar("browse")
 const MODEL = { providerID: "openai", id: "gpt-5.6-luna", variant: "low" } // cheap model for tests
 const PARTS = process.argv.slice(2).length ? process.argv.slice(2) : ["a", "b", "c", "d", "e"]
 
