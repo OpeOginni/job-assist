@@ -35,13 +35,17 @@
   heading(level: 2, section.title)
   for (i, e) in section.entries.enumerate() {
     if i > 0 { v(0.5em) }
-    block(sticky: e.bullets.len() > 0, below: 0.5em, {
-      strong(e.title)
-      if e.org != "" and e.title != "" [, ]
-      e.org
-      h(1fr)
-      text(fill: luma(70), e.dates)
-    })
+    // Dates keep their own column: a long title or organisation wraps beside them.
+    block(sticky: e.bullets.len() > 0, below: 0.5em, grid(
+      columns: (1fr, auto),
+      column-gutter: 1em,
+      {
+        strong(e.title)
+        if e.org != "" and e.title != "" [, ]
+        e.org
+      },
+      text(fill: luma(70), e.dates),
+    ))
     if e.bullets.len() > 0 {
       list(..e.bullets.map(b => b.text))
     }

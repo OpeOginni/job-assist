@@ -17,6 +17,9 @@
 #par(d.greeting)
 #for p in d.paragraphs { par(p) }
 #v(0.4em)
-#d.closing \
-#v(1.2em)
-#d.signature
+// The sign-off and the name go to the next page together.
+#block(breakable: false)[
+  #d.closing \
+  #v(1.2em)
+  #d.signature
+]
