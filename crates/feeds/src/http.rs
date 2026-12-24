@@ -9,7 +9,11 @@ use serde_json::Value;
 use ureq::Body;
 use ureq::http::Response;
 
-const USER_AGENT: &str = "JbAssist/0.1 (desktop app; reads public job boards)";
+const USER_AGENT: &str = concat!(
+    "JbAssist/",
+    env!("CARGO_PKG_VERSION"),
+    " (desktop app; reads public job boards)"
+);
 /// Pause between the pages of one board, and between two requests for one link.
 pub const PAUSE: Duration = Duration::from_millis(600);
 /// Wait before the one retry of a request that timed out or found the board busy.

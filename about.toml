@@ -1,0 +1,146 @@
+# cargo-about's settings for the Rust crate part of THIRD_PARTY_NOTICES.md, which
+# scripts/notices.sh writes (docs/DEVELOPMENT.md, "Release").
+
+# The licences the app's crates are used under, first choice first.
+accepted = [
+    "MIT",
+    "Apache-2.0",
+    "BSD-3-Clause",
+    "BSD-2-Clause",
+    "ISC",
+    "Zlib",
+    "Unicode-3.0",
+    "MPL-2.0",
+    "CDLA-Permissive-2.0",
+    "OFL-1.1",
+    "0BSD",
+]
+# Only what the installers ship.
+targets = ["aarch64-apple-darwin", "x86_64-apple-darwin", "x86_64-pc-windows-msvc"]
+ignore-build-dependencies = true
+ignore-dev-dependencies = true
+workarounds = ["chrono", "rustls"]
+
+# The app's own crates: LICENSE at the top of the repository.
+[job-search-assistant.clarify]
+license = "MIT"
+[[job-search-assistant.clarify.files]]
+path = "../LICENSE"
+checksum = "0819eae7a90e847ae7a2eba6930185522a020cf2fbc7b3cc1a14131963dfa8bb"
+
+[jsa-checks.clarify]
+license = "MIT"
+[[jsa-checks.clarify.files]]
+path = "../../LICENSE"
+checksum = "0819eae7a90e847ae7a2eba6930185522a020cf2fbc7b3cc1a14131963dfa8bb"
+
+[jsa-doc.clarify]
+license = "MIT"
+[[jsa-doc.clarify.files]]
+path = "../../LICENSE"
+checksum = "0819eae7a90e847ae7a2eba6930185522a020cf2fbc7b3cc1a14131963dfa8bb"
+
+[jsa-feeds.clarify]
+license = "MIT"
+[[jsa-feeds.clarify.files]]
+path = "../../LICENSE"
+checksum = "0819eae7a90e847ae7a2eba6930185522a020cf2fbc7b3cc1a14131963dfa8bb"
+
+[jsa-render.clarify]
+license = "MIT"
+[[jsa-render.clarify.files]]
+path = "../../LICENSE"
+checksum = "0819eae7a90e847ae7a2eba6930185522a020cf2fbc7b3cc1a14131963dfa8bb"
+
+# AWS-LC (the cryptography under rustls): one file that sets out each part's licence and holds the texts, so
+# it is shown under each of them.
+[aws-lc-sys.clarify]
+license = "ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0)"
+[[aws-lc-sys.clarify.files]]
+path = "LICENSE"
+checksum = "728536b4160e051f86d7c9c388f704866b3d512cd7df97ac3516c65279523c4e"
+
+# "ISC AND (Apache-2.0 OR ISC)" is ISC: the ISC part of its LICENSE.
+[aws-lc-rs.clarify]
+license = "ISC"
+[[aws-lc-rs.clarify.files]]
+path = "LICENSE"
+checksum = "3cc9b9267235c6c73f950b3189f33b3f6d3a6daf6fa07763843edd7a9a8b6b2e"
+start = "Copyright Amazon.com, Inc. or its affiliates."
+end = "PERFORMANCE OF THIS SOFTWARE."
+
+# Licence files cargo-about passes over because of how they are named or laid out.
+[brotli-decompressor.clarify]
+license = "BSD-3-Clause"
+[[brotli-decompressor.clarify.files]]
+path = "LICENSE"
+checksum = "c0c56f26d9c051cac4d200c34c84e7ae9aaa853e01a982a1df08b09931e518ae"
+
+[libm.clarify]
+license = "MIT"
+[[libm.clarify.files]]
+path = "LICENSE.txt"
+checksum = "3823dda7cf046602f4b4e77ec8e227863dc4736037cc85bb33d9f19febe16bb7"
+
+[palette_math.clarify]
+license = "MIT"
+[[palette_math.clarify.files]]
+path = "LICENSE_MIT"
+checksum = "be1313a4b07ab509c80083966cdd209a7d81d75cd57fcea24441fc9041ccf184"
+
+[postscript.clarify]
+license = "MIT"
+[[postscript.clarify.files]]
+path = "LICENSE.md"
+checksum = "2cca7ec6ec370e45f254850b38ca3d9e333d59d3549424dcc22deae71ce32b64"
+start = "Copyright 2015–2022 The postscript Developers\n\nPermission"
+end = "OTHER DEALINGS IN THE SOFTWARE."
+
+[windows-core.clarify]
+license = "MIT"
+[[windows-core.clarify.files]]
+path = "license-mit"
+checksum = "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383"
+
+[windows-implement.clarify]
+license = "MIT"
+[[windows-implement.clarify.files]]
+path = "license-mit"
+checksum = "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383"
+
+[windows-interface.clarify]
+license = "MIT"
+[[windows-interface.clarify.files]]
+path = "license-mit"
+checksum = "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383"
+
+[windows-link.clarify]
+license = "MIT"
+[[windows-link.clarify.files]]
+path = "license-mit"
+checksum = "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383"
+
+[windows-result.clarify]
+license = "MIT"
+[[windows-result.clarify.files]]
+path = "license-mit"
+checksum = "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383"
+
+[windows-strings.clarify]
+license = "MIT"
+[[windows-strings.clarify.files]]
+path = "license-mit"
+checksum = "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383"
+
+[windows-sys.clarify]
+license = "MIT"
+[[windows-sys.clarify.files]]
+path = "license-mit"
+checksum = "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383"
+
+# Its source files repeat the LICENSE text in their headers.
+[kamadak-exif.clarify]
+license = "BSD-2-Clause"
+[[kamadak-exif.clarify.files]]
+path = "LICENSE"
+checksum = "17c496a77909a1f26006427d27e58a1d1514baa6a332240aa5fc543e3fa7295d"

@@ -23,63 +23,56 @@ The app is named **J*b Assist** (filesystem paths, folders and installer filenam
 - **Also borrowed:** Typst for PDF output, and career-ops's employer registry (CC BY 4.0) to turn a
   company name into its job feed.
 
-## 1a. Where jobs come from (changed by the owner on 2026-12-07)
+## 1a. Where jobs come from (last changed by the owner on 2026-12-23)
 
-- **Three sources:** public applicant-system feeds (Greenhouse, Lever, Ashby, Workable,
-  SmartRecruiters, Recruitee) for the employers the person follows, job sites searched through the
-  person's own browser (LinkedIn and Indeed first), and pasted links from anywhere. The owner asked
-  for LinkedIn and Indeed, which replaces the brief's earlier "does not automate LinkedIn".
-- **Browser search is read-only.** A separate `finder` agent may open pages, read them and click
-  through results. It has no typing, filling, uploading or script tools, and the gate plugin holds it
-  to the sites it starts from and what they link to.
-- **A search is up to 5 missions, 3 at a time (changed by the owner on 2026-12-18).** One recipe per
-  site (fixed addresses, four searches, eight postings, the first results page) missed jobs that are
-  found another way, such as US companies that hire people abroad, listed on their own careers pages.
-  `ja-chat` now plans a search as missions: each a goal in words and the sites it starts from, for
-  example one on a remote job board, one on Indeed, and one that finds fitting employers from Google
-  or web search and reads their careers pages. The `finder` chooses how to carry each out, within
-  about 40 pages; the addresses in `ja-browse-jobs` are tips. The app runs each mission in its own
-  `finder` session, with its own tab and file (`browse-found-<n>.json`), 3 at once in the person's
-  Chrome and never two on the same site, since Google and LinkedIn show checks to a burst of
-  searches. A search without missions runs one per site, as before. The daily run is one mission per
-  usual site plus one that looks for employers hiring for the profile's roles. Missions use the
-  composer's model. Searches still wait for each other.
-- **The finder has web search (added 2026-12-18)** and decides when to use it over Google in the
-  browser. It may open the addresses its own web search answered with, as it may a link on a page.
-  An address it puts together itself is still refused.
+- **Four sources:** public applicant-system feeds (Greenhouse, Lever, Ashby, Workable,
+  SmartRecruiters, Recruitee) for the employers the person follows; research on the web by a
+  `finder` agent, with the engine's web search and the person's own Chrome; the results pages of job
+  sites the person saved; and links pasted from anywhere.
+- **LinkedIn, Indeed and Google search pages are never opened (2026-12-23).** LinkedIn's User
+  Agreement (8.2), Indeed's terms (updated 2026-09-29) and Google's terms with its robots.txt all
+  forbid automated searching. The gate plugin keeps the `finder` off every page on LinkedIn and
+  Indeed and off Google's `/search` page, and refuses any agent's web fetch of them (`neverOpened` in
+  `submit-gate.js`). A mission that names one of them gets no site to open. Google searches use the
+  web search tool instead.
+- **Research first, and jobs at their source (2026-12-23).** A search with no site named, and the
+  daily run, are two research missions that start from the engine's web search: who hires for this
+  work there, read on their own careers pages, and which jobs are open now, each read on the
+  employer's site. Saved results pages are read as well. The app also checks the public boards of
+  every employer a mission comes across.
+- **Job board links (2026-12-23).** For a LinkedIn or Indeed lead, the assistant uses web search and
+  looks for the same vacancy at the employer. A link found only on a job board stays in Jobs as
+  "Needs checking". The person can paste its text, prepare documents and apply themselves, on any
+  site.
+- **Any job site, by its results page (2026-12-07).** Most work is advertised on sites the feeds do
+  not reach (NHS Jobs, Reed, Jobberman, council and government sites). The person saves the link of
+  a search results page on any site, and searches read it with its filters as they are. A page on
+  LinkedIn, Indeed or Google cannot be saved, and one saved before is skipped.
+- **Connecting Chrome is the only switch (2026-12-16).** There are no settings per site and no list
+  of approved sites.
+- **Browser search is read-only.** The `finder` may open pages, read them and click through results.
+  It has no typing, filling, uploading or script tools. It reads a page's whole text with
+  `page_text`, the plugin's own tool, only in the tabs it may see (added 2026-12-16): a snapshot
+  leaves out text that is not in headings or paragraphs, so postings were dropped for having no
+  description. It turns down cookie boxes and never accepts one.
+- **Where the finder may go (2026-12-16 and 2026-12-18).** It opens a mission's own sites by
+  address, and any other page only through a link on the page it shows or an address its own web
+  search answered with. An address it puts together itself is refused, so a page that tries to talk
+  it into something cannot send the person's details out in an address. It may follow links off the
+  mission's sites, because postings are on employers' own pages, but it only reads, in tabs it
+  opened.
+- **A search is up to 5 missions, 3 at a time (2026-12-18).** `ja-chat` plans a search as missions:
+  each a goal in words and the sites it starts from. The `finder` chooses how to carry each out,
+  within about 40 pages; the addresses in `ja-browse-jobs` are tips. The app runs each mission in its
+  own `finder` session, with its own tab and file (`browse-found-<n>.json`), 3 at once in the
+  person's Chrome and never two on the same site, since sites show checks to a burst of searches. A
+  search without missions runs one per site. Missions use the composer's model. Searches wait for
+  each other.
 - **It stops at the first wall.** A sign-in page, CAPTCHA or "unusual activity" notice ends the
   search on that site for the day and is shown to the person. Nothing tries to get around it.
-- **Any job site, by its results page (added 2026-12-07).** Most work is advertised on sites the
-  feeds do not reach (NHS Jobs, Reed, Jobberman, council and government sites). The person can paste
-  the link of a search results page on any site; it is read like LinkedIn and Indeed, with that
-  link's host as the only site the browser may use for it.
 - **Titles differ by employer and country.** The CV import also suggests the other titles
   employers use for each wanted role ("Registered Nurse" for "Staff Nurse"); postings are matched
   against all of them, and the person can edit the list.
-- **Connecting Chrome is the only switch (changed by the owner on 2026-12-16).** Each site had a
-  tick-box on the Profile screen, off at first; people connected the extension, asked for Indeed and
-  got nothing. Indeed was then part of every search (until 2026-12-23, below). The person can name
-  any other site, with no list of approved ones. A search page on LinkedIn, Indeed or Google cannot
-  be saved as a site to watch, and one saved before is skipped.
-- **Research first, and jobs at their source (changed by the owner on 2026-12-23).** LinkedIn's User
-  Agreement (8.2), Indeed's terms (updated 2026-09-29) and Google's terms with its robots.txt all
-  forbid automated searching. So a search with no site named, and the daily run, are now two research
-  missions that start from the engine's web search: who hires for this work there, read on their own
-  careers pages, and which jobs are open now, each read on the employer's site. Saved search pages
-  are still read. The app also checks the public boards of every employer a mission comes across.
-- **Job board links (2026-12-23).** The assistant uses web search for LinkedIn and Indeed leads
-  and looks for the same vacancy at the employer. A board-only link stays in Jobs as "Needs checking".
-  The person can paste its text, prepare documents and apply themselves on any site. Google searches
-  use the web search tool. Custom search pages keep their filters.
-- **The finder may follow links off the named sites (changed 2026-12-16),** because postings found
-  with Google are on employers' own pages. It still only reads, in tabs it opened. It opens the named
-  sites by address and any other page only through a link that is on the page it shows (or, since
-  2026-12-18, in its web search results), so a page that tries to talk it into something cannot send
-  the person's details out in an address.
-- **The finder reads a page's whole text with `page_text` (added 2026-12-16),** the plugin's own tool,
-  only in the tabs it may see. A snapshot leaves out text that is not in headings or paragraphs, so
-  postings were dropped for having no description. On Google it uses the ordinary results, not the Jobs
-  tab, which is empty in some countries. It turns down cookie boxes and never accepts one.
 - **What the person asks of a search in words goes to the finder as they meant it** (`instructions`):
   sites to leave out, pay, hours.
 - **The finder's choice stands.** Its results are not filtered again by title and place in the
@@ -89,12 +82,12 @@ The app is named **J*b Assist** (filesystem paths, folders and installer filenam
   fits, gets a line under the answer.
 - **Applying to a job found there uses the same apply flow and submit gate** as any other form,
   whether "Apply" leads to the employer's site or stays on the job site.
-- **Natural-language chat and flexible search (added 2026-12-07):** alongside the structured buttons,
-  the person can message the assistant like a normal chat (on the Assistant screen, or by typing a
-  plain request into the Jobs bar) — e.g. *"find the best 10 SQL jobs in London"* or *"look for
-  remote product roles at Stripe or Monzo"*. The `ja-chat` skill turns the message into a structured
-  action (`chat-action.json`), and the app runs the real ATS feeds, browser job sites, and
-  scoring itself — keeping every safety gate intact and never inventing postings.
+- **Natural-language chat and flexible search (added 2026-12-07).** Alongside the buttons, the person
+  can message the assistant like a normal chat (on the Assistant screen, or by typing a plain request
+  into the Jobs bar), for example *"find the best 10 SQL jobs in London"* or *"look for remote
+  product roles at Stripe or Monzo"*. The `ja-chat` skill turns the message into a structured action
+  (`chat-action.json`), and the app runs the feeds, the browser search and the scoring itself, so
+  every safety gate stays in place and no posting is made up.
 
 - **A question takes the composer's place (2026-12-23),** as in T3 Code: one part at a time, picked by a
   click or a number key or answered in their own words, and it can be skipped. Errors and the extension's
@@ -115,6 +108,20 @@ The app is named **J*b Assist** (filesystem paths, folders and installer filenam
   `Documents/`. It has no shell: web pages it reads could talk it into running something. The app
   lists and opens only document types, never a program. A CV or letter still quotes only `cv.md` and
   `answers.json`, so a fact from a document is saved as an answer first, where the person sees it.
+
+- **Earlier:**
+  - 2026-12-07: the owner asked for LinkedIn and Indeed to be searched in the person's browser, which
+    replaced the brief's "does not automate LinkedIn". Each site had a tick-box on the Profile
+    screen, off at first.
+  - 2026-12-16: people connected the extension, asked for Indeed and got nothing, so the tick-boxes
+    went and Indeed was part of every search.
+  - 2026-12-18: one recipe per site (fixed addresses, four searches, eight postings, the first
+    results page) missed jobs found another way, such as US companies that hire people abroad, so
+    searches became missions, for example one on a remote job board, one on Indeed, and one that
+    found employers from Google. The daily run was one mission per usual site plus one for employers
+    hiring for the profile's roles. On Google the finder used the ordinary results, not the Jobs tab,
+    which is empty in some countries.
+  - 2026-12-23: LinkedIn, Indeed and Google search pages were taken out of every search, as above.
 
 ## 2. Starting, talking to and stopping OpenCode
 
@@ -257,7 +264,8 @@ The app is named **J*b Assist** (filesystem paths, folders and installer filenam
   made again, with no model run.
 - **Out of scope:** bulk applying, a standing auto-submit setting, auto-update,
   code signing, interview prep, salary research, follow-up emails, more than one profile, Firefox,
-  Workday job search, Intel Macs and Windows on ARM (first builds are Apple silicon and Windows x64).
+  Workday job search and Windows on ARM (the installers are for Macs with Apple chips, Intel Macs
+  and Windows x64).
 
 ## 10. Models and providers (built on 2026-12-07)
 
@@ -291,8 +299,9 @@ The app is named **J*b Assist** (filesystem paths, folders and installer filenam
   ChatGPT. `JSA_MODEL` takes `provider/id`, or a bare id for ChatGPT.
 - **Reasoning variant.** `medium` (or `JSA_VARIANT`) is sent only when the model lists that
   variant: OpenCode fails a run on a model that does not offer it.
-- **Marks.** ChatGPT, OpenCode (also for OpenCode Go) and OpenRouter use their Simple Icons
-  marks, in ink.
+- **Marks.** ChatGPT and OpenCode (also for OpenCode Go) use their Simple Icons marks, in ink.
+  OpenRouter uses the mark from openrouter.ai, in ink, and Claude its Simple Icons mark in its own
+  colour. They name each service and are trademarks of their owners.
 - **Several accounts per provider (added by the owner on 2026-12-18).** OpenCode keeps any number
   of sign-ins per provider (`/api/credential`) and runs on the active one; signing in or pasting a
   key again adds one and makes it active. Profile lists each account ("ChatGPT · Account 2"),

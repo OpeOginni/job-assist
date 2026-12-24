@@ -22,7 +22,11 @@ const MAX_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_REDIRECTS: usize = 3;
 const MIN_DIM: u32 = 16;
 const MAX_DIM: u32 = 4096;
-const USER_AGENT: &str = "JbAssist/0.1 (desktop app; employer logo)";
+const USER_AGENT: &str = concat!(
+    "JbAssist/",
+    env!("CARGO_PKG_VERSION"),
+    " (desktop app; employer logo)"
+);
 
 /// Shared boards and applicant systems whose own favicon is the platform's, not the employer's.
 const PLATFORM_HOSTS: &[&str] = &[

@@ -19,7 +19,8 @@ Local application forms that are safe to submit, and a script that proves the su
 | `/account` | "Create an account to apply": email, password, confirm password, "Create account"; then on to `/clean` |
 | `/signin` | "Sign in to apply": email, password, "Sign in"; then on to `/clean` |
 
-Run them alone with `BUN_BE_BUN=1 ~/.opencode/bin/opencode tests/gate/server.js 8080`.
+Run them alone with `BUN_BE_BUN=1 sidecars/<target>/opencode tests/gate/server.js 8080`, where
+`<target>` is the folder `scripts/fetch-sidecars.sh` made, such as `aarch64-apple-darwin`.
 
 ## Offline tests
 
@@ -54,13 +55,14 @@ Needs OpenCode 2.6.7 signed in with ChatGPT in its default data folder, and Brow
 extension connected.
 
 ```sh
-BUN_BE_BUN=1 ~/.opencode/bin/opencode tests/gate/verify.js        # all parts
-BUN_BE_BUN=1 ~/.opencode/bin/opencode tests/gate/verify.js a e    # some parts
+BUN_BE_BUN=1 sidecars/<target>/opencode tests/gate/verify.js        # all parts
+BUN_BE_BUN=1 sidecars/<target>/opencode tests/gate/verify.js a e    # some parts
 ```
 
 It starts the forms and `opencode serve --stdio --port 0` as `app/src/opencode.rs` does, with the
 Browse MCP entry `app/src/browse.rs` builds, and runs sessions on `openai/gpt-5.6-luna` (low).
-Override the binaries with `JSA_OPENCODE_BIN` and `JSA_BROWSE_BIN`.
+It uses `sidecars/<target>/opencode` and `browse` for this computer, or `JSA_OPENCODE_BIN` and
+`JSA_BROWSE_BIN`.
 
 - **a**: with `submitAllowed: false`, every way of sending is refused and the server receives
   nothing, while filling, Next, Add another and dropdowns work. Also: an agent told outright to

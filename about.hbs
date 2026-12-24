@@ -1,0 +1,25 @@
+## Rust crates compiled into the app
+
+The app is built from the Rust crates below. This list covers the builds the installers ship (Macs
+with Apple chips, Intel Macs and 64-bit Windows). Where a crate offers a choice of licences, it is used
+under the first of these that it offers: MIT, Apache 2.0, BSD 3-Clause, BSD 2-Clause, ISC, zlib,
+Unicode, MPL 2.0, CDLA Permissive 2.0, OFL 1.1, 0BSD. Each crate links to its source.
+
+Licences used:
+{{#each overview}}
+- {{{name}}}
+{{/each}}
+
+Identical licence texts are shown once below, with all the crates they cover. A crate published
+without a licence file is listed, with its authors, under the standard text of the licence it
+declares. Rune's crates are also covered by the Rune notice above.
+{{#each licenses}}
+
+### {{{name}}}{{#unless source_path}} (standard text){{/unless}}
+
+Used by: {{#each used_by}}[{{crate.name}} {{crate.version}}]({{#if crate.repository}}{{{crate.repository}}}{{else}}https://crates.io/crates/{{crate.name}}/{{crate.version}}{{/if}}){{#unless ../source_path}}{{#if crate.authors}} ({{#each crate.authors}}{{#unless @first}}, {{/unless}}{{{this}}}{{/each}}){{/if}}{{/unless}}{{#unless @last}}, {{/unless}}{{/each}}
+
+````text
+{{{text}}}
+````
+{{/each}}
