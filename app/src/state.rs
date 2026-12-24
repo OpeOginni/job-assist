@@ -330,6 +330,7 @@ impl State {
     /// The state for the data in `paths`.
     pub fn open(paths: Paths, handle: Option<AppHandle<State>>) -> State {
         let _ = paths.ensure();
+        prepare::undo_unfinished(&paths);
         let (profile, unread) = match paths.profile_to_change() {
             Ok(profile) => (profile, None),
             Err(e) => (Profile::default(), Some(e)),
@@ -1487,7 +1488,7 @@ pub fn skip_question(s: &mut State, form: &str) {
     };
     std::thread::spawn(move || {
         if let Err(e) = client.cancel_form(&question.session, &question.form) {
-            handle.update(move |s, _| s.error = Some(e));
+            ask_again(&client, &handle, index, question, e);
         }
     });
 }
@@ -1519,9 +1520,41 @@ pub fn answer_question(s: &mut State, form: &str) {
             client.reply_form(&question.session, &question.form, Value::Object(answer)),
             handle,
         ) {
-            handle.update(move |s, _| s.error = Some(e));
+            ask_again(&client, &handle, index, question, e);
         }
     });
+}
+
+/// After an answer or a skip that did not reach the assistant: the question shows again, as the
+/// person left it, while the assistant still waits for it.
+fn ask_again(
+    client: &Client,
+    handle: &AppHandle<State>,
+    at: usize,
+    question: Question,
+    problem: String,
+) {
+    let waiting = match client.pending_forms() {
+        Ok(forms) => forms.iter().any(|f| f["id"] == question.form.as_str()),
+        // When the engine cannot say, it shows again: a task is never left waiting unseen.
+        Err(_) => true,
+    };
+    handle.update(move |s, _| {
+        s.error = Some(problem);
+        if waiting {
+            s.put_back(at, question);
+        }
+    });
+}
+
+impl State {
+    /// A question taken off the screen, back where it was, unless it is there again already.
+    fn put_back(&mut self, at: usize, question: Question) {
+        if !self.questions.iter().any(|q| q.form == question.form) {
+            self.questions
+                .insert(at.min(self.questions.len()), question);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1689,6 +1722,7 @@ mod tests {
             cv: "Amara Okafor".into(),
             profile,
             filled,
+            note: None,
         }));
         assert_eq!(s.saved.cv, "Amara Okafor");
         assert_eq!(s.roles.text, "Data Analyst");
@@ -1703,6 +1737,22 @@ mod tests {
             ("Stripe", "")
         );
         assert!(s.profile_changed());
+    }
+
+    #[test]
+    fn an_import_the_assistant_could_not_read_says_why() {
+        let mut s = temp_state();
+        s.finish_import(Ok(import::Imported {
+            cv: "Amara Okafor".into(),
+            profile: Profile::default(),
+            filled: import::Filled::default(),
+            note: Some("Your AI account needs connecting again.".into()),
+        }));
+        assert_eq!(s.saved.cv, "Amara Okafor", "the CV is kept all the same");
+        assert_eq!(
+            s.import_note.as_deref(),
+            Some("Your AI account needs connecting again.")
+        );
     }
 
     #[test]
@@ -1795,6 +1845,29 @@ mod tests {
         );
         s.on_event(&json!({ "type": "form.cancelled", "data": { "id": "f1" } }));
         assert_eq!(s.status_of(s.run_for("j1").unwrap()), "Writing your CV");
+    }
+
+    #[test]
+    fn a_question_whose_answer_did_not_arrive_shows_again() {
+        let mut s = temp_state();
+        for id in ["f1", "f2", "f3"] {
+            s.on_event(&json!({ "type": "form.created", "data": { "form": { "id": id, "sessionID": "ses1", "fields": [{ "key": "k", "title": "Visa?" }] } } }));
+        }
+        s.questions[1].fields[0].own = TextEdit::new("No");
+        let question = s.questions.remove(1);
+        s.put_back(1, question);
+        let forms: Vec<&str> = s.questions.iter().map(|q| q.form.as_str()).collect();
+        assert_eq!(forms, ["f1", "f2", "f3"], "back where it was");
+        assert_eq!(
+            s.questions[1].fields[0].own.text, "No",
+            "with what was typed"
+        );
+
+        // Shown again meanwhile: not twice.
+        let question = s.questions.remove(0);
+        s.on_event(&json!({ "type": "form.created", "data": { "form": { "id": "f1", "sessionID": "ses1", "fields": [] } } }));
+        s.put_back(0, question);
+        assert_eq!(s.questions.len(), 3);
     }
 }
 
@@ -2092,6 +2165,8 @@ impl State {
                     );
                 }
                 self.profile_note = None;
+                // Saved, but the assistant could not read it: why nothing was filled in.
+                self.import_note = done.note;
             }
             Err(e) => self.import_note = Some(e),
         }
@@ -2135,12 +2210,12 @@ pub fn add_employer(s: &mut State, name: &str) {
     if !companies.iter().any(|c| c.eq_ignore_ascii_case(name)) {
         companies.push(name.to_owned());
     }
-    let saved = s.paths.profile_to_change().and_then(|mut profile| {
+    let saved = s.paths.update_profile(|profile| {
         profile.companies = companies.clone();
-        s.paths.save_profile(&profile)
+        true
     });
     match saved {
-        Ok(()) => {
+        Ok(_) => {
             set_saved(
                 &mut s.companies,
                 &mut s.saved.companies,
@@ -2160,12 +2235,12 @@ pub fn toggle_site(s: &mut State, site: &str) {
         Some(at) => drop(sites.remove(at)),
         None => sites.push(site.to_owned()),
     }
-    let saved = s.paths.profile_to_change().and_then(|mut profile| {
+    let saved = s.paths.update_profile(|profile| {
         profile.sites = sites.clone();
-        s.paths.save_profile(&profile)
+        true
     });
     match saved {
-        Ok(()) => s.sites = sites,
+        Ok(_) => s.sites = sites,
         Err(e) => s.profile_note = Some(format!("Your changes could not be saved: {e}")),
     }
 }

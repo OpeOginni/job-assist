@@ -471,7 +471,12 @@ fn hard(f: &Finding) -> bool {
 }
 
 /// The output files as they were before a run, put back when the run fails.
+#[derive(Serialize, Deserialize)]
 struct Snapshot(Vec<(String, Option<Vec<u8>>)>);
+
+/// The [`Snapshot`] of a run still working, kept in its job's folder until the run ends. One there
+/// at start belongs to a run the app did not live to finish.
+const UNFINISHED: &str = ".before-prepare.json";
 
 impl Snapshot {
     fn take(dir: &Path) -> Snapshot {
@@ -507,11 +512,29 @@ impl Snapshot {
 fn run(w: &Work, direction: Option<&str>) -> Result<(), String> {
     let dir = w.dir();
     let before = Snapshot::take(&dir);
+    // On disk too: the writer changes the files in place, and the app may quit before the end.
+    write_json_in_place(&dir.join(UNFINISHED), &before).map_err(|e| {
+        format!("Your documents could not be set aside before writing them again: {e}")
+    })?;
     let result = prepare(w, direction);
     if result.is_err() {
         before.restore(&dir);
     }
+    let _ = std::fs::remove_file(dir.join(UNFINISHED));
     result
+}
+
+/// On start: puts back the documents of every run the app did not live to finish, so files the
+/// writer left half done never show beside the PDFs they do not match.
+pub fn undo_unfinished(paths: &Paths) {
+    for (job, _) in paths.load_jobs() {
+        let dir = paths.job_dir(&job.id);
+        let file = dir.join(UNFINISHED);
+        if let Ok(before) = read_json::<Snapshot>(&file) {
+            before.restore(&dir);
+        }
+        let _ = std::fs::remove_file(file);
+    }
 }
 
 fn prepare(w: &Work, direction: Option<&str>) -> Result<(), String> {
@@ -633,13 +656,28 @@ fn our_pdfs(dir: &Path) -> Vec<String> {
 }
 
 /// The job's CV and letter PDFs: as `documents.json` names them, else `cv.pdf` and `letter.pdf`.
+/// A name that is not a plain PDF file name in the job's folder counts as none.
 pub fn pdfs(dir: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
     let made: Option<Made> = read_json(&dir.join("documents.json")).ok();
     let (cv, letter) = made.map_or_else(
         || (old_cv_pdf(), old_letter_pdf()),
         |m| (m.cv_pdf, m.letter_pdf),
     );
+    let cv = Some(cv).filter(|n| plain_pdf(n)).unwrap_or_else(old_cv_pdf);
+    let letter = Some(letter)
+        .filter(|n| plain_pdf(n))
+        .unwrap_or_else(old_letter_pdf);
     (dir.join(cv), dir.join(letter))
+}
+
+/// A single file name ending in `.pdf`: no folder, no `..`, nothing that leads out of the folder.
+fn plain_pdf(name: &str) -> bool {
+    let mut parts = Path::new(name).components();
+    let one = matches!(
+        (parts.next(), parts.next()),
+        (Some(std::path::Component::Normal(n)), None) if n == name
+    );
+    one && name.ends_with(".pdf") && !name.contains(['/', '\\', ':'])
 }
 
 /// Takes out of the files every statement with a claim problem or a hard wording problem, and
@@ -1706,6 +1744,81 @@ mod tests {
         std::fs::remove_dir_all(&gone).unwrap();
         before.restore(&gone);
         assert!(!gone.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_run_the_app_did_not_finish_is_undone_at_start() {
+        let root =
+            std::env::temp_dir().join(format!("jsa-prepare-{}", uuid::Uuid::new_v4().simple()));
+        let paths = Paths {
+            data: root.join("data"),
+            oc_config: root.join("c"),
+            oc_home: root.join("h"),
+            logins: root.join("deadbolt"),
+            logs: root.join("l"),
+        };
+        paths.ensure().unwrap();
+        let job = Job {
+            id: "Acme-Analyst-1a2b".into(),
+            ..Job::default()
+        };
+        paths.save_job(&job).unwrap();
+        let dir = paths.job_dir(&job.id);
+        for f in ["cv.json", "letter.json", "cv.pdf", "letter.pdf"] {
+            std::fs::write(dir.join(f), format!("checked {f}")).unwrap();
+        }
+        // A redo starts as `run` does, writes half a CV, and the app quits.
+        write_json_in_place(&dir.join(UNFINISHED), &Snapshot::take(&dir)).unwrap();
+        std::fs::write(dir.join("cv.json"), "unchecked").unwrap();
+        std::fs::write(dir.join("left_out.json"), "unchecked").unwrap();
+
+        undo_unfinished(&paths);
+        for f in ["cv.json", "letter.json", "cv.pdf", "letter.pdf"] {
+            assert_eq!(
+                std::fs::read_to_string(dir.join(f)).unwrap(),
+                format!("checked {f}")
+            );
+        }
+        assert!(!dir.join("left_out.json").exists());
+        assert!(!dir.join(UNFINISHED).exists(), "undone once");
+        assert!(has_documents(&dir));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn pdf_names_never_leave_the_job_folder() {
+        let dir =
+            std::env::temp_dir().join(format!("jsa-prepare-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let named = |cv: &str, letter: &str| {
+            let made = json!({ "paper": "a4", "date": "", "cv_pdf": cv, "letter_pdf": letter });
+            std::fs::write(dir.join("documents.json"), made.to_string()).unwrap();
+            pdfs(&dir)
+        };
+        assert_eq!(
+            named("Amara Okafor CV.pdf", "Amara Okafor Cover Letter.pdf"),
+            (
+                dir.join("Amara Okafor CV.pdf"),
+                dir.join("Amara Okafor Cover Letter.pdf")
+            )
+        );
+        for bad in [
+            "../other/cv.pdf",
+            "..",
+            "/etc/cv.pdf",
+            "sub/cv.pdf",
+            "sub\\cv.pdf",
+            "C:cv.pdf",
+            "cv.json",
+            "",
+        ] {
+            assert_eq!(
+                named(bad, bad),
+                (dir.join("cv.pdf"), dir.join("letter.pdf")),
+                "{bad:?}"
+            );
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

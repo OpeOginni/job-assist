@@ -14,6 +14,9 @@ pub const NO_TEXT: &str =
     "We couldn't read any text in that file. Try a Word file, or paste your CV here.";
 /// A CV is a few pages; anything larger is not one.
 const MAX_FILE: u64 = 20 * 1024 * 1024;
+/// The most text a Word file's parts may unpack to, all together. A small file can unpack to
+/// gigabytes; a CV's text is far less than this.
+const MAX_DOCX_TEXT: u64 = 16 * 1024 * 1024;
 
 /// The text of a PDF, Word (.docx) or plain text file.
 pub fn extract(path: &Path) -> Result<String, String> {
@@ -101,12 +104,18 @@ fn docx_text(path: &Path) -> Result<String, String> {
         .collect();
     headers.sort();
     let mut out = String::new();
+    let mut left = MAX_DOCX_TEXT;
     let mut read = |name: &str| -> Result<String, String> {
-        let mut xml = String::new();
+        let mut xml = Vec::new();
         zip.by_name(name)
             .map_err(unreadable)?
-            .read_to_string(&mut xml)
+            .take(left + 1)
+            .read_to_end(&mut xml)
             .map_err(|e| e.to_string())?;
+        left = left.checked_sub(xml.len() as u64).ok_or(
+            "That Word file holds far more than a CV. Save it again as .docx, or paste your CV here.",
+        )?;
+        let xml = String::from_utf8(xml).map_err(|e| e.to_string())?;
         Ok(document_xml_text(&xml))
     };
     let mut seen = Vec::new();
@@ -293,11 +302,13 @@ pub fn same_words(tidy: &str, raw: &str) -> bool {
 }
 
 /// What a CV import produced: the CV text to show, the profile with empty fields filled, and
-/// which of roles, their other names, locations and level the import filled.
+/// which of roles, their other names, locations and level the import filled. `note`: why the
+/// assistant could not read the CV, when it could not.
 pub struct Imported {
     pub cv: String,
     pub profile: Profile,
     pub filled: Filled,
+    pub note: Option<String>,
 }
 
 /// The profile fields an import filled.
@@ -321,14 +332,26 @@ pub fn import_cv(
 ) -> Result<Imported, String> {
     crate::store::write_text(&paths.app_file("cv.raw.txt"), raw)?;
     let _ = std::fs::remove_file(paths.app_file("profile.suggested.json"));
-    let tidy = match (client, model) {
-        (Some(client), Some(model)) => tidy(client, model, paths).unwrap_or_else(|e| {
-            eprintln!("The CV could not be tidied: {e}");
-            None
-        }),
-        _ => None,
+    let (tidy, note) = match (client, model) {
+        (Some(client), Some(model)) => match tidy(client, model, paths) {
+            Ok(tidy) => (tidy, None),
+            Err(e) => {
+                eprintln!("The CV could not be tidied: {e}");
+                (None, Some(not_read(&e)))
+            }
+        },
+        _ => (None, None),
     };
-    finish_cv(paths, raw, tidy)
+    let mut done = finish_cv(paths, raw, tidy)?;
+    done.note = note;
+    Ok(done)
+}
+
+/// Said when the assistant could not read the CV: it is saved as given, and nothing was filled.
+fn not_read(why: &str) -> String {
+    format!(
+        "Your CV is saved, but the assistant could not read it to fill in your job search. {why}"
+    )
 }
 
 /// What [`import_cv`] does once the assistant is done: `tidy` is its `cv.tidy.txt`, when it wrote one.
@@ -349,12 +372,12 @@ fn finish_cv(paths: &Paths, raw: &str, tidy: Option<String>) -> Result<Imported,
     paths.save_cv(&cv)?;
 
     // The CV is saved either way; a profile that cannot be read is left alone.
-    let (mut profile, suggested) = match paths.profile_to_change() {
-        Ok(profile) => (profile, suggested),
-        Err(_) => (Profile::default(), None),
-    };
+    let suggested = suggested.and_then(|v| serde_json::from_value::<Profile>(v).ok());
     let mut filled = Filled::default();
-    if let Some(suggested) = suggested.and_then(|v| serde_json::from_value::<Profile>(v).ok()) {
+    let fill = |profile: &mut Profile| {
+        let Some(suggested) = suggested else {
+            return false;
+        };
         if profile.target_roles.is_empty() && !suggested.target_roles.is_empty() {
             profile.target_roles = suggested.target_roles;
             filled.roles = true;
@@ -378,10 +401,13 @@ fn finish_cv(paths: &Paths, raw: &str, tidy: Option<String>) -> Result<Imported,
             profile.seniority = suggested.seniority;
             filled.seniority = true;
         }
-        if filled != Filled::default() {
-            paths.save_profile(&profile)?;
-        }
-    }
+        filled != Filled::default()
+    };
+    let profile = match paths.update_profile(fill) {
+        Ok(profile) => profile,
+        Err(e) if e == crate::store::PROFILE_UNREAD => Profile::default(),
+        Err(e) => return Err(e),
+    };
     if !tidied {
         eprintln!(
             "The CV is kept as the file gave it: the tidied version changed words or was missing."
@@ -391,6 +417,7 @@ fn finish_cv(paths: &Paths, raw: &str, tidy: Option<String>) -> Result<Imported,
         cv,
         profile,
         filled,
+        note: None,
     })
 }
 
@@ -404,10 +431,11 @@ fn tidy(client: &Client, model: &ModelRef, paths: &Paths) -> Result<Option<Strin
     let result = (|| {
         client.prompt(&session, "Read the new CV.", "ja-profile")?;
         client.wait(&session)?;
-        if client.outcome(&session)? != "succeeded" {
-            return Ok(None);
+        match client.outcome(&session)?.as_str() {
+            "succeeded" => Ok(std::fs::read_to_string(&out).ok()),
+            // Why, in plain words: a refused key, a reached limit.
+            _ => client.finished(&session).map(|_| None),
         }
-        Ok(std::fs::read_to_string(&out).ok())
     })();
     let _ = client.delete_session(&session);
     let _ = std::fs::remove_file(&out);
@@ -697,5 +725,22 @@ mod tests {
             extract(&path).unwrap(),
             "Amara Okafor\namara@example.com\nExperience\n"
         );
+    }
+
+    #[test]
+    fn docx_that_unpacks_to_too_much_is_refused() {
+        use std::io::Write;
+        let path = temp_paths().data.join("cv.docx");
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+        let options = zip::write::SimpleFileOptions::default();
+        // Each part alone is under the limit; together they are over it.
+        let half = vec![b' '; MAX_DOCX_TEXT as usize / 2 + 1];
+        for name in ["word/header1.xml", "word/document.xml"] {
+            zip.start_file(name, options).unwrap();
+            zip.write_all(&half).unwrap();
+        }
+        zip.finish().unwrap();
+        assert!(std::fs::metadata(&path).unwrap().len() < MAX_FILE);
+        assert!(extract(&path).unwrap_err().contains("far more than a CV"));
     }
 }
