@@ -175,16 +175,24 @@ pub struct OAuthStart {
 }
 
 pub struct Server {
-    child: Child,
+    _engine: Process,
     _stdin: ChildStdin,
     pub client: Client,
 }
 
-impl Drop for Server {
+/// The engine's process: stopped, and waited for so nothing is left behind, when dropped. That
+/// is when the app quits, and on every early return while it starts.
+struct Process(Child);
+
+impl Drop for Process {
     fn drop(&mut self) {
-        let _ = self.child.kill();
+        let _ = self.0.kill();
+        let _ = self.0.wait();
     }
 }
+
+/// How long the engine may take to answer: to say where it listens, and each ordinary call.
+const ANSWER_WITHIN: Duration = Duration::from_secs(30);
 
 const STOPPED: &str = "It was stopped before it finished.";
 
@@ -278,31 +286,32 @@ pub fn start(paths: &Paths) -> Result<Server, String> {
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: no console flashes up
     }
 
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("Could not start the assistant's engine: {e}"))?;
-    let stdin = child.stdin.take().ok_or("no stdin")?;
-    let mut stdout = BufReader::new(child.stdout.take().ok_or("no stdout")?);
-    let mut first = String::new();
-    stdout.read_line(&mut first).map_err(|e| e.to_string())?;
+    let mut engine = Process(
+        cmd.spawn()
+            .map_err(|e| format!("Could not start the assistant's engine: {e}"))?,
+    );
+    let stdin = engine.0.stdin.take().ok_or("no stdin")?;
+    let stdout = engine.0.stdout.take().ok_or("no stdout")?;
+    let log_path = paths.logs.join("opencode.log");
+    let first = first_line(stdout, ANSWER_WITHIN).ok_or_else(|| {
+        format!(
+            "The assistant's engine did not answer within 30 seconds. See {}",
+            log_path.display()
+        )
+    })?;
     let url = serde_json::from_str::<Value>(&first)
         .ok()
         .and_then(|v| v["url"].as_str().map(str::to_owned))
         .ok_or_else(|| {
             format!(
                 "The assistant's engine did not start. See {}",
-                paths.logs.join("opencode.log").display()
+                log_path.display()
             )
         })?;
-    // Keep reading so the server never blocks on a full pipe.
-    std::thread::spawn(move || {
-        let mut sink = Vec::new();
-        let _ = stdout.read_to_end(&mut sink);
-    });
 
     let http: ureq::Agent = ureq::Agent::config_builder()
         .http_status_as_error(false)
-        .timeout_global(Some(Duration::from_secs(30)))
+        .timeout_global(Some(ANSWER_WITHIN))
         .build()
         .into();
     let patient: ureq::Agent = ureq::Agent::config_builder()
@@ -324,10 +333,27 @@ pub fn start(paths: &Paths) -> Result<Server, String> {
     };
     client.warm_up()?;
     Ok(Server {
-        child,
+        _engine: engine,
         _stdin: stdin,
         client,
     })
+}
+
+/// The first line the engine prints, empty when it ends first, or `None` when it prints none
+/// within `limit`. The rest is read on to the end, so the engine never blocks on a full pipe.
+fn first_line(stdout: impl Read + Send + 'static, limit: Duration) -> Option<String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut stdout = BufReader::new(stdout);
+        let mut first = String::new();
+        let _ = stdout.read_line(&mut first);
+        let _ = tx.send(first);
+        let _ = std::io::copy(&mut stdout, &mut std::io::sink());
+    });
+    match rx.recv_timeout(limit) {
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => None,
+        line => Some(line.unwrap_or_default()),
+    }
 }
 
 /// Settings that do not live in a file: no self-update, and nothing the agents were not given.
@@ -1009,6 +1035,37 @@ mod tests {
             serde_json::from_str(request.split("\r\n\r\n").nth(1).unwrap_or_default())
                 .unwrap_or_default();
         assert_eq!(body, json!({ "key": "sk-test" }), "{request}");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn an_engine_that_does_not_answer_is_stopped() {
+        assert_eq!(
+            first_line(std::io::Cursor::new("{\"url\":\"x\"}\nmore"), ANSWER_WITHIN).as_deref(),
+            Some("{\"url\":\"x\"}\n")
+        );
+        assert_eq!(
+            first_line(std::io::empty(), ANSWER_WITHIN).as_deref(),
+            Some("")
+        );
+
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let pid = child.id().to_string();
+        let engine = Process(child);
+        assert_eq!(first_line(stdout, Duration::from_millis(200)), None);
+        drop(engine);
+        let alive = std::process::Command::new("kill")
+            .args(["-0", &pid])
+            .stderr(Stdio::null())
+            .status()
+            .unwrap()
+            .success();
+        assert!(!alive, "stopped and waited for");
     }
 
     #[test]
