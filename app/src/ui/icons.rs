@@ -3,8 +3,9 @@
 //!
 //! - Lucide (lucide-static 1.88.0), ISC licence: interface icons. One 24-unit grid and one
 //!   stroke weight; each takes the colour of the text beside it.
-//! - Simple Icons (simple-icons 16.40.0, including Claude, OpenCode and OpenRouter; the OpenAI mark from 13.21.0), CC0: brand marks, used only
-//!   to name the thing itself.
+//! - Simple Icons (simple-icons 16.40.0, including Claude and OpenCode; the OpenAI mark from
+//!   13.21.0), CC0: brand marks, used only to name the thing itself. The OpenRouter mark comes
+//!   from openrouter.ai.
 //!   The marks are trademarks of their owners.
 
 use rune::Icon;

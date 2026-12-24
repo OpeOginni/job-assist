@@ -83,18 +83,17 @@ pub fn page(s: &State, t: &Look) -> El {
         .children(login_menu(s, t))
 }
 
-/// The CV, folded to its first lines until the person asks to edit the text. `cv_paste` opens the
-/// text box here as it does on the setup step.
+/// The CV, folded to its first lines until the person asks to edit the text.
 fn cv(s: &State, t: &Look) -> El {
     let over = s.drop_over == Some("cv");
     let empty = s.cv.text.trim().is_empty();
-    let content = if s.cv_paste || empty {
+    let content = if s.cv_editing || empty {
         // Done folds it again once the text is saved; Save in the top bar keeps changes.
         let done = (!empty && s.cv.text == s.saved.cv).then(|| {
             look::secondary("Done", On::Sheet)
                 .build(t)
                 .key("cv-done")
-                .on_press(|s: &mut State| s.cv_paste = false)
+                .on_press(|s: &mut State| s.cv_editing = false)
         });
         col()
             .w_full()
@@ -114,7 +113,7 @@ fn cv(s: &State, t: &Look) -> El {
             .build(t)
             .key("cv-edit")
             .on_press(|s: &mut State, tx: &mut Tx| {
-                s.cv_paste = true;
+                s.cv_editing = true;
                 tx.focus_when_shown("cv-field", false);
             });
         col()
@@ -719,7 +718,7 @@ fn sites(s: &State, t: &Look) -> El {
         look::tag(&host, false, Some(remove), t).help(link.clone())
     });
     let typed = s.site_link.text.trim();
-    let asked = find::only_when_asked(typed);
+    let never = find::never_opened(typed);
     let usable = find::watchable(typed);
     let add = look::secondary("Add", On::Sheet)
         .icon(&icons::PLUS)
@@ -767,10 +766,11 @@ fn sites(s: &State, t: &Look) -> El {
                 Tone::Caution,
                 false,
                 &icons::CIRCLE_ALERT,
-                if asked {
-                    "Ask the Assistant to find jobs from this site."
-                } else {
-                    "Paste a public search link starting with https://"
+                &match never {
+                    Some(site) => format!(
+                        "The app doesn't open {site}. It finds the same jobs on employers' own sites, and you can still paste a link to one job."
+                    ),
+                    None => "Paste a public search link starting with https://".into(),
                 },
                 t,
             )
@@ -807,8 +807,8 @@ fn logins(s: &State, t: &Look) -> Option<El> {
             .build(t)
             .key(format!("copy-{}", login.id))
             .on_press(move |s: &mut State, tx: &mut Tx| state::copy_password(s, &copy_id, tx));
-        let menu = format!("{LOGIN_MENU}{}", login.id);
-        let open = s.status_menu.as_deref() == Some(menu.as_str());
+        let menu = login.id.clone();
+        let open = s.login_menu.as_deref() == Some(menu.as_str());
         let more = look::icon_button(
             &icons::ELLIPSIS,
             "More for this login",
@@ -817,7 +817,7 @@ fn logins(s: &State, t: &Look) -> Option<El> {
         )
         .key(format!("login-more-{}", login.id))
         .on_press(move |s: &mut State| {
-            s.status_menu = (!open).then(|| menu.clone());
+            s.login_menu = (!open).then(|| menu.clone());
         });
         let not_opened = site_not_opened(&login.site).map(|site| {
             look::hint(
@@ -867,6 +867,9 @@ fn logins(s: &State, t: &Look) -> Option<El> {
                 )
                 .child(row().gap(6.0).mt(2.0).child(copy).child(more)),
         );
+        if s.confirm_delete_login.as_deref() == Some(login.id.as_str()) {
+            rows = rows.child(confirm_delete_login(login, t));
+        }
     }
     let list = if s.login_list.is_empty() {
         look::hint(
@@ -958,13 +961,9 @@ fn logins(s: &State, t: &Look) -> Option<El> {
     )))
 }
 
-/// `status_menu` holds the open login's "More" menu as this and the login's id, as Applications
-/// holds a job's status menu by the job's id. Only one menu is open at a time.
-const LOGIN_MENU: &str = "login:";
-
 /// The open login's "More" menu: open its site, show or hide its password, delete it.
 fn login_menu(s: &State, t: &Look) -> Option<El> {
-    let id = s.status_menu.as_deref()?.strip_prefix(LOGIN_MENU)?;
+    let id = s.login_menu.as_deref()?;
     let login = s.login_list.iter().find(|l| l.id == id)?;
     if s.profile_tab != ProfileTab::Accounts {
         return None;
@@ -975,7 +974,7 @@ fn login_menu(s: &State, t: &Look) -> Option<El> {
         look::menu_action(i, label, danger, t)
             .key(key.to_owned())
             .on_press(move |s: &mut State| {
-                s.status_menu = None;
+                s.login_menu = None;
                 f(s, &id);
             })
     };
@@ -990,7 +989,7 @@ fn login_menu(s: &State, t: &Look) -> Option<El> {
                 Align::End,
                 6.0,
             )
-            .modal(true, |s: &mut State| s.status_menu = None)
+            .modal(true, |s: &mut State| s.login_menu = None)
             .child(act(
                 "login-open",
                 &icons::EXTERNAL_LINK,
@@ -1015,9 +1014,44 @@ fn login_menu(s: &State, t: &Look) -> Option<El> {
                 &icons::TRASH_2,
                 "Delete login",
                 true,
-                state::remove_login,
+                |s: &mut State, id: &str| s.confirm_delete_login = Some(id.to_owned()),
             )),
     )
+}
+
+/// Asks before a login is deleted: its password is kept nowhere else.
+fn confirm_delete_login(login: &crate::logins::Login, t: &Look) -> El {
+    let id = login.id.clone();
+    let actions = row()
+        .gap(space::S)
+        .flex_wrap()
+        .child(
+            look::primary("Delete it")
+                .icon(&icons::TRASH_2)
+                .small()
+                .build(t)
+                .key("login-delete-yes")
+                .on_press(move |s: &mut State| {
+                    s.confirm_delete_login = None;
+                    state::remove_login(s, &id);
+                }),
+        )
+        .child(
+            look::secondary("Keep it", On::Sheet)
+                .small()
+                .build(t)
+                .key("login-delete-no")
+                .on_press(|s: &mut State| s.confirm_delete_login = None),
+        );
+    look::notice(
+        &icons::TRASH_2,
+        Tone::Bad,
+        "Delete this login?",
+        Some(format!("The password for {} is kept only here. Once it's deleted, the app can't bring it back.", login.site)),
+        Some(actions),
+        t,
+    )
+    .key("confirm-delete-login")
 }
 
 /// The job sites the app no longer opens, by a login's host: LinkedIn and Indeed, in any country.
@@ -1138,7 +1172,10 @@ fn accounts(s: &State, t: &Look) -> El {
                 })
                 .build(t)
                 .key("add-account")
-                .on_press(|s: &mut State| s.setup_open = true),
+                .on_press(|s: &mut State| {
+                    s.adding_account = true;
+                    s.setup_open = true;
+                }),
             )
         }
         state::Phase::Starting => look::status(
@@ -1245,7 +1282,7 @@ mod tests {
         let (mut rt, root) = open("profile-logins");
         assert!(shown(&rt, "copy-b20c") && !shown(&rt, "login-menu"));
         click(&mut rt, "login-more-b20c");
-        assert_eq!(rt.state.status_menu.as_deref(), Some("login:b20c"));
+        assert_eq!(rt.state.login_menu.as_deref(), Some("b20c"));
         assert!(shown(&rt, "login-delete"));
         rt.key(rune::KeyEvent {
             key: rune::Key::Escape,
@@ -1254,7 +1291,7 @@ mod tests {
         for _ in 0..3 {
             rt.frame(0.016);
         }
-        assert!(rt.state.status_menu.is_none());
+        assert!(rt.state.login_menu.is_none());
         let _ = std::fs::remove_dir_all(root);
     }
 

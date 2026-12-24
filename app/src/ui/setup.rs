@@ -8,7 +8,7 @@ use super::icons;
 use super::look::{self, Brand, Look, On, Tone, space, ty};
 use crate::browse::BrowseStatus;
 use crate::opencode::{self, Connect, PROVIDERS};
-use crate::state::{self, Phase, ProfileTab, Screen, SignIn, State};
+use crate::state::{self, Phase, SignIn, State};
 
 /// The width of a step's buttons and words.
 const STEP_W: f32 = 400.0;
@@ -41,7 +41,7 @@ pub fn page(s: &State, t: &Look) -> El {
             ),
             cv(s, t),
         )
-    } else if adding_account(s) {
+    } else if s.adding_account {
         // Not one of the first-run steps: no progress bars.
         (
             0,
@@ -92,12 +92,6 @@ pub fn page(s: &State, t: &Look) -> El {
         ))
 }
 
-/// Setup was opened from Profile > Settings, which stays under it, by someone who has an account
-/// and a CV: only the account step shows, with a way back.
-fn adding_account(s: &State) -> bool {
-    s.screen == Screen::Profile && s.profile_tab == ProfileTab::Accounts
-}
-
 /// Adding another account: the first step's choices, what is connected now, and the way back.
 fn add_account(s: &State, t: &Look) -> El {
     col()
@@ -117,7 +111,10 @@ fn add_account(s: &State, t: &Look) -> El {
                 .build(t)
                 .key("back-to-settings")
                 .self_center()
-                .on_press(|s: &mut State| s.setup_open = false),
+                .on_press(|s: &mut State| {
+                    s.adding_account = false;
+                    s.setup_open = false;
+                }),
         )
 }
 

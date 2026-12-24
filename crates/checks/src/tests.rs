@@ -1315,6 +1315,25 @@ fn more_ways_to_say_no() {
 }
 
 #[test]
+fn a_greeting_may_name_someone_the_posting_names() {
+    let mut s = sources();
+    let greet = |s: &Sources| check_with(s, ClaimKind::Frame, "Dear Sarah Jenkins,", &[]);
+    assert!(!greet(&s).is_empty(), "a name from nowhere is flagged");
+    s.job_posting = "Send your CV to Sarah Jenkins, our data lead.".into();
+    assert!(greet(&s).is_empty(), "{:?}", greet(&s));
+    // Only the greeting: a closing sentence still names only the company and the job.
+    assert!(
+        !check_with(
+            &s,
+            ClaimKind::ClosingSentence,
+            "I would love to meet Sarah Jenkins.",
+            &[]
+        )
+        .is_empty()
+    );
+}
+
+#[test]
 fn greetings_and_closings_in_other_languages() {
     let s = sources();
     for (greeting, closing) in [

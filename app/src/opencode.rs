@@ -535,7 +535,9 @@ impl Client {
             && connected.iter().any(|p| p == provider)
             && offered(provider, id)
         {
-            return Ok(ModelRef::new(provider, id));
+            let model = ModelRef::new(provider, id);
+            let plain = (self.get("/api/model").ok()).and_then(|list| plain_version(&list, &model));
+            return Ok(plain.unwrap_or(model));
         }
         self.models()?
             .into_iter()
@@ -978,6 +980,46 @@ fn enabled_models(list: &Value) -> Vec<(ModelRef, String)> {
         .collect()
 }
 
+/// Where someone starts before they pick a model. OpenCode's default is only the model released
+/// last, which may be a special version such as "gpt-6-luna-healthcare" or "glm-5.3-fast": then
+/// the newest plain model of its family on the same provider, its id no more than the family's
+/// words. `None` keeps the default.
+fn plain_version(list: &Value, default: &ModelRef) -> Option<ModelRef> {
+    let on_provider = |m: &&Value| m["providerID"] == default.provider.as_str();
+    // A model's family, whether its id says no more than the family does, and how new it is.
+    // One-letter words are a version's prefix, as in "kimi-k3".
+    let parts = |m: &Value| {
+        let family = m["family"].as_str()?;
+        let own = id_parts(family).0;
+        let (words, version) = id_parts(m["id"].as_str()?);
+        let plain = words.iter().all(|w| w.len() == 1 || own.contains(w));
+        let rank = (m["time"]["released"].as_f64().unwrap_or(0.0), version);
+        Some((family.to_owned(), plain, rank))
+    };
+    let models = list.as_array()?;
+    let this = models
+        .iter()
+        .filter(on_provider)
+        .find(|m| m["id"] == default.id.as_str())?;
+    let (family, plain, _) = parts(this)?;
+    if plain {
+        return None;
+    }
+    models
+        .iter()
+        .filter(on_provider)
+        .filter(|m| m["enabled"] != false && m["status"].as_str().unwrap_or("active") == "active")
+        .filter_map(|m| {
+            let id = m["id"]
+                .as_str()
+                .filter(|id| offered(&default.provider, id))?;
+            let (f, plain, rank) = parts(m)?;
+            (plain && f == family).then_some((rank, id))
+        })
+        .max_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal))
+        .map(|(_, id)| ModelRef::new(&default.provider, id))
+}
+
 /// An id's words and its version: "kimi-k3.1-pro" is `kimi k pro` and 3.1, "claude-opus-5-6"
 /// is `claude opus` and 5.6, "llama-3-70b" is `llama 70b` and 3. A slash's prefix is left out.
 fn id_parts(id: &str) -> (Vec<String>, Vec<u64>) {
@@ -1363,6 +1405,31 @@ mod tests {
 
     /// An `/api/model` reply from OpenCode 2.6.7, trimmed to a few models and the fields the app
     /// reads. Times are OpenCode's own (milliseconds) except where a case needed one.
+    /// A special version OpenCode would start on gives way to the plain model of its family.
+    #[test]
+    fn a_new_person_starts_on_a_plain_model() {
+        let list = catalog();
+        let start = |provider: &str, id: &str| {
+            plain_version(&list, &ModelRef::new(provider, id)).map(|m| m.id)
+        };
+        assert_eq!(
+            start("openai", "gpt-6.2-sol-healthcare").as_deref(),
+            Some("gpt-6.2-sol")
+        );
+        assert_eq!(
+            start("opencode-go", "kimi-k3.1-pro-fast").as_deref(),
+            Some("kimi-k3.1-pro")
+        );
+        assert_eq!(
+            start("opencode-go", "glm-5.3-fast").as_deref(),
+            Some("glm-5.4")
+        );
+        // Plain already, or with no family to go by: OpenCode's default stays.
+        assert_eq!(start("openai", "gpt-6.2-sol"), None);
+        assert_eq!(start("opencode-go", "kimi-k3"), None);
+        assert_eq!(start("opencode-go", "longcat-2.5"), None);
+    }
+
     fn catalog() -> Value {
         json!([
             // Released the same day as 6.1's: the higher version wins.

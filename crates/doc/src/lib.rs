@@ -209,7 +209,7 @@ impl CvDoc {
             out.push(fact(format!("summary[{i}]"), s, ClaimKind::Bullet));
         }
         for (si, section) in self.sections.iter().enumerate() {
-            if !is_standard_heading(&section.title) {
+            if !section.title.trim().is_empty() && !is_standard_heading(&section.title) {
                 out.push(Claim {
                     path: format!("sections[{si}].title"),
                     text: section.title.clone(),

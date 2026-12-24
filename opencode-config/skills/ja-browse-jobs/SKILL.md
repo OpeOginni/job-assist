@@ -126,8 +126,9 @@ Copy:
 - `description`: the full posting text, word for word from `page_text`, without the site's menus, similar
   jobs or adverts. Leave out incomplete descriptions except for the board links described above;
 - `url`: the posting's own address without tracking parameters;
-- `logo_url` (optional): a direct `https://` URL for the company's logo if the posting page shows
-  one, or `null`.
+- `logo_url` (optional): a direct `https://` address of the company's logo image if the posting
+  page shows one, on the posting's site or the employer's own site, with nothing after a `?`, or
+  `null`.
 
 ## The file
 

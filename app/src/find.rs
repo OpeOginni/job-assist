@@ -117,6 +117,15 @@ fn known_site(site: &str) -> Option<&'static str> {
     site_of(&link).map(|(id, _, _)| *id)
 }
 
+/// The name of a site the app never opens (LinkedIn, Indeed, Google's results), by id, host or link.
+pub fn never_opened(site: &str) -> Option<&'static str> {
+    let id = known_site(site)?;
+    SITES
+        .iter()
+        .find(|(s, _, _)| *s == id)
+        .map(|(_, name, _)| *name)
+}
+
 pub fn only_when_asked(site: &str) -> bool {
     known_site(site).is_some()
 }

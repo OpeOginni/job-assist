@@ -31,8 +31,10 @@ cited line says six years.
 1. Read `jobs/<id>/job.json` and `jobs/<id>/score.json` (the requirements, by importance), then
    `cv.md`, `answers.json` and `profile.json`. When `jobs/<id>/cv.json` exists and the task carries
    a direction, start from that file and change what the direction asks.
-2. Write in the posting's language unless the person asked for another. Job titles and
-   qualifications keep the words `cv.md` uses.
+2. Write in the language of `cv.md` unless the person asked for another: every line is checked
+   against the CV's own words. Job titles and qualifications keep the words `cv.md` uses. Section
+   titles are standard headings (Experience, Education, Skills and the like) or titles `cv.md`
+   uses itself.
 3. Plan the top third: a recruiter reading for six seconds should see the target role, the
    strongest matching experience and one concrete result.
 4. Write the entries. Every job and every education entry in `cv.md` appears, with its title,

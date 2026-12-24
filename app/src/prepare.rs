@@ -353,7 +353,7 @@ impl Work {
 
     /// The app's own checks, then a second reading by the model in a fresh conversation.
     fn check(&self, job: &Job, cv: &CvDoc, letter: &LetterDoc) -> Result<Vec<Found>, String> {
-        let sources = Sources::load(&self.paths.data, &job.company, &job.title)
+        let sources = sources(&self.paths, job)
             .map_err(|e| format!("Your CV or answers could not be read: {e}"))?;
         let own = voice_reference(&self.paths, job);
         let mut out = Vec::new();
@@ -589,8 +589,7 @@ fn prepare(w: &Work, direction: Option<&str>) -> Result<(), String> {
     let cv: CvDoc = read_json(&dir.join("cv.json"))?;
     let letter: LetterDoc = read_json(&dir.join("letter.json"))?;
     complete(&cv, &letter)?;
-    let sources =
-        Sources::load(&w.paths.data, &job.company, &job.title).map_err(|e| e.to_string())?;
+    let sources = sources(&w.paths, &job).map_err(|e| e.to_string())?;
     final_check(&cv, &letter, &sources, &voice_reference(&w.paths, &job))?;
 
     w.step("Making the PDFs");
@@ -735,6 +734,18 @@ fn final_check(cv: &CvDoc, letter: &LetterDoc, sources: &Sources, own: &str) -> 
 }
 
 /// The job with its employer and role filled in from the score when the job has none yet.
+/// What the app's checks hold a job's documents to: the person's CV and answers, and the job's
+/// names and posting.
+fn sources(paths: &Paths, job: &Job) -> std::io::Result<Sources> {
+    let mut sources = Sources::load(&paths.data, &job.company, &job.title)?;
+    sources.job_posting = match job.description.trim() {
+        "" => std::fs::read_to_string(paths.job_dir(&job.id).join("Job posting.txt"))
+            .unwrap_or_default(),
+        text => text.to_owned(),
+    };
+    Ok(sources)
+}
+
 fn job_names(paths: &Paths, id: &str) -> Result<Job, String> {
     let mut job = paths.load_job(id)?;
     if let Ok(score) = paths.load_score(id) {
@@ -868,19 +879,21 @@ fn fix_message(job_id: &str, found: &[Found]) -> String {
 }
 
 /// The shapes of statements that can be taken out. A name, an entry's title, organisation and
-/// dates, and the letter's greeting and sign-off cannot.
+/// dates, and the letter's greeting and sign-off cannot. A section's title is emptied rather than
+/// removed: what is under it was checked on its own.
 const REMOVABLE: &[&str] = &[
     "contact[#]",
     "summary[#]",
     "sections[#].entries[#].bullets[#]",
     "sections[#].lines[#]",
+    "sections[#].title",
     "paragraphs[#][#]",
 ];
 
 /// Takes the statements at `paths` out of a document, then any paragraph or section left empty.
 /// On a path that cannot be removed, returns what it points at, in words, and changes nothing.
 fn remove_statements(doc: &mut Value, paths: &[&str]) -> Result<(), String> {
-    let mut targets = Vec::new();
+    let (mut targets, mut titles) = (Vec::new(), Vec::new());
     for path in paths {
         let (shape, numbers) = shape(path);
         if !REMOVABLE.contains(&shape.as_str()) {
@@ -890,7 +903,16 @@ fn remove_statements(doc: &mut Value, paths: &[&str]) -> Result<(), String> {
                 _ => "a line".into(),
             });
         }
-        targets.push((numbers, *path));
+        if shape == "sections[#].title" {
+            titles.push(numbers[0]);
+        } else {
+            targets.push((numbers, *path));
+        }
+    }
+    for i in titles {
+        if let Some(section) = doc.pointer_mut(&format!("/sections/{i}")) {
+            section["title"] = Value::String(String::new());
+        }
     }
     // From the back, so an earlier removal never moves a later one.
     targets.sort_by(|a, b| b.0.cmp(&a.0));
@@ -1232,7 +1254,7 @@ fn changed(
     complete(&cv, &letter_doc)
         .map_err(|_| vec!["That would leave the document empty.".to_owned()])?;
     let job = job_names(paths, job_id).map_err(|e| vec![e])?;
-    let sources = Sources::load(&paths.data, &job.company, &job.title)
+    let sources = sources(paths, &job)
         .map_err(|_| vec!["Your CV or answers could not be read.".to_owned()])?;
     let claims: Vec<Claim> = if letter {
         letter_doc.claims()
@@ -1346,6 +1368,13 @@ mod tests {
         assert_eq!(
             cv, before,
             "nothing changes when one path cannot be removed"
+        );
+        // A section title nothing backs is emptied; what is under it stays.
+        remove_statements(&mut cv, &["sections[0].title"]).unwrap();
+        assert_eq!(cv["sections"][0]["title"], "");
+        assert_eq!(
+            cv["sections"][0]["entries"][0]["bullets"],
+            json!([{ "text": "b" }])
         );
 
         let mut letter = json!({ "greeting": "Dear Acme hiring team,", "paragraphs": [[{ "text": "x" }], [{ "text": "y" }, { "text": "z" }]] });
@@ -1667,6 +1696,7 @@ mod tests {
             answers: vec![],
             job_company: "Acme".into(),
             job_title: "Analyst".into(),
+            job_posting: String::new(),
         };
         let own = lines.join("\n");
         let clean = CvDoc {

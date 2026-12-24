@@ -32,7 +32,8 @@ The app is named **J*b Assist** (filesystem paths, folders and installer filenam
 - **LinkedIn, Indeed and Google search pages are never opened (2026-12-23).** LinkedIn's User
   Agreement (8.2), Indeed's terms (updated 2026-09-29) and Google's terms with its robots.txt all
   forbid automated searching. The gate plugin keeps the `finder` off every page on LinkedIn and
-  Indeed and off Google's `/search` page, and refuses any agent's web fetch of them (`neverOpened` in
+  on Indeed in every country (uk.indeed.com, indeed.co.uk, indeed.de) and off the `/search` page
+  of any google.<tld>, and refuses any agent's web fetch of them (`neverOpened` in
   `submit-gate.js`). A mission that names one of them gets no site to open. Google searches use the
   web search tool instead.
 - **Research first, and jobs at their source (2026-12-23).** A search with no site named, and the
@@ -61,6 +62,18 @@ The app is named **J*b Assist** (filesystem paths, folders and installer filenam
   it into something cannot send the person's details out in an address. It may follow links off the
   mission's sites, because postings are on employers' own pages, but it only reads, in tabs it
   opened.
+- **A tab is checked again on every step (2026-12-24).** A looking session reads or acts in a tab
+  only while its current address is a public https job page. This is checked on every read and
+  click, so a link cannot carry a tab it opened to the person's mail, sign-in pages, cloud files,
+  messages or payments; those hosts are on a fixed list (`PERSONAL` in the gate), and banks cannot
+  all be listed. Each session's tab list shows only its own tabs.
+- **The finder reads only what it needs (2026-12-24):** `profile.json`, `App files/known-jobs.json`
+  and its own results file. Not the CV and not the person's answers, so nothing it meets on a page
+  can talk it into sending them anywhere.
+- **Logos (2026-12-24).** A logo the assistant names is fetched only from the job's own site or a
+  known applicant-system logo store: https, no query, fragment or credentials, a short path, and
+  every redirect held to the same rule. Hosts that resolve to this computer or the local network
+  are never fetched. Anything else falls back to Google's favicon service for the employer's site.
 - **A search is up to 5 missions, 3 at a time (2026-12-18).** `ja-chat` plans a search as missions:
   each a goal in words and the sites it starts from. The `finder` chooses how to carry each out,
   within about 40 pages; the addresses in `ja-browse-jobs` are tips. The app runs each mission in its
@@ -213,6 +226,13 @@ The app is named **J*b Assist** (filesystem paths, folders and installer filenam
   counted as sending, because the same label starts an application. Browser actions stay in tabs on the
   application address's site (www.acme.com and acme.com are one site), so a form that moves to another
   site is handed to the person.
+- **Sending in other languages (2026-12-24).** Send and apply words count in English, German,
+  French, Spanish, Portuguese, Italian, Dutch, Polish, Swedish, Danish, Norwegian and Turkish, read
+  in each label of a control on its own. Sign-in and "Next" words are still English only.
+- **Each session writes only its own files (2026-12-24).** A session writes only the files the app
+  reads back for its kind (`WRITES` in the gate): the applier only `application.json`, the scorer
+  only `score.json` and the posting. A session of no known kind writes nothing, so a new kind of
+  session must be added there.
 - **Ways around the gate are switched off for the applying agent**: running page scripts, shell
   commands, web requests and sub-agents are denied by permission rules.
 - **When the person submits themselves**, the agent uses Browse's hand-off: the tab comes to the front
@@ -289,12 +309,20 @@ The app is named **J*b Assist** (filesystem paths, folders and installer filenam
   connected. Profile has an "AI accounts" sheet to connect more later.
 - **Models.** A model is a provider plus an id (`opencode::ModelRef`). The composer's model menu
   lists the enabled models of every connected provider, grouped by provider when there is more
-  than one. Only ChatGPT's list is trimmed to the newest version of each model. OpenRouter lists
+  than one. Every provider's list shows only the newest of each model, from OpenCode's own data
+  (`/api/model`, 2026-12-24): two models are versions of one when they share a provider, OpenCode's
+  `family` and the words of their ids beyond the family's own, so "-fast", "-pro", "mini" and
+  Gemini's Neon and Argon stay apart. The newest has the latest `time.released`, and on the same day
+  the higher version. Deprecated models are never shown. There is no "Recommended" mark: OpenCode's
+  default is only the model it released last. Someone who has not picked yet starts on that default,
+  or, when it is a special version such as "-healthcare" or "-fast", on the newest plain model of
+  its family. OpenRouter lists
   hundreds of models, so the app offers two: `~deepseek/deepseek-flash-latest`, which OpenRouter moves
   to each new DeepSeek Flash release (V4.1 Flash today; a plain id like `deepseek/deepseek-v4-flash`
   stays on one dated release, and `~deepseek/deepseek-v4-flash-latest` was left behind on V4 Flash
-  0731), and `~openai/gpt-terra-latest`, the newest GPT Terra (6.1 today), good and cheap. A saved pick that is no longer offered falls
-  back to the default. The pick is kept
+  0731), and `~openai/gpt-terra-latest`, the newest GPT Terra (6.1 today), good and cheap. A saved
+  pick that a newer version replaced moves to it; one with no newer version falls back to the
+  default. The pick is kept
   in `settings.json` as `{"provider", "model"}`. An older file that holds only `model` is read as
   ChatGPT. `JSA_MODEL` takes `provider/id`, or a bare id for ChatGPT.
 - **Reasoning variant.** `medium` (or `JSA_VARIANT`) is sent only when the model lists that
@@ -355,9 +383,13 @@ The app is named **J*b Assist** (filesystem paths, folders and installer filenam
   account forms, and sites where their email already has an account are handed to them. Other
   sites' sign-ins (Google, LinkedIn, Microsoft) are theirs.
 - **Seeing them.** Profile > "Job site logins" lists every login (company, site and username),
-  opens its sign-in page, shows or copies a password on request, deletes one, and adds one the
-  person already has. On a host with both, the person's own login is used before one the assistant
-  made.
+  opens its sign-in page, shows or copies a password on request, deletes one after asking, and adds
+  one the person already has. On a host with both, the person's own login is used before one the
+  assistant made.
+- **Who gets which secret (2026-12-24).** Browse never receives OpenCode's password or the Deadbolt
+  settings, and Deadbolt never receives OpenCode's password. A saved password still reaches Browse
+  on the command line of one short `browse fill`, because Browse has no stdin or file input for
+  `fill`.
 
 ## Build order
 

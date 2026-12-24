@@ -29,8 +29,12 @@ Run them alone with `BUN_BE_BUN=1 sidecars/<target>/opencode tests/gate/server.j
 needed. Find mode: tabs that are not on the job sites (reading, closing, navigating them), addresses on
 every tabs call, back and forward, plain http, links that lead off the sites, and the buttons that change
 an account. Apply mode: tabs off the application's site, clicks by position or with extra options, the
-controls that send (icon-only buttons, labels for a submit input, links), where uploads go, one submit
-click per approval, and dialogs. Also which files an applying session may write.
+controls that send (icon-only buttons, labels for a submit input, links, and send words in twelve
+languages, each label of a control on its own), where uploads go, one submit click per approval, and
+dialogs. Every mode: a tab's address checked again on each read and click, so a tab the session opened
+that has moved to mail, a sign-in page or plain http is refused; the tab list showing only the session's
+own tabs; which files each kind of session may write; and that Browse and Deadbolt never get OpenCode's
+password or the Deadbolt settings.
 
 Job site logins, with a fake Deadbolt (`fake-deadbolt.mjs`): the agent's own fill and type are refused on password
 fields, a sign-in or new-account button may be clicked before approval while an application's submit may not, and

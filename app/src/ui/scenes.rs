@@ -74,6 +74,7 @@ pub const SCENES: &[Scene] = &[
             account("cred_3", "openrouter", true),
         ];
         s.setup_open = true;
+        s.adding_account = true;
     }),
     ("profile-x-add-account-waiting", |s| {
         base(s);
@@ -85,6 +86,7 @@ pub const SCENES: &[Scene] = &[
             code: Some("Enter code: QX4M-82TD".into()),
         };
         s.setup_open = true;
+        s.adding_account = true;
     }),
     ("profile-x-login-menu", |s| {
         base(s);
@@ -106,17 +108,17 @@ pub const SCENES: &[Scene] = &[
             },
         ];
         s.login_shown = Some(("e8e1".into(), "plum-Ferry-41-quiet".into()));
-        s.status_menu = Some("login:e8e1".into());
+        s.login_menu = Some("e8e1".into());
     }),
     ("profile-x-cv-editing", |s| {
         base(s);
         s.screen = Screen::Profile;
-        s.cv_paste = true;
+        s.cv_editing = true;
     }),
     ("profile-x-cv-changed", |s| {
         base(s);
         s.screen = Screen::Profile;
-        s.cv_paste = true;
+        s.cv_editing = true;
         s.cv = TextEdit::new(format!("{CV}\nFirst Aid at Work certificate (2024)"));
     }),
     // Where each application stands, from its row: every date's meaning, and the Update menu.
@@ -158,7 +160,7 @@ pub const SCENES: &[Scene] = &[
             None,
         ));
         s.screen = Screen::Applications;
-        s.status_menu = Some("update:s1".into());
+        s.apps_menu = Some("s1".into());
     }),
     ("setup-done", |s| {
         base(s);
@@ -723,18 +725,6 @@ pub const SCENES: &[Scene] = &[
         s.screen = Screen::Applications;
     }),
     // ---- Finding jobs, CV import, tracker housekeeping ----
-    ("find-results", |s| {
-        base(s);
-        with_jobs(s);
-        with_found(s);
-        s.selected = Some("w1".into());
-        s.find_found = Some(3);
-        s.find_notes = vec![
-            "We can't follow Acme Analytics yet. You can still paste links to its jobs.".into(),
-            "Reed needs you: the page asked you to sign in. Open it in Chrome and sort that out (sign in if it asks), then ask again.".into(),
-        ];
-        s.status_menu = Some("w1".into());
-    }),
     ("find-running", |s| {
         base(s);
         with_jobs(s);

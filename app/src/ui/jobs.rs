@@ -692,6 +692,61 @@ fn open_web(tx: &mut Tx, link: &str) -> Result<(), String> {
     tx.open_url(&link).map_err(|e| e.to_string())
 }
 
+/// Opens a page in Google Chrome, where Browse's extension runs, so a sign-in there is one the
+/// assistant can use. Chrome is started directly, never through a shell. Without Chrome, the
+/// default browser opens it.
+fn open_in_chrome(tx: &mut Tx, link: &str) -> Result<(), String> {
+    let link = state::job_url(link).ok_or("its link is not a web address")?;
+    let mut cmd = chrome(&link);
+    let started = cmd.as_mut().is_some_and(|cmd| {
+        cmd.stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .is_ok()
+    });
+    match started {
+        true => Ok(()),
+        false => tx.open_url(&link).map_err(|e| e.to_string()),
+    }
+}
+
+/// The command that opens `link` in Google Chrome, when Chrome is installed.
+fn chrome(link: &str) -> Option<std::process::Command> {
+    #[cfg(target_os = "macos")]
+    {
+        let installed = ["/Applications", "~/Applications"].iter().any(|dir| {
+            let dir = dir.replace('~', &std::env::var("HOME").unwrap_or_default());
+            std::path::Path::new(&dir)
+                .join("Google Chrome.app")
+                .exists()
+        });
+        installed.then(|| {
+            let mut cmd = std::process::Command::new("/usr/bin/open");
+            cmd.args(["-a", "Google Chrome", link]);
+            cmd
+        })
+    }
+    #[cfg(windows)]
+    {
+        ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"]
+            .iter()
+            .filter_map(|var| std::env::var_os(var))
+            .map(|dir| std::path::Path::new(&dir).join(r"Google\Chrome\Application\chrome.exe"))
+            .find(|exe| exe.exists())
+            .map(|exe| {
+                let mut cmd = std::process::Command::new(exe);
+                cmd.arg(link);
+                cmd
+            })
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        let _ = link;
+        None
+    }
+}
+
 /// What floats above the screen: the open job's "More" menu.
 pub fn overlays(s: &State, t: &Look) -> Vec<El> {
     match (s.job_menu, s.selected_job()) {
@@ -1165,7 +1220,7 @@ fn find_step(i: usize, next: &find::Next, t: &Look) -> Option<El> {
                 .small()
                 .build(t)
                 .on_press(move |s: &mut State, tx: &mut Tx| {
-                    if let Err(e) = open_web(tx, &link) {
+                    if let Err(e) = open_in_chrome(tx, &link) {
                         s.error = Some(format!("Couldn't open the site: {e}"));
                     }
                 })

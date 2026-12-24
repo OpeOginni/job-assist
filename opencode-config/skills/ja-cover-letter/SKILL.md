@@ -28,8 +28,9 @@ Letter rules adapted from career-ops `modes/cover.md` (MIT).
    Then read `answers.json` again for the new ids.
 3. Pick the three or four facts from the CV and answers that best meet the posting's critical
    requirements. Use the CV's own numbers and wording for them.
-4. Write in the posting's language unless the person asked for another. Job titles and
-   qualifications keep the words their source uses. Write 150 to 250 words in three or four short
+4. Write in the language of `cv.md` unless the person asked for another: every sentence is
+   checked against the CV's own words. Job titles and qualifications keep the words their source
+   uses. Write 150 to 250 words in three or four short
    paragraphs:
    - the role, and the strongest fact that fits it;
    - two or three facts that meet what the job asks for, each with its number, tool or result;

@@ -17,10 +17,6 @@ const NEEDS_YOU: &str = "Needs you";
 /// After this many days a sent application with no news says "no reply yet".
 const NO_REPLY_DAYS: i64 = 14;
 
-/// `status_menu` holds a row's open "Update" menu as this and the job's id, apart from the job's
-/// own status choices on the Jobs screen.
-const UPDATE_MENU: &str = "update:";
-
 /// The groups, in the order an application moves through them. Only jobs with one of these
 /// statuses are applications; the rest stay in Jobs.
 const GROUPS: &[(&str, &[Status])] = &[
@@ -222,8 +218,8 @@ fn when(job: &Job, today: Option<NaiveDate>) -> String {
 
 /// A quiet "Update" on a row, for a reply that came: it opens [`update_menu`].
 fn update_button(job: &Job, s: &State, t: &Look) -> El {
-    let menu = format!("{UPDATE_MENU}{}", job.id);
-    let open = s.status_menu.as_deref() == Some(menu.as_str());
+    let id = job.id.clone();
+    let open = s.apps_menu.as_deref() == Some(id.as_str());
     look::secondary("Update", On::Canvas)
         .icon_end(&icons::CHEVRON_DOWN)
         .small()
@@ -232,12 +228,12 @@ fn update_button(job: &Job, s: &State, t: &Look) -> El {
         .self_center()
         .label(format!("Update where {} stands", job_name(job)))
         .expanded(open)
-        .on_press(move |s: &mut State| s.status_menu = (!open).then(|| menu.clone()))
+        .on_press(move |s: &mut State| s.apps_menu = (!open).then(|| id.clone()))
 }
 
 /// Where an application stands now, set from its row and kept in its history.
 fn update_menu(s: &State, t: &Look) -> Option<El> {
-    let id = s.status_menu.as_deref()?.strip_prefix(UPDATE_MENU)?;
+    let id = s.apps_menu.as_deref()?;
     let (job, _) = s.jobs.iter().find(|(job, _)| job.id == id)?;
     // A form the app sent counts as applied.
     let now = match job.status {
@@ -256,7 +252,7 @@ fn update_menu(s: &State, t: &Look) -> Option<El> {
             .role("menu")
             .label(format!("Where {} stands", job_name(job)))
             .anchored(format!("update-{id}"), Side::Bottom, Align::End, 6.0)
-            .modal(true, |s: &mut State| s.status_menu = None)
+            .modal(true, |s: &mut State| s.apps_menu = None)
             .child(look::menu_heading("Where it stands", t))
             .children(items),
     )
@@ -409,10 +405,6 @@ mod tests {
         assert_eq!(titles(&s), [NEEDS_YOU]);
         s.per_job_mut("j1").run = Some(Run::new("Sending"));
         assert_eq!(titles(&s), ["In progress"]);
-        // A job left behind leaves no menu open.
-        s.status_menu = Some("j1".into());
-        s.select(Some("j2".into()));
-        assert!(s.status_menu.is_none());
     }
 
     /// Each row's date says what happened on it, and a sent one that waited two weeks says so.
@@ -492,10 +484,10 @@ mod tests {
             }
         };
         click(&mut rt, "update-s1");
-        assert_eq!(rt.state.status_menu.as_deref(), Some("update:s1"));
+        assert_eq!(rt.state.apps_menu.as_deref(), Some("s1"));
         assert!(rt.state.selected.is_none(), "the job stays closed");
         click(&mut rt, "update-to-interview");
-        assert!(rt.state.status_menu.is_none());
+        assert!(rt.state.apps_menu.is_none());
         assert_eq!(
             rt.state.paths.load_job("s1").unwrap().status,
             Status::Interview

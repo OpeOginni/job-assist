@@ -29,6 +29,8 @@ pub struct Sources {
     pub answers: Vec<AnswerSource>,
     pub job_company: String,
     pub job_title: String,
+    /// The posting's text, which `load` leaves empty: a greeting may name someone it names.
+    pub job_posting: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -100,6 +102,7 @@ impl Sources {
             answers,
             job_company: job_company.into(),
             job_title: job_title.into(),
+            job_posting: String::new(),
         })
     }
 
@@ -1503,6 +1506,15 @@ pub fn check_claims(claims: &[Claim], sources: &Sources) -> Vec<Finding> {
                     .flat_map(|l| l.split_whitespace())
                     .map(str::to_string),
             );
+            if claim.kind == ClaimKind::Frame {
+                // A greeting may name someone the posting names: "Dear Sarah Jenkins,".
+                let names: Vec<&str> = sources
+                    .job_posting
+                    .split(|c: char| !(c.is_alphabetic() || c == '\'' || c == '-'))
+                    .filter(|w| w.chars().next().is_some_and(char::is_uppercase))
+                    .collect();
+                ev.add(&names.join(" "));
+            }
             (Vec::new(), ev)
         } else {
             if claim.sources.is_empty() {

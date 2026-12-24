@@ -32,7 +32,8 @@
 }
 
 #for section in d.sections {
-  heading(level: 2, section.title)
+  // A title taken out for want of a source leaves the section under the one before.
+  if section.title != "" { heading(level: 2, section.title) }
   for (i, e) in section.entries.enumerate() {
     if i > 0 { v(0.5em) }
     // Dates keep their own column: a long title or organisation wraps beside them.

@@ -144,6 +144,11 @@ pub struct State {
     pub lists_open: Vec<&'static str>,
     /// Setup shows the box for pasting a CV, not only "Choose your CV file".
     pub cv_paste: bool,
+    /// The CV's whole text is open for editing on Profile, rather than folded to its first lines.
+    pub cv_editing: bool,
+    /// Setup was opened from Settings to add another AI account: only its account step shows, and
+    /// it closes once a sign-in succeeds.
+    pub adding_account: bool,
     /// The open job's "More" menu, and which of the things it asks for show their detail.
     pub job_menu: bool,
     pub open_asks: Vec<usize>,
@@ -214,8 +219,13 @@ pub struct State {
     /// link being typed.
     pub sites: Vec<String>,
     pub site_link: TextEdit,
-    /// The job whose status menu is open, and the job waiting for the person to confirm deleting.
-    pub status_menu: Option<String>,
+    /// The Applications row whose "Update" menu is open, by job id.
+    pub apps_menu: Option<String>,
+    /// The saved login whose "More" menu is open, and the one waiting for the person to confirm
+    /// deleting it, by login id.
+    pub login_menu: Option<String>,
+    pub confirm_delete_login: Option<String>,
+    /// The job waiting for the person to confirm deleting.
     pub confirm_delete: Option<String>,
     // ---- Preparing applications (prepare.rs) ----
     /// The selected job's documents as page images.
@@ -345,6 +355,8 @@ impl State {
             tag_text: TextEdit::default(),
             lists_open: Vec::new(),
             cv_paste: false,
+            cv_editing: false,
+            adding_account: false,
             job_menu: false,
             open_asks: Vec::new(),
             posting_text: TextEdit::default(),
@@ -391,7 +403,9 @@ impl State {
             import_note: None,
             sites: profile.sites.clone(),
             site_link: TextEdit::default(),
-            status_menu: None,
+            apps_menu: None,
+            login_menu: None,
+            confirm_delete_login: None,
             confirm_delete: None,
             preview: None,
             preview_gen: 0,
@@ -514,7 +528,6 @@ impl State {
             self.submit_for_me = false;
             self.line_edit = None;
             self.open_asks.clear();
-            self.status_menu = None;
             self.posting_text = TextEdit::default();
         }
         self.job_menu = false;
@@ -970,7 +983,14 @@ fn finish_connect(
     refresh_sign_in(client, handle, paths);
     handle.update(move |s, _| {
         s.sign_in = match outcome {
-            Ok(()) => SignIn::Idle,
+            Ok(()) => {
+                // Someone adding another account from Settings goes back there once it works.
+                if s.adding_account {
+                    s.adding_account = false;
+                    s.setup_open = false;
+                }
+                SignIn::Idle
+            }
             Err(e) => SignIn::Failed(e),
         }
     });
@@ -2414,7 +2434,7 @@ pub fn toggle_pin(s: &mut State, job_id: &str) {
 
 /// The person says where an application stands. Kept in the job's history.
 pub fn set_status(s: &mut State, job_id: &str, status: Status) {
-    s.status_menu = None;
+    s.apps_menu = None;
     let words = Status::HAND
         .iter()
         .find(|(st, _)| *st == status)
