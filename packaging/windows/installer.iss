@@ -45,22 +45,33 @@ Name: "{userprograms}\{#SafeName}"; Filename: "{app}\{#ExeName}"
 Filename: "{app}\{#ExeName}"; Description: "Open {#AppName}"; Flags: postinstall nowait skipifsilent
 
 [UninstallDelete]
-; Only the program folder. The person's data lives in %APPDATA%\JobSearchAssistant and is kept.
-Type: filesandordirs; Name: "{app}"
+; The uninstaller removes the files it installed. The app writes nothing else into its own folder (its data and
+; logs are in %APPDATA%\JobSearchAssistant and are kept), so only the folder itself is left, and only when empty:
+; someone who installed into a folder with other things in it keeps them.
+Type: dirifempty; Name: "{app}"
 
 [Code]
-{ Stops the app and its helpers if they run from the install folder, so their files can be replaced. }
+function SetEnvironmentVariable(Name: String; Value: String): Boolean;
+  external 'SetEnvironmentVariableW@kernel32.dll stdcall';
+
+{ Stops the app and its helpers if they run from the install folder, so their files can be replaced. The app's
+  window is asked to close first, which also ends its helpers; anything still running after 10 seconds is
+  stopped. The folder reaches PowerShell in an environment variable, so no character in it is read as code. }
 procedure StopRunningCopy();
 var
   ResultCode: Integer;
-  Dir: String;
 begin
-  Dir := ExpandConstant('{app}\');
-  StringChangeEx(Dir, '''', '''''', True);
+  SetEnvironmentVariable('JSA_INSTALL_DIR', ExpandConstant('{app}\'));
   Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
-    '-NoProfile -NonInteractive -WindowStyle Hidden -Command "Get-Process job-search-assistant,opencode,browse -ErrorAction SilentlyContinue | ' +
-    'Where-Object { $_.Path -and $_.Path.StartsWith(''' + Dir + ''', [StringComparison]::OrdinalIgnoreCase) } | ' +
-    'Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 500"',
+    '-NoProfile -NonInteractive -WindowStyle Hidden -Command "' +
+    '$dir = $env:JSA_INSTALL_DIR; ' +
+    '$mine = { Get-Process job-search-assistant,opencode,browse -ErrorAction SilentlyContinue | ' +
+    'Where-Object { $_.Path -and $_.Path.StartsWith($dir, [StringComparison]::OrdinalIgnoreCase) } }; ' +
+    '& $mine | ForEach-Object { $null = $_.CloseMainWindow() }; ' +
+    '$deadline = (Get-Date).AddSeconds(10); ' +
+    'while ((& $mine) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 250 }; ' +
+    '& $mine | Stop-Process -Force -ErrorAction SilentlyContinue; ' +
+    '& $mine | Wait-Process -Timeout 10 -ErrorAction SilentlyContinue"',
     '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
 end;
 
