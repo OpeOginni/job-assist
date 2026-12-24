@@ -1,0 +1,23 @@
+# Weekly update pull requests, one per ecosystem. Rust crates wait until a release is a week old
+# (DECISIONS.md, section 2), and Rune is pinned by hand to the commit OpenCode's desktop app ships.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    ignore:
+      - dependency-name: rune
+      - dependency-name: rune-kit
+    groups:
+      crates:
+        patterns: ['*']
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ['*']
