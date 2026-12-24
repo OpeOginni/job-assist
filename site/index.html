@@ -1,0 +1,497 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>J*b Assist: get a j*b (sorry, language)</title>
+<meta name="description" content="J*b Assist is a free desktop app that finds openings, tells you which ones fit your CV, writes the CV and cover letter for each, and fills in the form. You never have to say the word.">
+<meta property="og:title" content="J*b Assist">
+<meta property="og:description" content="Get a j*b. Sorry. Language.">
+<meta property="og:image" content="img/scored-good-light.webp">
+<link rel="icon" href="img/icon.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
+<style>
+:root{
+  --canvas:#F7F5F1;--sheet:#FFFFFF;--well:#F0EDE7;--line:#E4E0D8;--line2:#D3CEC4;
+  --ink:#1B1A17;--ink2:#5E5B54;--hint:#6F6A61;--accent:#2F5BEA;
+  --star:#0E8FA3;--bar:#1B1A17;--barink:#F7F5F1;--red:#CB2F26;--good:#1F7A4A;--goodt:#E2F2E8;
+  --shadow:0 1px 2px #0000000d,0 24px 60px -20px #1b1a1740;
+}
+@media (prefers-color-scheme:dark){:root{
+  --canvas:#131210;--sheet:#24221E;--well:#302E29;--line:#3A3832;--line2:#504D46;
+  --ink:#EDEAE3;--ink2:#B3AFA6;--hint:#9E998F;--accent:#86A2FF;
+  --star:#6CF0FF;--bar:#EDEAE3;--barink:#131210;--good:#86D7A8;--goodt:#1C3326;
+  --shadow:0 1px 2px #0000004d,0 24px 60px -20px #00000099;
+}}
+*{box-sizing:border-box;min-width:0}
+html{scroll-behavior:smooth;scroll-padding-top:80px}
+body{margin:0;background:var(--canvas);color:var(--ink);font:17px/1.6 Inter,system-ui,-apple-system,"Segoe UI",sans-serif;overflow-x:clip;-webkit-font-smoothing:antialiased}
+a{color:var(--accent)}
+img{max-width:100%;height:auto;display:block}
+i.s{font-style:normal;color:var(--star);font-weight:800}
+.wrap{max-width:1180px;margin:0 auto;padding-inline:max(4vw,16px)}
+h2{font-size:clamp(34px,5.4vw,60px);line-height:1.02;letter-spacing:-.035em;margin:0 0 16px;font-weight:800}
+h3{font-size:21px;line-height:1.25;margin:0 0 6px;font-weight:700;letter-spacing:-.01em}
+p{margin:0 0 14px}
+.lede{font-size:clamp(18px,2vw,21px);color:var(--ink2);max-width:40ch}
+section{padding-block:clamp(64px,9vw,120px)}
+svg{stroke:currentColor;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+
+/* buttons */
+.btn{display:inline-flex;align-items:center;gap:10px;height:48px;padding:0 22px;border-radius:10px;font:600 16px Inter,sans-serif;text-decoration:none;border:1px solid transparent;cursor:pointer;transition:transform .15s}
+.btn:hover{transform:translateY(-2px)}
+.btn:focus-visible,.bleep:focus-visible,summary:focus-visible,.dl a:focus-visible{outline:3px solid var(--accent);outline-offset:3px}
+.primary{background:var(--ink);color:var(--canvas)}
+.secondary{background:var(--sheet);color:var(--ink);border-color:var(--line2);box-shadow:0 1px 2px #0000000d}
+.btn svg{width:18px;height:18px;flex:none}
+
+/* top bar */
+.top{position:sticky;top:0;z-index:20;background:color-mix(in srgb,var(--canvas) 86%,transparent);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);border-bottom:1px solid var(--line)}
+.top .wrap{display:flex;align-items:center;gap:20px;height:64px}
+.brand{display:flex;align-items:center;gap:10px;font-weight:700;font-size:18px;color:var(--ink);text-decoration:none;margin-right:auto}
+.brand img{width:32px;height:32px}
+.top nav{display:flex;gap:22px;font-size:15px;font-weight:500}
+.top nav a{color:var(--ink2);text-decoration:none}.top nav a:hover{color:var(--ink)}
+.top .btn{height:38px;padding:0 16px;font-size:14.5px}
+@media(max-width:760px){.top nav{display:none}}
+
+/* the censor bar */
+.bleep{position:relative;display:inline-block;background:var(--bar);color:var(--barink);border:0;border-radius:.12em;padding:0 .18em;margin:0 .04em;font:inherit;line-height:1.05;letter-spacing:inherit;cursor:pointer;transform:rotate(-1.5deg);transition:transform .15s}
+.bleep:hover{transform:rotate(1deg) scale(1.03)}
+.bleep .say{display:none}
+.bleep.out{background:var(--red);color:#fff;animation:shake .5s}
+.bleep.out .hide{display:none}.bleep.out .say{display:inline}
+.bleep.out::after{content:"BLEEP!";position:absolute;left:50%;top:-.1em;transform:translate(-50%,-100%) rotate(-6deg);background:#FFE14D;color:#1B1A17;font:900 clamp(14px,.2em,36px)/1 Inter,sans-serif;letter-spacing:0;padding:.4em .6em;border-radius:6px;white-space:nowrap;box-shadow:0 6px 16px #0003}
+@keyframes shake{0%,100%{translate:0}20%{translate:-6px 2px}40%{translate:6px -2px}60%{translate:-4px 0}80%{translate:4px 1px}}
+
+/* hero */
+.hero{padding-block:clamp(48px,8vw,96px) 0;text-align:center;position:relative}
+.eyebrow{display:inline-flex;align-items:center;gap:8px;font-size:14px;font-weight:600;color:var(--ink2);background:var(--sheet);border:1px solid var(--line);border-radius:99px;padding:6px 14px 6px 8px}
+.eyebrow b{background:var(--goodt);color:var(--good);border-radius:99px;padding:1px 9px;font-size:12.5px}
+.hero h1{font-size:clamp(68px,13.5vw,188px);line-height:.92;letter-spacing:-.055em;margin:26px 0 8px;font-weight:900}
+.sorry{font-size:clamp(20px,2.6vw,30px);font-weight:600;color:var(--hint);margin:0 0 6px;letter-spacing:-.01em}
+.dare{font-size:13.5px;color:var(--hint);margin:0 0 30px}
+.hero .lede{margin:0 auto 30px;max-width:46ch}
+.ctas{display:flex;gap:12px;justify-content:center;flex-wrap:wrap}
+.fine{font-size:14px;color:var(--hint);margin-top:16px}
+.sticker{position:absolute;z-index:3;width:min(150px,28vw);aspect-ratio:1/1.08;background:#0E0E0D;color:#fff;border:4px solid #fff;outline:2px solid #0E0E0D;display:flex;flex-direction:column;justify-content:space-between;padding:8px;transform:rotate(9deg);font-weight:900;text-align:center;box-shadow:0 14px 30px #0004}
+.sticker span{background:#fff;color:#0E0E0D;font-size:clamp(13px,1.5vw,17px);padding:4px 0;line-height:1}
+.sticker small{font-size:clamp(9px,.9vw,11px);letter-spacing:.08em;font-weight:800}
+.sticker strong{font-size:clamp(15px,1.9vw,22px);line-height:1;letter-spacing:.02em}
+.hero .sticker{right:max(2vw,8px);top:clamp(30px,6vw,80px)}
+@media(max-width:700px){.hero .sticker{position:static;margin:0 auto 18px;transform:rotate(-4deg);width:120px}}
+
+.stage{position:relative;margin:clamp(40px,6vw,72px) auto 0;max-width:1080px}
+.win{background:var(--sheet);border:1px solid var(--line2);border-radius:14px;overflow:hidden;box-shadow:var(--shadow)}
+.win .dots{display:flex;gap:7px;padding:11px 14px;border-bottom:1px solid var(--line);background:var(--well)}
+.win .dots i{width:11px;height:11px;border-radius:50%;background:#ED6A5E}.win .dots i+i{background:#F4BF4F}.win .dots i+i+i{background:#61C554}
+.stage .win{transform:rotate(-1.2deg);position:relative;z-index:1}
+.float{position:absolute;z-index:2;font-weight:800;border-radius:10px;padding:10px 14px;box-shadow:0 10px 24px #0002;font-size:15px}
+.f1{left:-2%;top:18%;background:#FFE14D;color:#1B1A17;transform:rotate(-8deg)}
+.f2{right:-1%;bottom:14%;background:#2F5BEA;color:#fff;transform:rotate(6deg)}
+.bigstar{position:absolute;z-index:0;right:4%;top:-120px;font:900 300px/1 Inter,sans-serif;color:var(--star);opacity:.22;animation:spin 30s linear infinite;pointer-events:none}
+@keyframes spin{to{rotate:360deg}}
+@media(max-width:700px){.f1,.f2,.bigstar{display:none}}
+
+/* ticker */
+.ticker{background:var(--ink);color:var(--canvas);overflow:hidden;padding-block:18px;margin-top:clamp(64px,8vw,110px);transform:rotate(-1.4deg) scale(1.03)}
+.ticker .run{display:flex;gap:28px;width:max-content;animation:run 40s linear infinite;font-size:clamp(20px,2.6vw,30px);font-weight:800;letter-spacing:-.02em;white-space:nowrap}
+.ticker .run span:nth-child(even){color:#6CF0FF}
+@media (prefers-color-scheme:dark){.ticker .run span:nth-child(even){color:#0E8FA3}}
+@keyframes run{to{transform:translateX(-50%)}}
+
+/* steps */
+.head{max-width:720px;margin-bottom:clamp(32px,5vw,56px)}
+.steps{display:grid;gap:clamp(40px,6vw,80px)}
+.step{display:grid;grid-template-columns:minmax(0,.85fr) minmax(0,1.15fr);gap:clamp(24px,4vw,56px);align-items:center}
+.step:nth-child(even){grid-template-columns:minmax(0,1.15fr) minmax(0,.85fr)}
+.step:nth-child(even) .txt{order:2}
+@media(max-width:800px){.step,.step:nth-child(even){grid-template-columns:minmax(0,1fr)}.step:nth-child(even) .txt{order:0}}
+.num{display:inline-grid;place-items:center;width:44px;height:44px;border-radius:50%;background:var(--ink);color:var(--canvas);font-weight:800;font-size:18px;margin-bottom:14px}
+.step h3{font-size:clamp(26px,3.2vw,36px);letter-spacing:-.03em;font-weight:800;line-height:1.05;margin-bottom:12px}
+.step p{color:var(--ink2);max-width:42ch}
+.step .win{transform:rotate(.6deg)}.step:nth-child(even) .win{transform:rotate(-.6deg)}
+
+/* claim checker */
+.band{background:var(--sheet);border-block:1px solid var(--line)}
+.split{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:clamp(28px,5vw,64px);align-items:center}
+@media(max-width:860px){.split{grid-template-columns:minmax(0,1fr)}}
+.paper{background:var(--canvas);border:1px solid var(--line2);border-radius:12px;padding:26px 26px 14px;box-shadow:var(--shadow);transform:rotate(1deg)}
+.paper .name{font-weight:800;font-size:22px;letter-spacing:-.02em}
+.paper .sub{font-size:13px;color:var(--hint);margin-bottom:14px}
+.paper ul{list-style:none;margin:0;padding:0}
+.paper li{display:grid;grid-template-columns:20px minmax(0,1fr) auto;gap:10px;align-items:start;padding:10px 0;border-top:1px solid var(--line);font-size:15px}
+.paper li svg{width:18px;height:18px;margin-top:3px;color:var(--good)}
+.paper code{font:12px ui-monospace,Menlo,monospace;color:var(--hint);background:var(--well);border-radius:5px;padding:2px 6px;margin-top:2px;white-space:nowrap}
+.paper li.fake span{transition:color .3s}
+.paper li.fake.caught span{text-decoration:line-through 2px var(--red);color:var(--hint)}
+.paper li.fake svg{color:var(--hint)}
+.paper li.fake.caught svg{color:var(--red)}
+.paper li.fake em{font-style:normal;font-size:12px;font-weight:700;color:var(--red);opacity:0;transition:opacity .3s;white-space:nowrap}
+.paper li.fake.caught em{opacity:1}
+@media(max-width:480px){.paper li{grid-template-columns:20px minmax(0,1fr)}.paper li code,.paper li em{grid-column:2}}
+.pop{animation:pop .35s}
+@keyframes pop{from{opacity:0;translate:0 8px}}
+
+/* never list */
+.rap{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,330px),1fr));gap:14px}
+.rap div{background:var(--sheet);border:1px solid var(--line);border-radius:12px;padding:20px 22px 18px;position:relative;overflow:hidden}
+.rap div::before{content:"NEVER";position:absolute;right:-6px;top:14px;transform:rotate(12deg);border:3px solid var(--red);color:var(--red);font-weight:900;font-size:13px;letter-spacing:.12em;padding:2px 10px;border-radius:6px;opacity:.85}
+.rap b{display:block;font-size:18px;letter-spacing:-.01em;margin-bottom:4px;padding-right:78px;line-height:1.3}
+.rap span{color:var(--ink2);font-size:15px}
+
+/* wanted */
+.wanted{background:#F1E7CF;color:#2A2118;border-radius:6px;padding:30px 28px 26px;text-align:center;box-shadow:var(--shadow);transform:rotate(-2deg);border:1px solid #D8C9A3;max-width:420px;margin:0 auto;position:relative;width:100%}
+.wanted::before,.wanted::after{content:"";position:absolute;top:10px;width:14px;height:14px;border-radius:50%;background:#8B7B5A;box-shadow:inset 0 2px 2px #0005}
+.wanted::before{left:12px}.wanted::after{right:12px}
+.wanted .w{font-size:clamp(54px,8vw,84px);font-weight:900;letter-spacing:.04em;line-height:.9;margin:6px 0 4px}
+.wanted .one{font-weight:800;font-size:22px;letter-spacing:.06em;margin-bottom:18px}
+.wanted .pic{aspect-ratio:4/3;background:#E6D7B4;border:2px solid #2A2118;display:grid;place-items:center;margin-bottom:16px;font:900 120px/1 Inter,sans-serif;color:#0E8FA3}
+.wanted dl{margin:0;text-align:left;font-size:15px;display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 12px}
+.wanted dt{font-weight:800}.wanted dd{margin:0}
+.wanted .reward{margin-top:16px;font-weight:900;font-size:26px;letter-spacing:.04em}
+.boards{display:flex;flex-wrap:wrap;gap:8px;margin-top:18px}
+.boards span{background:var(--canvas);border:1px solid var(--line);border-radius:99px;padding:5px 12px;font-size:14px;font-weight:600}
+
+/* privacy */
+.vegas{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,250px),1fr));gap:24px;margin-top:28px}
+.vegas div{border-top:2px solid var(--ink);padding-top:14px}
+.vegas b{display:block;font-size:17px;margin-bottom:4px}
+.vegas span{color:var(--ink2);font-size:15px}
+
+/* download */
+.dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:16px;margin-top:30px}
+.dl a{display:flex;flex-direction:column;gap:6px;background:var(--canvas);border:1px solid var(--line2);border-radius:14px;padding:22px;text-decoration:none;color:var(--ink);transition:transform .15s,box-shadow .15s}
+.dl a:hover{transform:translateY(-4px) rotate(-.6deg);box-shadow:var(--shadow)}
+.dl a.me{border:2px solid var(--accent)}
+.dl svg{width:28px;height:28px;margin-bottom:6px}
+.dl b{font-size:19px}
+.dl span{font-size:14.5px;color:var(--ink2)}
+.dl em{font-style:normal;font-size:12.5px;font-weight:700;color:var(--accent)}
+.need{margin-top:26px;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:16px;font-size:15.5px;color:var(--ink2)}
+.need div{background:var(--well);border-radius:12px;padding:16px 18px}
+.need b{color:var(--ink)}
+
+/* faq */
+.faq{max-width:820px}
+details{border-top:1px solid var(--line)}
+details:last-of-type{border-bottom:1px solid var(--line)}
+summary{list-style:none;cursor:pointer;padding:20px 40px 20px 0;font-size:clamp(18px,2vw,21px);font-weight:700;letter-spacing:-.01em;position:relative}
+summary::-webkit-details-marker{display:none}
+summary::after{content:"+";position:absolute;right:6px;top:50%;translate:0 -50%;font-size:28px;font-weight:400;color:var(--hint);transition:rotate .2s}
+details[open] summary::after{rotate:45deg}
+details p{color:var(--ink2);padding-right:40px}
+.say-it{margin:6px 0 20px}
+
+/* footer */
+footer{padding-block:72px 120px;border-top:1px solid var(--line)}
+.mark{font-size:clamp(64px,15vw,200px);font-weight:900;letter-spacing:-.06em;line-height:.85;margin:0 0 28px}
+.foot{display:flex;flex-wrap:wrap;justify-content:space-between;gap:16px;font-size:15px;color:var(--ink2)}
+.foot nav{display:flex;flex-wrap:wrap;gap:18px}
+.foot a{color:var(--ink2)}
+
+/* swear jar */
+.jar{position:fixed;right:16px;bottom:16px;z-index:30;display:flex;align-items:center;gap:10px;background:var(--sheet);border:1px solid var(--line2);border-radius:99px;padding:8px 16px 8px 10px;font-size:14px;font-weight:600;box-shadow:0 10px 28px #0000002e}
+.jar svg{width:22px;height:22px;color:var(--star)}
+.jar.bump{animation:bump .4s}
+@keyframes bump{40%{transform:scale(1.15) rotate(-4deg)}}
+.flash{position:fixed;inset:0;z-index:50;display:grid;place-items:center;background:var(--red);color:#fff;font:900 clamp(60px,16vw,220px)/1 Inter,sans-serif;letter-spacing:-.04em;pointer-events:none;opacity:0}
+.flash.on{animation:flash .9s}
+@keyframes flash{0%{opacity:1}70%{opacity:1}100%{opacity:0}}
+
+@media (prefers-reduced-motion:reduce){
+  *,*::before,*::after{animation:none!important;transition:none!important}
+  html{scroll-behavior:auto}
+}
+</style>
+</head>
+<body>
+
+<header class="top">
+  <div class="wrap">
+    <a class="brand" href="#"><img src="img/icon.png" alt="" width="32" height="32"><span>J<i class="s">*</i>b Assist</span></a>
+    <nav aria-label="Sections"><a href="#how">How it works</a><a href="#never">Is it safe?</a><a href="#faq">FAQ</a></nav>
+    <a class="btn primary" href="#download">Download</a>
+  </div>
+</header>
+
+<main>
+<section class="hero wrap">
+  <div class="sticker" role="img" aria-label="Career advisory: explicit content">
+    <small>CAREER ADVISORY</small>
+    <span>EXPLICIT</span>
+    <strong>CONTENT</strong>
+  </div>
+  <span class="eyebrow"><b>New</b> A desktop app for Mac and Windows</span>
+  <h1>Get a <button class="bleep" type="button" aria-label="job, censored. Press to hear it."><span class="hide">j*b</span><span class="say">JOB</span></button>.</h1>
+  <p class="sorry">Sorry. Language.</p>
+  <p class="dare">(Click the black bar. We dare you.)</p>
+  <p class="lede">J<i class="s">*</i>b Assist is your accomplice for the hunt. Give it your CV once. It finds openings, tells you which ones fit, writes the CV and cover letter for each, and fills in the form. You never have to say the word.</p>
+  <div class="ctas">
+    <a class="btn primary" id="cta" href="#download"><svg viewBox="0 0 24 24"><path d="M12 3v12m0 0-5-5m5 5 5-5M5 21h14"/></svg><span>Download for free</span></a>
+    <a class="btn secondary" href="#how">See how it works</a>
+  </div>
+  <p class="fine">Free and open source. Runs on the ChatGPT, Claude or OpenRouter account you already have.</p>
+
+  <div class="stage">
+    <div class="bigstar" aria-hidden="true">*</div>
+    <div class="float f1" aria-hidden="true">100% j*b-related</div>
+    <div class="float f2" aria-hidden="true">Strong match. Ooh.</div>
+    <div class="win">
+      <div class="dots" aria-hidden="true"><i></i><i></i><i></i></div>
+      <picture>
+        <source srcset="img/scored-good-dark.webp" media="(prefers-color-scheme: dark)">
+        <img src="img/scored-good-light.webp" width="1400" height="910" alt="J*b Assist showing a job marked Strong match, with the requirements the CV covers ticked and a Prepare my application button">
+      </picture>
+    </div>
+  </div>
+</section>
+
+<div class="ticker" role="img" aria-label="Words we don't say here: job, work, career, employment, Monday">
+  <div class="run" aria-hidden="true">
+    <span>Words we don't say here:</span><span>j*b</span><span>w*rk</span><span>c*reer</span><span>emp**yment</span><span>"so what do you do?"</span><span>Monday</span><span>"circling back"</span><span>9 to 5</span><span>"quick call?"</span>
+    <span>Words we don't say here:</span><span>j*b</span><span>w*rk</span><span>c*reer</span><span>emp**yment</span><span>"so what do you do?"</span><span>Monday</span><span>"circling back"</span><span>9 to 5</span><span>"quick call?"</span>
+  </div>
+</div>
+
+<section id="how" class="wrap">
+  <div class="head">
+    <h2>The process. Uncensored.</h2>
+    <p class="lede">Five steps from "I should really look" to "I've applied". It does the boring bits. You keep the final say.</p>
+  </div>
+  <div class="steps">
+    <div class="step">
+      <div class="txt"><span class="num">1</span><h3>Hand over the evidence</h3><p>Drop in your CV as a PDF or Word file, or paste the text. It reads it once and keeps it on your computer.</p></div>
+      <div class="win"><div class="dots" aria-hidden="true"><i></i><i></i><i></i></div><picture><source srcset="img/setup-cv-dark.webp" media="(prefers-color-scheme: dark)"><img src="img/setup-cv-light.webp" width="1400" height="910" alt="The Add your CV screen with a Choose your CV file button" loading="lazy"></picture></div>
+    </div>
+    <div class="step">
+      <div class="txt"><span class="num">2</span><h3>It cases the joint</h3><p>It searches employers' own careers sites and any j<i class="s">*</i>b site you name, every day if you like. Seen one somewhere else? Paste the link.</p></div>
+      <div class="win"><div class="dots" aria-hidden="true"><i></i><i></i><i></i></div><picture><source srcset="img/find-results-dark.webp" media="(prefers-color-scheme: dark)"><img src="img/find-results-light.webp" width="1400" height="910" alt="A list of jobs found by a search, with new ones waiting to be checked" loading="lazy"></picture></div>
+    </div>
+    <div class="step">
+      <div class="txt"><span class="num">3</span><h3>It tells you the truth</h3><p>Strong match, maybe, or not a fit. And exactly why: which of their must-haves your CV covers and which it doesn't. No flattery.</p></div>
+      <div class="win"><div class="dots" aria-hidden="true"><i></i><i></i><i></i></div><picture><source srcset="img/assistant-chat-dark.webp" media="(prefers-color-scheme: dark)"><img src="img/assistant-chat-light.webp" width="1400" height="910" alt="The Assistant listing the best three jobs it found, each marked Strong match, Maybe or Not a fit" loading="lazy"></picture></div>
+    </div>
+    <div class="step">
+      <div class="txt"><span class="num">4</span><h3>It does the paperwork</h3><p>A CV and cover letter written for that one j<i class="s">*</i>b. Every line is checked against your CV and your own answers. If it can't back it up, it doesn't go in.</p></div>
+      <div class="win"><div class="dots" aria-hidden="true"><i></i><i></i><i></i></div><picture><source srcset="img/documents-dark.webp" media="(prefers-color-scheme: dark)"><img src="img/documents-light.webp" width="1400" height="910" alt="A tailored CV ready for one job, with a switch between CV and cover letter" loading="lazy"></picture></div>
+    </div>
+    <div class="step">
+      <div class="txt"><span class="num">5</span><h3>You make the getaway</h3><p>It fills in the application in your own Chrome and shows you everything it put. Nothing is sent until you say so.</p></div>
+      <div class="win"><div class="dots" aria-hidden="true"><i></i><i></i><i></i></div><picture><source srcset="img/apply-review-dark.webp" media="(prefers-color-scheme: dark)"><img src="img/apply-review-light.webp" width="1400" height="910" alt="Review before sending: every field the app filled in, where it came from, and a Check and send in Chrome button" loading="lazy"></picture></div>
+    </div>
+  </div>
+</section>
+
+<section class="band">
+  <div class="wrap split">
+    <div>
+      <h2>It won't lie on your CV. We checked.</h2>
+      <p class="lede">Every statement carries its source: a line of your CV or one of your own answers. A line with no source is taken out and shown to you, not slipped past you.</p>
+      <button class="btn secondary" id="embellish" type="button"><svg viewBox="0 0 24 24"><path d="m12 3 1.9 5.8H20l-4.9 3.6 1.9 5.8-5-3.6-5 3.6 1.9-5.8L4 8.8h6.1z"/></svg>Let the AI get creative</button>
+    </div>
+    <div class="paper" aria-live="polite">
+      <div class="name">Amara Okafor</div>
+      <div class="sub">Lagos, Nigeria · an example CV</div>
+      <ul id="lines">
+        <li><svg viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></svg><span>Built a termly results tracker in Excel used by 14 teachers.</span><code>cv:12</code></li>
+        <li><svg viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></svg><span>Wrote SQL queries to produce attendance reports for the principal.</span><code>cv:13</code></li>
+        <li><svg viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></svg><span>Ran a monthly Looker Studio dashboard for a food bank.</span><code>cv:17</code></li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section id="never" class="wrap">
+  <div class="head">
+    <h2>An accomplice with a clean record.</h2>
+    <p class="lede">Things J<i class="s">*</i>b Assist will never do. Not even for you.</p>
+  </div>
+  <div class="rap">
+    <div><b>Send an application you haven't approved.</b><span>It fills the form and stops. You press send, or tell it to.</span></div>
+    <div><b>Tick a legal box or solve a CAPTCHA for you.</b><span>Those are yours. It leaves them for you and says so.</span></div>
+    <div><b>See your j*b site passwords.</b><span>On a Mac it makes them and locks them in an encrypted store on your computer. On Windows you sign in yourself.</span></div>
+    <div><b>Make up a skill, a number or an employer.</b><span>Anything it can't trace back to your CV or your answers gets taken out.</span></div>
+    <div><b>Upload your files to a server of ours.</b><span>There isn't one. No account, no sign-up, no "we value your privacy" banner.</span></div>
+    <div><b>Sneak around LinkedIn or Indeed.</b><span>Their terms say no robots, so it finds the same j*bs on employers' own sites instead. You can still paste any link.</span></div>
+  </div>
+</section>
+
+<section class="band">
+  <div class="wrap split">
+    <div class="wanted" role="img" aria-label="A wanted poster for one job. Reward: rent.">
+      <div class="w">WANTED</div>
+      <div class="one">ONE (1) J*B</div>
+      <div class="pic">*</div>
+      <dl>
+        <dt>Last seen</dt><dd>An employer's careers page, 2:14 am</dd>
+        <dt>Description</dt><dd>Decent pay. Nice people. No "rockstar" in the ad.</dd>
+        <dt>Approach</dt><dd>With a tailored cover letter</dd>
+      </dl>
+      <div class="reward">REWARD: RENT</div>
+    </div>
+    <div>
+      <h2>Any j<i class="s">*</i>b. Anywhere.</h2>
+      <p class="lede">Nurse, driver, teacher, chef, cleaner, analyst. If there's a posting, it can read it. It looks where employers actually post:</p>
+      <div class="boards"><span>Employers' own careers pages</span><span>Greenhouse</span><span>Lever</span><span>Ashby</span><span>Workable</span><span>SmartRecruiters</span><span>Recruitee</span><span>Any j*b site you name</span><span>Any link you paste</span></div>
+    </div>
+  </div>
+</section>
+
+<section class="wrap">
+  <h2>What happens in J<i class="s">*</i>b Assist stays on your computer.</h2>
+  <p class="lede">Mostly. Here's exactly what goes where.</p>
+  <div class="vegas">
+    <div><b>Your files stay home</b><span>Your CV, letters and j*b list live in a folder called Jb Assist in your home folder.</span></div>
+    <div><b>No account with us</b><span>There's no J*b Assist server, no sign-up and nothing to log in to.</span></div>
+    <div><b>Your AI sees its work</b><span>The AI account you connect sees what it works on: your CV, the posting, your answers. Under that account's own terms.</span></div>
+    <div><b>Logos come from Google</b><span>To show company logos, the app asks Google's favicon service for the employer's website name. That's it.</span></div>
+  </div>
+</section>
+
+<section id="download" class="band">
+  <div class="wrap">
+    <h2>Get your j<i class="s">*</i>b on.</h2>
+    <p class="lede">Free. Open source. One installer, no extra setup.</p>
+    <div class="dl" id="dl">
+      <a href="https://github.com/OpeOginni/job-search-assistant/releases/latest" data-os="mac"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg><b>Mac with Apple chip</b><span>M1 or newer, macOS 13 or later</span><em hidden>Looks like your computer</em></a>
+      <a href="https://github.com/OpeOginni/job-search-assistant/releases/latest" data-os="intel"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg><b>Mac with Intel</b><span>macOS 12 or later</span><em hidden>Looks like your computer</em></a>
+      <a href="https://github.com/OpeOginni/job-search-assistant/releases/latest" data-os="win"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="8" height="8"/><rect x="13" y="3" width="8" height="8"/><rect x="3" y="13" width="8" height="8"/><rect x="13" y="13" width="8" height="8"/></svg><b>Windows</b><span>Windows 10 or 11, 64-bit</span><em hidden>Looks like your computer</em></a>
+    </div>
+    <div class="need">
+      <div><b>Your computer will clutch its pearls.</b> The app isn't signed yet (that costs money), so Mac and Windows warn you. The <a href="https://github.com/OpeOginni/job-search-assistant/blob/main/docs/INSTALL.md">install guide</a> shows exactly what to click.</div>
+      <div><b>You'll also need</b> Google Chrome and one AI account: ChatGPT Plus or Pro, Claude Pro or Max with Claude Code, or an OpenCode or OpenRouter key.</div>
+    </div>
+  </div>
+</section>
+
+<section id="faq" class="wrap faq">
+  <h2>Questions you were too polite to ask.</h2>
+  <details open>
+    <summary>Why the asterisk?</summary>
+    <p>For a lot of us right now, j*b is the rudest word in the language. We censored it so you don't have to say it. Your files and folders say "Jb Assist", because Windows won't allow a * in a name.</p>
+    <button class="btn secondary say-it" id="sayit" type="button"><svg viewBox="0 0 24 24"><path d="M11 5 6 9H2v6h4l5 4V5zM15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14"/></svg>Say it out loud</button>
+  </details>
+  <details>
+    <summary>Is it really free?</summary>
+    <p>Yes. J*b Assist is free and open source under the MIT licence. The thinking runs on an AI account you bring, so you pay for that account the way you already do.</p>
+  </details>
+  <details>
+    <summary>Is it only for office j*bs?</summary>
+    <p>No. It reads any posting, for any line of work, in any country. Nurses, cleaners, drivers, chefs, teachers and analysts all welcome.</p>
+  </details>
+  <details>
+    <summary>Will it apply without asking me?</summary>
+    <p>No. It fills the form and shows you everything it put. Then you send it from Chrome, or tell the app to send it, one application at a time.</p>
+  </details>
+  <details>
+    <summary>Does it work with LinkedIn?</summary>
+    <p>It won't search LinkedIn or Indeed for you, because their terms forbid robots. It looks for the same j*b on the employer's own site instead. You can still paste any link, prepare your documents and apply yourself.</p>
+  </details>
+  <details>
+    <summary>Why does my computer say the app might be dangerous?</summary>
+    <p>Because it isn't signed yet, and signing costs money every year. The code is all public, so anyone can check it. The <a href="https://github.com/OpeOginni/job-search-assistant/blob/main/docs/INSTALL.md">install guide</a> walks you through the warning.</p>
+  </details>
+  <details>
+    <summary>What do I tell my family at dinner?</summary>
+    <p>That you're "exploring opportunities". Then open J*b Assist under the table.</p>
+  </details>
+</section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <p class="mark">J<i class="s">*</i>b Assist</p>
+    <div class="foot">
+      <span>No j*bs were harmed in the making of this website. Several were applied to.</span>
+      <nav aria-label="Links"><a href="https://github.com/OpeOginni/job-search-assistant">Source on GitHub</a><a href="https://github.com/OpeOginni/job-search-assistant/blob/main/docs/INSTALL.md">Install guide</a><a href="https://github.com/OpeOginni/job-search-assistant/blob/main/SECURITY.md">Security</a><a href="https://github.com/OpeOginni/job-search-assistant/blob/main/LICENSE">MIT licence</a></nav>
+    </div>
+  </div>
+</footer>
+
+<div class="jar" id="jar" role="status" aria-live="polite" title="Every j-word costs 50p"><svg viewBox="0 0 24 24"><path d="M7 3h10M8 3v3c-2 1-3 3-3 5v7a3 3 0 0 0 3 3h8a3 3 0 0 0 3-3v-7c0-2-1-4-3-5V3"/><path d="M5 13h14"/></svg><span>Swear jar: <b id="jarv">£0.00</b></span></div>
+<div class="flash" id="flash" aria-hidden="true">BLEEEEP</div>
+
+<script>
+{
+  const $ = (s) => document.querySelector(s)
+
+  // The swear jar: 50p for each time the word gets out, kept in this browser only.
+  let pence = 0
+  try { pence = Number(localStorage.getItem("jar")) || 0 } catch {}
+  const jar = $("#jar"), jarv = $("#jarv")
+  const show = () => { jarv.textContent = "£" + (pence / 100).toFixed(2) }
+  const pay = (p) => {
+    pence += p
+    show()
+    try { localStorage.setItem("jar", String(pence)) } catch {}
+    jar.classList.remove("bump"); void jar.offsetWidth; jar.classList.add("bump")
+  }
+  show()
+
+  // A censor's bleep: a 1 kHz tone, only ever after a click.
+  let audio
+  const beep = (ms) => {
+    try {
+      audio = audio || new (window.AudioContext || window.webkitAudioContext)()
+      const t = audio.currentTime, o = audio.createOscillator(), g = audio.createGain()
+      o.type = "sine"; o.frequency.value = 1000
+      g.gain.setValueAtTime(0.0001, t)
+      g.gain.exponentialRampToValueAtTime(0.12, t + 0.01)
+      g.gain.setValueAtTime(0.12, t + ms / 1000 - 0.03)
+      g.gain.exponentialRampToValueAtTime(0.0001, t + ms / 1000)
+      o.connect(g).connect(audio.destination)
+      o.start(t); o.stop(t + ms / 1000)
+    } catch {}
+  }
+
+  for (const b of document.querySelectorAll(".bleep")) {
+    let timer
+    b.addEventListener("click", () => {
+      b.classList.add("out"); beep(380); pay(50)
+      clearTimeout(timer); timer = setTimeout(() => b.classList.remove("out"), 1300)
+    })
+  }
+
+  const flash = $("#flash")
+  $("#sayit").addEventListener("click", () => {
+    flash.classList.remove("on"); void flash.offsetWidth; flash.classList.add("on")
+    beep(800); pay(100)
+  })
+
+  // Lines the AI would love to add, and the claim check takes out.
+  const fibs = [
+    "Led a team of 40 analysts at a global bank.",
+    "Fluent in seven languages, including Klingon.",
+    "Increased revenue by 300% in my first week.",
+    "Personally thanked by the Prime Minister.",
+    "Ten years of experience with a tool released last year.",
+  ]
+  let n = 0
+  const lines = $("#lines")
+  $("#embellish").addEventListener("click", () => {
+    const li = document.createElement("li")
+    li.className = "fake pop"
+    li.innerHTML = '<svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg><span></span><em>Taken out: not in your CV</em>'
+    li.querySelector("span").textContent = fibs[n++ % fibs.length]
+    lines.appendChild(li)
+    setTimeout(() => li.classList.add("caught"), 700)
+    const fakes = lines.querySelectorAll(".fake")
+    if (fakes.length > 2) fakes[0].remove()
+  })
+
+  // Point at the download that fits this computer.
+  const ua = navigator.userAgent
+  const os = /Windows/.test(ua) ? "win" : /Mac/.test(ua) ? "mac" : null
+  if (os) {
+    const card = document.querySelector(`#dl a[data-os="${os}"]`)
+    card.classList.add("me")
+    card.querySelector("em").hidden = false
+    $("#cta span").textContent = os === "win" ? "Download for Windows" : "Download for Mac"
+  }
+}
+</script>
+</body>
+</html>
