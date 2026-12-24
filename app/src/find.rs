@@ -89,16 +89,19 @@ pub fn site_of(url: &str) -> Option<&'static (&'static str, &'static str, &'stat
         .host_str()?
         .trim_end_matches('.')
         .to_ascii_lowercase();
-    if matches!(host.as_str(), "lnkd.in" | "licdn.com")
-        || host.ends_with(".lnkd.in")
-        || host.ends_with(".licdn.com")
-    {
-        return SITES.iter().find(|(id, _, _)| *id == "linkedin");
-    }
-    SITES.iter().find(|(id, _, h)| {
-        host == *h
-            || (host.ends_with(&format!(".{h}")) && (*id != "google" || host == "www.google.com"))
-    })
+    let linkedin = ["linkedin.com", "lnkd.in", "licdn.com"]
+        .iter()
+        .any(|h| host == *h || host.ends_with(&format!(".{h}")));
+    // Indeed on any country's host (uk.indeed.com, indeed.co.uk, indeed.de) and Google on any
+    // google.<tld>, as the browser gate leaves them closed.
+    let site = crate::logo::registrable_domain(&host);
+    let id = match site.split('.').next() {
+        _ if linkedin => "linkedin",
+        Some("indeed") => "indeed",
+        Some("google") if host == site || host == format!("www.{site}") => "google",
+        _ => return None,
+    };
+    SITES.iter().find(|(s, _, _)| *s == id)
 }
 
 /// The id in [`SITES`] of a site given by id, host or link.
@@ -2185,14 +2188,35 @@ mod tests {
             "lnkd.in",
             "indeed",
             "uk.indeed.com",
+            "https://de.indeed.com/jobs?q=pflege",
+            "https://www.indeed.co.uk/jobs",
+            "indeed.de",
+            "https://www.indeed.com.au/jobs",
         ] {
             assert!(only_when_asked(site) && needs_source(site), "{site}");
+            let link = match site.contains("://") {
+                true => site.to_owned(),
+                false => format!("https://{site}"),
+            };
+            assert!(!watchable(&link), "{site}");
+        }
+        for site in [
+            "https://www.google.co.uk/search?q=nurse+jobs",
+            "https://google.de/search?q=x",
+            "https://www.google.com.ng/search?q=y",
+        ] {
+            assert!(
+                only_when_asked(site) && !needs_source(site) && !watchable(site),
+                "{site}"
+            );
         }
         for site in [
             "notlinkedin.com",
             "https://x.test/linkedin.com",
             "https://careers.google.com/jobs/123",
             "reed.co.uk",
+            "notindeed.com",
+            "https://indeedjobs.example/x",
         ] {
             assert!(!only_when_asked(site), "{site}");
         }
