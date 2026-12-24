@@ -48,8 +48,9 @@ step 1 says so.
 6. Fill `gaps` with at most four questions the person could answer to change this score. A gap
    is a `critical` or `high` requirement that names something concrete (a tool, a method, a kind
    of work, a setting, a qualification) and is `missing` or thinly `partial`. Leave out what the CV already
-   answers and general qualities. Each question has the form
-   "Have you worked with X, or done anything close to it?", with X in the posting's words.
+   answers and general qualities. Each question has the form "Do you hold X?" for a licence,
+   registration or permit, and "Have you worked with X, or done anything close to it?" for
+   anything else, with X in the posting's words.
 7. Set `logo_url` so the app can show the company's mark beside the job: when you know the
    employer's official website domain (such as `moniepoint.com` or `oxfam.org.uk`),
    `https://www.google.com/s2/favicons?domain=<domain>&sz=128`; otherwise `null`. Never guess a

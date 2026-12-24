@@ -5,7 +5,9 @@ description: How a CV or letter written in the person's name must read. Loaded w
 
 # Write like the person
 
-Adapted from the owner's `unslop` skill, blader/humanizer (MIT) and career-ops `_writing.md` (MIT).
+Write the way a person writes, without the marks of machine text: dashes as punctuation, filler,
+hype words and chat-assistant phrases. Adapted from blader/humanizer (MIT) and career-ops
+`_writing.md` (MIT).
 
 ## The voice reference
 
@@ -32,12 +34,18 @@ strength: "helped" stays "helped", "ran" stays "ran", "used" stays "used". Each 
   Quotes are straight.
 - Every placeholder such as "[Company Name]" is filled or removed. Brackets the person wrote
   themselves, such as "BSc Nursing [Adult]", stay.
-- Leave these out unless the person uses them: passionate, results-driven, results-oriented,
-  proven track record, team player, detail-oriented, dynamic, hard-working, spearheaded, leveraged,
-  utilized, facilitated, orchestrated, championed, synergy, robust, seamless, cutting-edge,
-  innovative, holistic, best practices, demonstrated ability, pivotal, crucial, key player,
-  instrumental, delve, foster, enhance, showcase, landscape, testament, underscore, vibrant,
-  stakeholder alignment, data-driven, actionable insights, move the needle, fast-paced.
+- Leave these out, in any form, unless the person uses them: passionate, results-driven,
+  results-oriented, track record, team player, detail-oriented, dynamic, hard-working,
+  self-starter, go-getter, spearheaded, facilitated, orchestrated, championed, synergy, robust,
+  seamless, cutting-edge, state-of-the-art, world-class, game-changer, innovative, holistic,
+  best practices, demonstrated ability, significant impact, measurable impact, pivotal, crucial,
+  key player, instrumental, delve, foster, enhance, showcase, landscape, tapestry, testament,
+  underscore, vibrant, thrive, unwavering, meticulous, think outside the box, it is important to
+  note, stakeholder alignment, data-driven, actionable insights, move the needle, fast-paced.
+- Write "use" for utilize, utilise and leverage, "to" for "in order to", "also" for
+  "additionally", "is" for "serves as" and "stands as", and "has" for "boasts".
+- No chat-assistant words: "I hope this helps", "let me know if", "here is your", "here is the
+  revised", "great question", "happy to help", "Certainly!", "Absolutely!", "as an AI".
 
 ## CV lines
 
@@ -63,6 +71,9 @@ strength: "helped" stays "helped", "ran" stays "ran", "used" stays "used". Each 
 - Sentences vary in length the way the person's own do. Lists of exactly three made for rhythm
   become the one or two items that matter.
 - The last sentence says one plain thing about what happens next.
-- Leave these out: "I bring", "In my role as", "I would welcome the opportunity", "I am writing to", "I am excited", "I am thrilled", "I am pleased", "I believe I
-  would be a great fit", "perfect fit", "unique opportunity", "not just X but Y", a trailing
-  "-ing" phrase that adds no fact, "Thank you for your time and consideration".
+- A sentence never opens with a label such as "Skills:".
+- Leave these out: "I bring", "In my role as", "I would welcome the opportunity", "I am writing
+  to", "I am excited", "I am thrilled", "I am pleased", "I am confident that my skills", "great
+  fit", "perfect fit", "ideal candidate", "unique opportunity", "Please find attached", "not just
+  X but Y", a trailing "-ing" phrase that adds no fact, "Thank you for your time and
+  consideration", "Thank you for considering my application".

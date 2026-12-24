@@ -26,12 +26,17 @@ The task gives the application address. Read `cv.md`, `profile.json`, `answers.j
 3. **Questions only the person may answer.** Legal questions, work permit, visa or sponsorship,
    salary, relocation, notice period, demographic and self-identification questions (gender,
    ethnicity, disability, veteran status), background checks, and consent. Use a saved answer from
-   `answers.json` when one answers that exact question. Ask the rest together in one call to the
-   question tool, each with the form's own options as suggestions, and fill what the person says.
-   A question whose honest answer may screen them out (minimum years, a degree, a work permit) gets
-   one plain sentence saying so in its description.
+   `answers.json` when one answers that exact question. A saved salary, notice period, start date,
+   relocation or work-permit answer counts only for the same country, currency and level: when its
+   question or the job it was given for (`jobs/<job_id>/job.json`) is in another country, another
+   currency or at another level, ask again. Ask the rest together in one call to the question
+   tool: each `question` is the form's question in full, `header` is a heading of 2 to 4 words,
+   and the form's own options are the `options`. Fill what the person says. A question whose
+   honest answer may screen them out (minimum years, a degree, a work permit) gets one plain
+   sentence saying so inside its `question`, never as a question or option of its own.
 4. **Fill every other field** from the files, one source per value:
-   - name, email, phone, address, links: `profile.json`, then the contact line of `cv.md`;
+   - name, email, phone, address, links: the `name` and `contact` of `jobs/<id>/cv.json`, or the
+     contact lines at the top of `cv.md`, cited as `cv:<line>`;
    - employers, titles, dates, descriptions, education, skills: `jobs/<id>/cv.json`, which cites
      its `cv.md` lines; `cv.md` only for a whole section `cv.json` leaves out;
    - questions about the person's experience: a saved answer, else the cited CV lines, reworded
@@ -60,7 +65,7 @@ The task gives the application address. Read `cv.md`, `profile.json`, `answers.j
 ### Sign in or create an account
 
 Some application sites (Workday, Taleo, iCIMS, SuccessFactors and others) want an account before
-the form. Use the person's email from `profile.json` as the username.
+the form. Use the person's email from the contact lines of `cv.md` as the username.
 
 - **Passwords only through `site_password`.** Call it with the tab and the password field's ref,
   once per password field, including "confirm password". It fills the person's saved password for
@@ -70,7 +75,7 @@ the form. Use the person's email from `profile.json` as the username.
 - **Sign in** when the page has a sign-in form: fill the email, call `site_password` without a
   username, and click the sign-in button. When it says no login is saved, look for the page's
   "Create account" link and go on as below.
-- **Create an account** when there is none: fill the email and any name fields from `profile.json`,
+- **Create an account** when there is none: fill the email and any name fields from `cv.md`,
   call `site_password` with `username` set to the email you filled, and again for the confirm
   field. Then click "Create account" (or "Register", "Sign up").
 - **A popup over the page**: after a sign-in or a new account, the person's password manager may offer
@@ -82,8 +87,11 @@ the form. Use the person's email from `profile.json` as the username.
   and a site that says the email already has an account (they sign in themselves). Say exactly
   what to do, such as "Open the email from Acme, click its link, then click Continue here."
   When it returns, take a snapshot and carry on.
-- The sign-in of a job board (Indeed, LinkedIn, Glassdoor) or of Google or Microsoft is the person's:
-  hand it over at once with "Sign in to Indeed here, then click Continue and I will fill in the form."
+- **A job board, Google or Microsoft sign-in is always the person's.** Never click "Apply with
+  LinkedIn", "Apply with Indeed", "Sign in with Google" or the like, and never fill a form on
+  LinkedIn, Indeed or another job board. Fill the employer's own form by hand. When such a sign-in
+  is the only way to the form, hand the tab over at once with "Sign in with Google here, then click
+  Continue and I will fill in the form."
 - An account you make is listed for the person under **Job site logins** in the app; it is not
   something left for them.
 
