@@ -82,7 +82,19 @@ fn board(ats: &str, region: &str, board: &str, name: &str) -> Board {
 }
 
 fn normalise(name: &str) -> String {
-    let folded = fold(name);
+    // Initials written with dots are one word: "S.A." is "sa", "L.L.C." is "llc".
+    let folded: String = fold(name)
+        .split_whitespace()
+        .map(|w| {
+            let letters: Vec<&str> = w.split('.').filter(|l| !l.is_empty()).collect();
+            if letters.len() > 1 && letters.iter().all(|l| l.chars().count() == 1) {
+                letters.concat()
+            } else {
+                w.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
     let mut words: Vec<&str> = folded
         .split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())
@@ -133,6 +145,13 @@ mod tests {
         assert_eq!(normalise("Co"), "co");
         assert_eq!(normalise("Nestlé Group"), "nestle");
         assert_eq!(normalise("Booking.com"), "booking");
+        assert_eq!(normalise("Acme S.A."), "acme");
+        assert_eq!(normalise("Acme L.L.C."), "acme");
+        assert_eq!(normalise("Acme, S.p.A."), "acme");
+        assert_eq!(normalise("Acme B.V."), "acme");
+        assert_eq!(normalise("Acme S.A.S"), "acme");
+        assert_eq!(normalise("J.P. Morgan"), "jp morgan");
+        assert_eq!(normalise("A.B.C."), "abc");
     }
 
     #[test]

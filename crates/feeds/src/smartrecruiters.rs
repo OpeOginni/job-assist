@@ -23,18 +23,24 @@ pub fn board(board: &Board) -> Result<Vec<Posting>, String> {
             page * PAGE
         );
         let json = http::get_json(&url, http::BOARD_GONE)?;
-        // Count what the page held, not what was kept: a skipped entry does not end the board.
-        let held = json
-            .get("content")
-            .and_then(Value::as_array)
-            .map_or(0, Vec::len);
-        let total = json.get("totalFound").and_then(Value::as_u64).unwrap_or(0) as usize;
         all.extend(parse_board(&json, board));
-        if held < PAGE || (page + 1) * PAGE >= total {
+        if last_page(&json, page) {
             break;
         }
     }
     Ok(all)
+}
+
+/// Whether page `page` (from 0) is the board's last: it held less than a full page, or the
+/// postings so far reach `totalFound` when the feed gives it.
+fn last_page(json: &Value, page: usize) -> bool {
+    // Count what the page held, not what was kept: a skipped entry does not end the board.
+    let held = json
+        .get("content")
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len);
+    let total = json.get("totalFound").and_then(Value::as_u64);
+    held < PAGE || total.is_some_and(|t| ((page + 1) * PAGE) as u64 >= t)
 }
 
 pub fn one(board: &Board, id: &str) -> Result<Posting, String> {
@@ -137,4 +143,32 @@ pub fn job_ref(host: &str, path: &[&str]) -> Option<JobRef> {
             region: None,
             id: digits,
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn page(held: usize, total: Option<u64>) -> Value {
+        let mut json = serde_json::json!({ "content": vec![serde_json::json!({}); held] });
+        if let Some(t) = total {
+            json["totalFound"] = t.into();
+        }
+        json
+    }
+
+    #[test]
+    fn paging_stops_at_the_total_or_a_short_page() {
+        // No total: a full page means there may be more.
+        assert!(!last_page(&page(PAGE, None), 0));
+        assert!(!last_page(&page(PAGE, None), 3));
+        assert!(last_page(&page(PAGE - 1, None), 3));
+        assert!(last_page(&page(0, None), 0));
+        // A total ends the board when the pages so far reach it.
+        assert!(!last_page(&page(PAGE, Some(250)), 0));
+        assert!(!last_page(&page(PAGE, Some(250)), 1));
+        assert!(last_page(&page(PAGE, Some(200)), 1));
+        assert!(last_page(&page(PAGE, Some(0)), 0));
+        assert!(last_page(&page(PAGE - 1, Some(1000)), 0));
+    }
 }
