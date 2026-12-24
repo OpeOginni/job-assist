@@ -1,6 +1,6 @@
 //! First run: one question a screen. Connect an AI account, add the CV, then the person lands on
 //! Jobs. The browser extension is asked for later, when a job site search or a form first needs
-//! it.
+//! it. Profile > Settings opens the account step again to add another account.
 
 use rune::{Align, El, Tx, col, el, row, text};
 
@@ -8,7 +8,7 @@ use super::icons;
 use super::look::{self, Brand, Look, On, Tone, space, ty};
 use crate::browse::BrowseStatus;
 use crate::opencode::{self, Connect, PROVIDERS};
-use crate::state::{self, Phase, SignIn, State};
+use crate::state::{self, Phase, ProfileTab, Screen, SignIn, State};
 
 /// The width of a step's buttons and words.
 const STEP_W: f32 = 400.0;
@@ -40,6 +40,16 @@ pub fn page(s: &State, t: &Look) -> El {
                 "Every job is compared with it, and the assistant only says what your CV backs up.",
             ),
             cv(s, t),
+        )
+    } else if adding_account(s) {
+        // Not one of the first-run steps: no progress bars.
+        (
+            0,
+            Some("Add an AI account"),
+            Some(
+                "Your browser opens so you can sign in. You can switch between your accounts in Settings.",
+            ),
+            add_account(s, t),
         )
     } else {
         (3, Some("You're all set"), None, done(s, t))
@@ -82,6 +92,35 @@ pub fn page(s: &State, t: &Look) -> El {
         ))
 }
 
+/// Setup was opened from Profile > Settings, which stays under it, by someone who has an account
+/// and a CV: only the account step shows, with a way back.
+fn adding_account(s: &State) -> bool {
+    s.screen == Screen::Profile && s.profile_tab == ProfileTab::Accounts
+}
+
+/// Adding another account: the first step's choices, what is connected now, and the way back.
+fn add_account(s: &State, t: &Look) -> El {
+    col()
+        .w_full()
+        .items_center()
+        .gap(space::L)
+        .child(sign_in(s, t))
+        .child(look::with_icon(
+            &icons::CIRCLE_CHECK,
+            format!("Connected now: {}", account_names(s)),
+            ty::META,
+            t.c.ink_2,
+            t.c.good.fg,
+        ))
+        .child(
+            look::secondary("Back to settings", On::Canvas)
+                .build(t)
+                .key("back-to-settings")
+                .self_center()
+                .on_press(|s: &mut State| s.setup_open = false),
+        )
+}
+
 /// A CV is saved and not being changed. Other changes on the Profile can wait unsaved: they used to
 /// keep someone who came back to connect an account on the CV step.
 fn cv_done(s: &State) -> bool {
@@ -116,7 +155,7 @@ fn problem(words: &str, t: &Look) -> El {
 
 fn sign_in(s: &State, t: &Look) -> El {
     match &s.phase {
-        Phase::Ready => connect(s, true, t),
+        Phase::Ready => connect(s, t),
         _ => row().w_full().justify_center().child(look::status(
             Tone::Quiet,
             true,
@@ -148,7 +187,7 @@ fn done(s: &State, t: &Look) -> El {
         .w_full()
         .items_center()
         .gap(space::S)
-        .child(have(format!("Connected to {}", connected_names(s))))
+        .child(have(format!("Connected to {}", account_names(s))))
         .child(have(format!("CV saved for {first}")))
         .child(
             look::primary("Start finding jobs")
@@ -215,8 +254,11 @@ fn cv(s: &State, t: &Look) -> El {
         );
     if !paste {
         return step.child(
-            quiet("Paste the text instead", t)
+            look::secondary("Paste the text instead", On::Canvas)
+                .icon(&icons::PENCIL)
+                .build(t)
                 .key("paste-cv")
+                .self_center()
                 .on_press(|s: &mut State| s.cv_paste = true),
         );
     }
@@ -241,40 +283,34 @@ fn cv(s: &State, t: &Look) -> El {
     })
 }
 
-/// A quiet way out of a step's main choice: words that fill in on hover.
-fn quiet(label: &str, t: &Look) -> El {
-    let c = &t.c;
-    row()
-        .role("button")
-        .label(label.to_owned())
-        .focusable(true)
-        .focus_ring(2.0, 0.0, c.accent)
-        .self_center()
-        .h(look::CONTROL_H)
-        .px(space::M)
-        .center_y()
-        .radius(look::radius::CONTROL)
-        .fill(c.well.alpha(0.0))
-        .hover_fill(c.well)
-        .press_fill(c.well_press)
-        .child(look::line(label.to_owned(), ty::LABEL, c.ink_2))
-}
-
-/// The connected accounts' names, in the app's order: "ChatGPT, OpenRouter, OpenCode".
-fn connected_names(s: &State) -> String {
+/// The accounts connected, in the app's order: "ChatGPT (2 accounts), OpenRouter".
+fn account_names(s: &State) -> String {
     opencode::connected_accounts(&s.connected)
         .into_iter()
-        .map(|(_, name)| name)
+        .map(
+            |(id, name)| match s.accounts.iter().filter(|a| a.provider == id).count() {
+                n @ 2.. => format!("{name} ({n} accounts)"),
+                _ => name.to_owned(),
+            },
+        )
         .collect::<Vec<_>>()
         .join(", ")
 }
 
-/// Connect an AI account: "Continue with ChatGPT" first, and the accounts that take a pasted key
-/// behind a quieter "Use something else". `large` stacks big buttons for the first-run step;
-/// Profile sets them side by side. Providers
-/// already signed in to are left out (Profile adds another account of its own); another key adds
-/// another account.
-pub fn connect(s: &State, large: bool, t: &Look) -> El {
+/// What a browser sign-in needs, said under the buttons.
+fn plan_note(provider: &str) -> Option<&'static str> {
+    match provider {
+        "openai" => Some("ChatGPT needs a paid plan, such as Plus or Pro."),
+        "claude-agent" => Some("Claude needs a Pro or Max plan and the Claude Code app."),
+        _ => None,
+    }
+}
+
+/// Connect an AI account: a big button for each account signed in to in the browser, and the
+/// accounts that take a pasted key behind "Use something else". An account signed in to already
+/// is offered again as another account, after the ones not connected yet; Claude, which runs on
+/// the one Claude Code app, is not. Another key adds another account.
+fn connect(s: &State, t: &Look) -> El {
     let waiting = match &s.sign_in {
         SignIn::Waiting { provider, code } => Some((*provider, code.as_deref())),
         _ => None,
@@ -285,38 +321,54 @@ pub fn connect(s: &State, large: bool, t: &Look) -> El {
             Some(Connect::OAuth { .. } | Connect::ClaudeCode)
         )
     };
+    let connected = |id: &str| s.connected.iter().any(|c| c == id);
 
     // Sign in in the browser: the first one offered is the step's primary button.
-    let oauth_providers: Vec<_> = PROVIDERS
+    let mut offered: Vec<_> = PROVIDERS
         .iter()
-        .filter(|p| browser_signin(p.id) && !s.connected.iter().any(|c| c == p.id))
+        .filter(|p| match p.connect {
+            Connect::OAuth { .. } => true,
+            Connect::ClaudeCode => !connected(p.id),
+            Connect::Key => false,
+        })
         .collect();
-    let has_oauth = !oauth_providers.is_empty();
+    offered.sort_by_key(|p| connected(p.id));
+    let has_oauth = !offered.is_empty();
     let oauth = has_oauth.then(|| {
-        let mut r = if large {
-            col().w_full().gap(space::S + 2.0)
-        } else {
-            row().w_full().gap(space::S).center_y().flex_wrap()
-        };
-        for (i, p) in oauth_providers.into_iter().enumerate() {
-            let label = format!("Continue with {}", p.name);
-            let button = match (i, large) {
-                (0, true) => look::primary(label).large(),
-                // Beside an account that works, another is only an option.
-                (0, false) if s.connected.is_empty() => look::primary(label),
-                (_, true) => look::secondary(label, On::Canvas).large(),
-                (_, false) => look::secondary(label, On::Sheet),
+        let buttons = offered.iter().enumerate().map(|(i, p)| {
+            let label = if connected(p.id) {
+                format!("Add another {} account", p.name)
+            } else {
+                format!("Continue with {}", p.name)
+            };
+            let button = match i {
+                0 => look::primary(label),
+                _ => look::secondary(label, On::Canvas),
             };
             let id = p.id;
-            let button = button.icon(look::provider_icon(id));
             let busy = waiting.is_some_and(|(w, _)| w == id);
-            let button = button.busy(busy).disabled(waiting.is_some() && !busy).build(t).key(format!("connect-{id}"));
-            r = r.child(if waiting.is_some() { button } else { button.on_press(move |s: &mut State| state::connect_oauth(s, id)) });
-        }
-        col().w_full().gap(space::S).child(r).child({
-            let needs = look::hint("Works with paid plans such as Plus, Pro or Max. Claude also needs the Claude Code app.", t);
-            if large { needs.align(Align::Center).mt(space::XS) } else { needs }
-        })
+            let button = button
+                .large()
+                .icon(look::provider_icon(id))
+                .busy(busy)
+                .disabled(waiting.is_some() && !busy)
+                .build(t)
+                .key(format!("connect-{id}"));
+            match waiting {
+                Some(_) => button,
+                None => button.on_press(move |s: &mut State| state::connect_oauth(s, id)),
+            }
+        });
+        let plans: Vec<&str> = offered.iter().filter_map(|p| plan_note(p.id)).collect();
+        col()
+            .w_full()
+            .gap(space::S + 2.0)
+            .children(buttons)
+            .children((!plans.is_empty()).then(|| {
+                look::hint(plans.join(" "), t)
+                    .align(Align::Center)
+                    .mt(space::XS)
+            }))
     });
     let browser = waiting.filter(|(p, _)| browser_signin(p)).map(|(p, code)| {
         col()
@@ -325,19 +377,20 @@ pub fn connect(s: &State, large: bool, t: &Look) -> El {
             .child(look::hint(
                 if p == "claude-agent" {
                     "Connecting to Claude Code. If your browser opens, sign in to Claude there, then come back."
-                } else if s.connected.iter().any(|c| c == p) {
+                } else if connected(p) {
                     "In the browser, sign in with the other account (sign out of the first one there if it skips straight through), then come back."
                 } else {
                     "Finish signing in in the browser, then come back."
                 },
                 t,
             )
-            .align(if large { Align::Center } else { Align::Start }))
+            .align(Align::Center))
             .children(code.map(|code| {
                 let code = code.strip_prefix("Enter code:").map_or(code, str::trim);
                 row()
                     .gap(space::S)
                     .center_y()
+                    .self_center()
                     .child(look::meta("If the page asks for a code:", t).w_fit())
                     .child(
                         text(code.to_owned())
@@ -348,31 +401,21 @@ pub fn connect(s: &State, large: bool, t: &Look) -> El {
             }))
     });
 
-    // Or paste a key: shown at once when there is no sign-in left to offer.
+    // Or paste a key: shown at once when there is no sign-in to offer.
     let saving = waiting.is_some_and(|(p, _)| !browser_signin(p));
     let open = s.other_accounts || !has_oauth || saving;
     let toggle = has_oauth.then(|| {
-        let b = if large {
-            quiet(
-                if open {
-                    "Hide the other accounts"
-                } else {
-                    "Use something else"
-                },
-                t,
-            )
-        } else {
-            look::secondary("Other AI accounts", On::Sheet)
-                .icon(&icons::KEY_ROUND)
-                .icon_end(if open {
-                    &icons::CHEVRON_UP
-                } else {
-                    &icons::CHEVRON_DOWN
-                })
-                .small()
-                .build(t)
-        };
-        b.key("other-accounts")
+        look::secondary("Use something else", On::Canvas)
+            .icon(&icons::KEY_ROUND)
+            .icon_end(if open {
+                &icons::CHEVRON_UP
+            } else {
+                &icons::CHEVRON_DOWN
+            })
+            .build(t)
+            .key("other-accounts")
+            .expanded(open)
+            .self_center()
             .on_press(move |s: &mut State| s.other_accounts = !open)
     });
 
@@ -401,7 +444,7 @@ fn key_accounts(s: &State, idle: bool, saving: bool, t: &Look) -> El {
         }));
     let name = opencode::key_account_name(s.key_provider);
     let can = idle && !s.api_key.text.trim().is_empty();
-    let save = look::secondary(if saving { "Connecting" } else { "Connect" }, On::Sheet)
+    let save = look::secondary(if saving { "Connecting" } else { "Connect" }, On::Canvas)
         .busy(saving)
         .disabled(!can && !saving)
         .build(t)
@@ -415,7 +458,7 @@ fn key_accounts(s: &State, idle: bool, saving: bool, t: &Look) -> El {
         &s.api_key,
         format!("{name} key"),
         format!("Paste your {name} key"),
-        On::Sheet,
+        On::Canvas,
     )
     .leading(&icons::KEY_ROUND)
     .secure()

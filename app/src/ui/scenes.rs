@@ -62,6 +62,104 @@ pub const SCENES: &[Scene] = &[
         ];
         s.key_provider = "opencode";
     }),
+    // "Add an AI account" on Profile > Settings: the first-run account step alone.
+    ("profile-x-add-account", |s| {
+        base(s);
+        s.screen = Screen::Profile;
+        s.profile_tab = ProfileTab::Accounts;
+        s.connected = vec!["openai".into(), "openrouter".into()];
+        s.accounts = vec![
+            account("cred_1", "openai", false),
+            account("cred_2", "openai", true),
+            account("cred_3", "openrouter", true),
+        ];
+        s.setup_open = true;
+    }),
+    ("profile-x-add-account-waiting", |s| {
+        base(s);
+        s.screen = Screen::Profile;
+        s.profile_tab = ProfileTab::Accounts;
+        s.accounts = vec![account("cred_1", "openai", true)];
+        s.sign_in = SignIn::Waiting {
+            provider: "openai",
+            code: Some("Enter code: QX4M-82TD".into()),
+        };
+        s.setup_open = true;
+    }),
+    ("profile-x-login-menu", |s| {
+        base(s);
+        s.screen = Screen::Profile;
+        s.profile_tab = ProfileTab::Accounts;
+        s.logins = Some(Logins::unopened(&s.paths));
+        s.login_list = vec![
+            Login {
+                id: "e8e1".into(),
+                company: "Acme Analytics".into(),
+                site: "acme.wd3.myworkdayjobs.com".into(),
+                username: "amara.okafor@example.com".into(),
+            },
+            Login {
+                id: "b20c".into(),
+                company: String::new(),
+                site: "uk.indeed.com".into(),
+                username: "amara.okafor@example.com".into(),
+            },
+        ];
+        s.login_shown = Some(("e8e1".into(), "plum-Ferry-41-quiet".into()));
+        s.status_menu = Some("login:e8e1".into());
+    }),
+    ("profile-x-cv-editing", |s| {
+        base(s);
+        s.screen = Screen::Profile;
+        s.cv_paste = true;
+    }),
+    ("profile-x-cv-changed", |s| {
+        base(s);
+        s.screen = Screen::Profile;
+        s.cv_paste = true;
+        s.cv = TextEdit::new(format!("{CV}\nFirst Aid at Work certificate (2024)"));
+    }),
+    // Where each application stands, from its row: every date's meaning, and the Update menu.
+    ("apps-update-menu", |s| {
+        base(s);
+        with_jobs(s);
+        s.jobs[1].0.status = Status::Ready;
+        s.jobs[2].0.status = Status::Interview;
+        let mut recent = job(
+            "s2",
+            "Data Analyst",
+            "Flutterwave",
+            "Lagos",
+            "applied",
+            "https://flutterwave.com/careers/7",
+        );
+        recent.history[0].date = crate::store::today();
+        s.jobs.push((recent, None));
+        s.jobs.push((
+            job(
+                "s1",
+                "Junior BI Analyst",
+                "Paystack",
+                "Lagos",
+                "sent",
+                "https://paystack.com/careers/1",
+            ),
+            None,
+        ));
+        s.jobs.push((
+            job(
+                "r1",
+                "Insights Analyst",
+                "Kuda",
+                "Remote",
+                "rejected",
+                "https://kuda.com/careers/2",
+            ),
+            None,
+        ));
+        s.screen = Screen::Applications;
+        s.status_menu = Some("update:s1".into());
+    }),
     ("setup-done", |s| {
         base(s);
         s.setup_open = true;
