@@ -1,17 +1,25 @@
 //! Applications: the jobs the person is applying to (CV and letter ready, or later), grouped by
 //! where each stands, and a search through everything the app keeps about every job.
 
-use rune::{El, Tx, col, row, text};
+use chrono::NaiveDate;
+use rune::{Align, El, Side, Tx, col, row, text};
 
 use super::icons;
 use super::jobs::{busy, job_name, standing};
 use super::look::{self, Look, On, READ_W, space, ty};
 use super::notices;
 use crate::state::{self, Screen, State};
-use crate::store::{Job, Score, SearchHit, Status};
+use crate::store::{self, Job, Score, SearchHit, Status};
 
 /// The first group: filled forms to review, and any job with a question waiting.
 const NEEDS_YOU: &str = "Needs you";
+
+/// After this many days a sent application with no news says "no reply yet".
+const NO_REPLY_DAYS: i64 = 14;
+
+/// `status_menu` holds a row's open "Update" menu as this and the job's id, apart from the job's
+/// own status choices on the Jobs screen.
+const UPDATE_MENU: &str = "update:";
 
 /// The groups, in the order an application moves through them. Only jobs with one of these
 /// statuses are applications; the rest stay in Jobs.
@@ -66,6 +74,7 @@ pub fn page(s: &State, t: &Look) -> El {
             look::top_bar("applications-top", t).child(look::bar_column().child(search_box(s, t))),
         )
         .child(look::scroll_area("applications-scroll", content, t))
+        .children(update_menu(s, t))
 }
 
 type Entry<'a> = (&'a Job, Option<&'a Score>);
@@ -96,12 +105,17 @@ fn flush() -> El {
     col().mx(-space::M)
 }
 
+/// The hairline between two [`flush`] rows, as wide as their words.
+fn between(t: &Look) -> El {
+    col().w_full().px(space::M).child(look::rule(t))
+}
+
 /// A group: its title and count, then plain rows on the paper with hairlines between them.
 fn group(title: &str, jobs: &[Entry], s: &State, t: &Look) -> El {
     let mut rows = flush();
     for (i, (job, score)) in jobs.iter().enumerate() {
         if i > 0 {
-            rows = rows.child(look::rule(t).mx(space::M));
+            rows = rows.child(between(t));
         }
         rows = rows.child(entry(job, *score, s, t));
     }
@@ -132,17 +146,14 @@ fn group(title: &str, jobs: &[Entry], s: &State, t: &Look) -> El {
 fn entry(job: &Job, score: Option<&Score>, s: &State, t: &Look) -> El {
     let id = job.id.clone();
     let (tone, i, words) = standing(s, job, score);
-    let last = job
-        .history
-        .last()
-        .map(|h| look::short_date(&h.date))
-        .or_else(|| (!job.added.is_empty()).then(|| look::short_date(&job.added)));
     let meta = look::dotted([job.company.clone(), job.location.clone()]);
+    let running = s.run_for(&job.id).is_some();
     // The group already says where it stands: only what the group doesn't say goes on the right.
-    let end = if s.needs_person(job) || s.run_for(&job.id).is_some() {
+    let end = if s.needs_person(job) || running {
         look::status(tone, busy(s, job), i, &words, t)
     } else {
-        look::line(last.unwrap_or_default(), ty::META, t.c.hint)
+        let today = NaiveDate::parse_from_str(&store::today(), "%Y-%m-%d").ok();
+        look::line(when(job, today), ty::META, t.c.hint)
     };
     let employer = if job.company.is_empty() {
         job_name(job)
@@ -168,7 +179,87 @@ fn entry(job: &Job, score: Option<&Score>, s: &State, t: &Look) -> El {
                 .children((!meta.is_empty()).then(|| look::line(meta, ty::META, t.c.ink_2))),
         )
         .child(end.max_w(220.0))
+        // Not while the assistant works on it: what it is doing decides where it stands.
+        .children((!running).then(|| update_button(job, s, t)))
         .on_press(move |s: &mut State| s.open_job(&id))
+}
+
+/// What a row's date means: "Sent 7 Dec", with "no reply yet" once a sent application has waited
+/// about two weeks.
+fn when(job: &Job, today: Option<NaiveDate>) -> String {
+    // The day it moved to where it stands, else its last change, else the day it was added.
+    let date = job
+        .history
+        .iter()
+        .rev()
+        .find(|h| h.status == job.status.as_str())
+        .or(job.history.last())
+        .map_or(job.added.as_str(), |h| h.date.as_str());
+    let date = date.get(..10).unwrap_or(date);
+    if date.is_empty() {
+        return String::new();
+    }
+    let what = match job.status {
+        Status::Ready => "Ready",
+        Status::Filled => "Filled",
+        Status::Sent | Status::Applied => "Sent",
+        Status::Interview | Status::Offer | Status::Rejected => "Heard back",
+        Status::NotForMe => "Set aside",
+        _ => "Added",
+    };
+    let waited = NaiveDate::parse_from_str(date, "%Y-%m-%d")
+        .ok()
+        .zip(today)
+        .map_or(0, |(day, today)| (today - day).num_days());
+    let day = look::short_date(date);
+    match job.status {
+        Status::Sent | Status::Applied if waited >= NO_REPLY_DAYS => {
+            format!("{what} {day} · no reply yet")
+        }
+        _ => format!("{what} {day}"),
+    }
+}
+
+/// A quiet "Update" on a row, for a reply that came: it opens [`update_menu`].
+fn update_button(job: &Job, s: &State, t: &Look) -> El {
+    let menu = format!("{UPDATE_MENU}{}", job.id);
+    let open = s.status_menu.as_deref() == Some(menu.as_str());
+    look::secondary("Update", On::Canvas)
+        .icon_end(&icons::CHEVRON_DOWN)
+        .small()
+        .build(t)
+        .key(format!("update-{}", job.id))
+        .self_center()
+        .label(format!("Update where {} stands", job_name(job)))
+        .expanded(open)
+        .on_press(move |s: &mut State| s.status_menu = (!open).then(|| menu.clone()))
+}
+
+/// Where an application stands now, set from its row and kept in its history.
+fn update_menu(s: &State, t: &Look) -> Option<El> {
+    let id = s.status_menu.as_deref()?.strip_prefix(UPDATE_MENU)?;
+    let (job, _) = s.jobs.iter().find(|(job, _)| job.id == id)?;
+    // A form the app sent counts as applied.
+    let now = match job.status {
+        Status::Sent => Status::Applied,
+        status => status,
+    };
+    let items = Status::HAND.iter().map(|&(status, words)| {
+        let id = job.id.clone();
+        look::menu_item(None, words, now == status, t)
+            .key(format!("update-to-{}", status.as_str()))
+            .on_press(move |s: &mut State| state::set_status(s, &id, status))
+    });
+    Some(
+        look::menu(200.0, t)
+            .key("update-menu")
+            .role("menu")
+            .label(format!("Where {} stands", job_name(job)))
+            .anchored(format!("update-{id}"), Side::Bottom, Align::End, 6.0)
+            .modal(true, |s: &mut State| s.status_menu = None)
+            .child(look::menu_heading("Where it stands", t))
+            .children(items),
+    )
 }
 
 /// Search through every job's files: what was sent, the letter, the CV, the posting.
@@ -212,7 +303,7 @@ fn results(s: &State, t: &Look) -> El {
     let mut rows = flush();
     for (i, (job, hit)) in hits.into_iter().enumerate() {
         if i > 0 {
-            rows = rows.child(look::rule(t).mx(space::M));
+            rows = rows.child(between(t));
         }
         rows = rows.child(hit_row(s, job, hit, t));
     }
@@ -322,5 +413,94 @@ mod tests {
         s.status_menu = Some("j1".into());
         s.select(Some("j2".into()));
         assert!(s.status_menu.is_none());
+    }
+
+    /// Each row's date says what happened on it, and a sent one that waited two weeks says so.
+    #[test]
+    fn dates_say_what_they_mean() {
+        let day = |d: &str| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok();
+        let job = |status: Status, date: &str| Job {
+            status,
+            added: "2026-12-01".into(),
+            history: vec![crate::store::HistoryEntry {
+                date: date.into(),
+                status: status.as_str().into(),
+                note: String::new(),
+            }],
+            ..Job::default()
+        };
+        let today = day("2026-12-24");
+        assert_eq!(
+            when(&job(Status::Ready, "2026-12-07"), today),
+            "Ready 7 Dec"
+        );
+        assert_eq!(
+            when(&job(Status::Applied, "2026-12-11"), today),
+            "Sent 11 Dec"
+        );
+        assert_eq!(
+            when(&job(Status::Sent, "2026-12-10"), today),
+            "Sent 10 Dec · no reply yet"
+        );
+        assert_eq!(
+            when(&job(Status::Interview, "2026-12-01"), today),
+            "Heard back 1 Dec"
+        );
+        // With no history, the day it was added.
+        let added = Job {
+            status: Status::Ready,
+            added: "2026-12-01".into(),
+            ..Job::default()
+        };
+        assert_eq!(when(&added, today), "Ready 1 Dec");
+    }
+
+    /// "Update" on a row opens its menu without opening the job, and a pick is kept.
+    #[test]
+    fn a_reply_is_recorded_from_the_row() {
+        let root = std::env::temp_dir().join(format!("jsa-apps-{}", uuid::Uuid::new_v4().simple()));
+        let paths = Paths::under(root.join("data"), root.clone());
+        paths.ensure().unwrap();
+        let mut s = State::open(paths, None);
+        let found = super::super::scenes::SCENES
+            .iter()
+            .find(|(name, _)| *name == "applications");
+        found.unwrap().1(&mut s);
+        let sent = s.jobs.iter().find(|(j, _)| j.id == "s1").unwrap().0.clone();
+        s.paths.save_job(&sent).unwrap();
+        let mut rt = rune::Runtime::new(
+            s,
+            super::super::view,
+            (1040.0, 690.0),
+            rune::Env::new(false, 2.0),
+        );
+        rt.frame(1.0);
+        let click = |rt: &mut rune::Runtime<State>, key: &str| {
+            let found = rt
+                .elements()
+                .into_iter()
+                .find(|e| e.key.as_deref() == Some(key));
+            let r = found
+                .unwrap_or_else(|| panic!("{key} is not on screen"))
+                .rect;
+            let (x, y) = (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+            rt.pointer_move(x, y);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            for _ in 0..3 {
+                rt.frame(0.016);
+            }
+        };
+        click(&mut rt, "update-s1");
+        assert_eq!(rt.state.status_menu.as_deref(), Some("update:s1"));
+        assert!(rt.state.selected.is_none(), "the job stays closed");
+        click(&mut rt, "update-to-interview");
+        assert!(rt.state.status_menu.is_none());
+        assert_eq!(
+            rt.state.paths.load_job("s1").unwrap().status,
+            Status::Interview
+        );
+        assert_eq!(rt.state.screen, Screen::Applications);
+        let _ = std::fs::remove_dir_all(root);
     }
 }

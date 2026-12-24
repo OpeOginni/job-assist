@@ -235,11 +235,18 @@ fn fields(fields: &[SentField], t: &Look) -> El {
         }
     }
     let groups = sources.into_iter().map(|source| {
-        let mine = fields
+        let mine: Vec<_> = fields
             .iter()
             .enumerate()
-            .filter(|(_, f)| apply::source_words(&f.source) == source);
-        let rows = mine.map(|(i, f)| {
+            .filter(|(_, f)| apply::source_words(&f.source) == source)
+            .collect();
+        let title = match (source, mine.len()) {
+            ("", _) => "Other",
+            ("From your answer", 2..) => "From your answers",
+            ("Attached file", 2..) => "Attached files",
+            _ => source,
+        };
+        let rows = mine.into_iter().map(|(i, f)| {
             let value = match f.value.trim() {
                 "" => "(empty)".to_owned(),
                 _ => f.value.clone(),
@@ -262,7 +269,6 @@ fn fields(fields: &[SentField], t: &Look) -> El {
                     t.c.ink,
                 )))
         });
-        let title = if source.is_empty() { "Other" } else { source };
         col()
             .w_full()
             .child(look::line(title.to_owned(), ty::META_STRONG, t.c.hint).pb(space::XS))
