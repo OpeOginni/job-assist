@@ -202,7 +202,7 @@ pub struct State {
     /// how many new jobs the last run found.
     pub finding: bool,
     pub find_progress: String,
-    pub find_notes: Vec<String>,
+    pub find_notes: Vec<find::Note>,
     pub find_found: Option<usize>,
     /// Employers the assistant suggests following, with the reason, and whether it is thinking.
     pub suggestions: Vec<(String, String)>,

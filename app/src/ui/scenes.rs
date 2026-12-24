@@ -178,6 +178,48 @@ pub const SCENES: &[Scene] = &[
         s.job_menu = true;
         s.open_asks = vec![0];
     }),
+    // The band after a search, each line with its next step, and a found job not checked yet.
+    ("jobs-find-notes", |s| {
+        base(s);
+        with_jobs(s);
+        with_found(s);
+        s.selected = Some("w1".into());
+        s.find_found = Some(3);
+        s.find_notes = vec![
+            crate::find::Note {
+                text: "Acme Analytics has no job board the app can read.".into(),
+                next: crate::find::Next::PasteLink,
+            },
+            crate::find::Note {
+                text:
+                    "Reed needs you to sign in or check something in Chrome before it shows jobs."
+                        .into(),
+                next: crate::find::Next::Open {
+                    site: "Reed".into(),
+                    link: "https://www.reed.co.uk".into(),
+                },
+            },
+            "We couldn't reach the jobs of Monzo just now. We'll try again next time.".into(),
+        ];
+    }),
+    ("jobs-found-menu", |s| {
+        base(s);
+        with_jobs(s);
+        with_found(s);
+        s.selected = Some("w1".into());
+        s.job_menu = true;
+    }),
+    // What is typed decides the bar's icon and button.
+    ("jobs-bar-link", |s| {
+        base(s);
+        with_jobs(s);
+        s.url = TextEdit::new("https://boards.greenhouse.io/wise/jobs/4410");
+    }),
+    ("jobs-bar-words", |s| {
+        base(s);
+        with_jobs(s);
+        s.url = TextEdit::new("Find remote data analyst jobs in London");
+    }),
     // Every state the chat can be in, for looking them over together.
     ("assistant-attached", |s| {
         with_files(s);
