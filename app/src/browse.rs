@@ -142,10 +142,14 @@ fn quiet(cmd: &mut Command) {
 /// permission check and submit-gate decision.
 pub fn mcp_entry() -> Option<Value> {
     let bin = sidecar("browse")?;
-    let env: Map<String, Value> = environment()
+    let mut env: Map<String, Value> = environment()
         .into_iter()
         .map(|(k, v)| (k, Value::String(v)))
         .collect();
+    // OpenCode passes its own environment on: Browse gets neither its password nor the logins'.
+    for secret in ["OPENCODE_PASSWORD", "JSA_DEADBOLT"] {
+        env.insert(secret.into(), Value::String(String::new()));
+    }
     Some(json!({
         "type": "local",
         "command": [bin.to_string_lossy(), "mcp", "--tools", "plain"],

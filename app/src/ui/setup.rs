@@ -23,6 +23,16 @@ pub fn page(s: &State, t: &Look) -> El {
             None,
             look::sheet(t).child(super::start_failed(e, t)),
         )
+    } else if s.adding_account {
+        // Not one of the first-run steps: no progress bars.
+        (
+            0,
+            Some("Add an AI account"),
+            Some(
+                "Your browser opens so you can sign in. You can switch between your accounts in Settings.",
+            ),
+            add_account(s, t),
+        )
     } else if !s.signed_in() {
         (
             1,
@@ -40,16 +50,6 @@ pub fn page(s: &State, t: &Look) -> El {
                 "Every job is compared with it, and the assistant only says what your CV backs up.",
             ),
             cv(s, t),
-        )
-    } else if s.adding_account {
-        // Not one of the first-run steps: no progress bars.
-        (
-            0,
-            Some("Add an AI account"),
-            Some(
-                "Your browser opens so you can sign in. You can switch between your accounts in Settings.",
-            ),
-            add_account(s, t),
         )
     } else {
         (3, Some("You're all set"), None, done(s, t))
@@ -99,13 +99,15 @@ fn add_account(s: &State, t: &Look) -> El {
         .items_center()
         .gap(space::L)
         .child(sign_in(s, t))
-        .child(look::with_icon(
-            &icons::CIRCLE_CHECK,
-            format!("Connected now: {}", account_names(s)),
-            ty::META,
-            t.c.ink_2,
-            t.c.good.fg,
-        ))
+        .children(s.signed_in().then(|| {
+            look::with_icon(
+                &icons::CIRCLE_CHECK,
+                format!("Connected now: {}", account_names(s)),
+                ty::META,
+                t.c.ink_2,
+                t.c.good.fg,
+            )
+        }))
         .child(
             look::secondary("Back to settings", On::Canvas)
                 .build(t)
@@ -186,6 +188,8 @@ fn done(s: &State, t: &Look) -> El {
         .gap(space::S)
         .child(have(format!("Connected to {}", account_names(s))))
         .child(have(format!("CV saved for {first}")))
+        // "Saved, but the assistant could not read it" stays in view after the CV step.
+        .children(s.import_note.as_ref().map(|e| problem(e, t)))
         .child(
             look::primary("Start finding jobs")
                 .icon_end(&icons::ARROW_RIGHT)

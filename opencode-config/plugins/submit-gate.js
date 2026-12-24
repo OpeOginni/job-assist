@@ -251,12 +251,14 @@ const WRITES = {
 }
 
 // Whether a path, however spelled, is one of `files`, where "*" stands for any file name.
+// On Windows a path is the same whatever its case: c:\Users and C:\users.
+const fold = process.platform === "win32" ? (p) => p.toLowerCase() : (p) => p
 const oneOf = (root, jobID, files) => (path) => {
   const target = resolve(root, path)
   return files.some((file) => {
     if (file.includes("<job>") && !jobIdOk(jobID)) return false
-    const name = new RegExp(`^${basename(file).replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace("*", ".+")}$`)
-    return dirname(target) === resolve(root, dirname(file).replace("<job>", () => jobID)) && name.test(basename(target))
+    const name = new RegExp(`^${basename(file).replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace("*", ".+")}$`, process.platform === "win32" ? "i" : "")
+    return fold(dirname(target)) === fold(resolve(root, dirname(file).replace("<job>", () => jobID))) && name.test(basename(target))
   })
 }
 

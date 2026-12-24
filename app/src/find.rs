@@ -675,6 +675,12 @@ fn blocked_note(b: &Blocked) -> Note {
         true => site.to_owned(),
         false => format!("https://{site}"),
     };
+    if let Some(name) = never_opened(&link) {
+        return format!(
+            "The app doesn't open {name}. It looks for the same jobs on employers' own sites."
+        )
+        .into();
+    }
     let name = site_name(&page_host(&link).unwrap_or_else(|| site.to_owned())).to_owned();
     let note = Note {
         text: format!(
@@ -685,9 +691,10 @@ fn blocked_note(b: &Blocked) -> Note {
             link: link.clone(),
         },
     };
-    match state::job_url(&link) {
-        Some(_) => note,
-        None => note.said().into(),
+    // Only a public https page is offered: the site's name comes from what a page said.
+    match public_page(&link) {
+        true => note,
+        false => note.said().into(),
     }
 }
 
@@ -1738,13 +1745,20 @@ mod tests {
     #[test]
     fn blocked_site_offers_its_page() {
         let note = |site: &str| blocked_note(&Blocked { site: site.into() });
-        assert_eq!(
-            note("www.linkedin.com").next,
-            Next::Open {
-                site: "LinkedIn".into(),
-                link: "https://www.linkedin.com".into(),
-            }
+        let linkedin = note("www.linkedin.com");
+        assert_eq!(linkedin.next, Next::Read);
+        assert!(
+            linkedin.text.starts_with("The app doesn't open LinkedIn."),
+            "{}",
+            linkedin.text
         );
+        for local in [
+            "http://jobs.example.org",
+            "https://127.0.0.1:8080/x",
+            "https://router.local",
+        ] {
+            assert_eq!(note(local).next, Next::Read, "{local}");
+        }
         assert_eq!(
             note("https://jobs.example.org/search?q=nurse").next,
             Next::Open {

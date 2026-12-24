@@ -295,7 +295,16 @@ fn is_public_host(host: Host<&str>) -> bool {
 fn is_public_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => {
-            !(v4.is_private()
+            let [a, b, c, _] = v4.octets();
+            // "This network", shared address space (carrier NAT, Tailscale), protocol
+            // assignments, benchmarking and reserved, which the standard library doesn't name.
+            let special = a == 0
+                || (a == 100 && (b & 0xc0) == 64)
+                || (a == 192 && b == 0 && c == 0)
+                || (a == 198 && (b & 0xfe) == 18)
+                || a >= 240;
+            !(special
+                || v4.is_private()
                 || v4.is_loopback()
                 || v4.is_link_local()
                 || v4.is_broadcast()
@@ -443,6 +452,24 @@ fn decode_pixels(bytes: &[u8]) -> Option<Pixels> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_and_reserved_addresses_are_not_public() {
+        for ip in [
+            "0.1.2.3",
+            "100.64.0.1",
+            "100.127.255.1",
+            "192.0.0.8",
+            "198.18.0.1",
+            "240.0.0.1",
+            "10.0.0.1",
+        ] {
+            assert!(!is_public_ip(ip.parse().unwrap()), "{ip}");
+        }
+        for ip in ["100.63.0.1", "100.128.0.1", "198.20.0.1", "8.8.8.8"] {
+            assert!(is_public_ip(ip.parse().unwrap()), "{ip}");
+        }
+    }
 
     #[test]
     fn public_url_blocks_private_and_local_hosts() {
