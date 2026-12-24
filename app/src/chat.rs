@@ -859,8 +859,12 @@ fn converse(
         None => client.create_session("Assistant chat", model, json!({ "kind": "chat" }))?,
     };
     on_session(&session);
-    // A session gone from the engine (deleted by hand) is started again once.
-    if client.prompt(&session, text, "ja-chat").is_err() {
+    // A session gone from the engine (deleted by hand) is started again once. Any other problem,
+    // or a stop, keeps the conversation for the next try.
+    if let Err(e) = client.prompt(&session, text, "ja-chat") {
+        if client.stopped() || !gone(client, &session) {
+            return Err(e);
+        }
         session = client.create_session("Assistant chat", model, json!({ "kind": "chat" }))?;
         on_session(&session);
         client.prompt(&session, text, "ja-chat")?;
@@ -881,6 +885,12 @@ fn converse(
         remember: to_remember(file.as_deref()),
         suggest: suggested(file.as_deref()),
     })
+}
+
+/// Whether the engine answers that it no longer has the session. When it is not answering at
+/// all, the session may well still be there.
+fn gone(client: &Client, session: &str) -> bool {
+    matches!(client.get(&format!("/api/session/{session}")), Err(e) if e != crate::opencode::ENGINE_GONE)
 }
 
 /// The facts `chat-action.json` asks to keep.
@@ -1029,8 +1039,9 @@ fn with_profile(mut q: SearchQuery, profile: &store::Profile) -> SearchQuery {
     if q.roles.is_empty() && q.keywords.is_empty() {
         q.roles = profile.all_titles();
     }
-    // A named job site is the place to look: the followed employers are not added to it.
-    if q.companies.is_empty() && q.sites.is_empty() {
+    // A named job site is the place to look: the followed employers are not added to it. Nor to
+    // missions, which say where to look themselves.
+    if q.companies.is_empty() && q.sites.is_empty() && q.missions.is_empty() {
         q.companies = profile.companies.clone();
     }
     if q.seniority.is_empty() {
@@ -1322,6 +1333,21 @@ mod tests {
         };
         let q = with_profile(SearchQuery::default(), &profile);
         assert_eq!(q.roles, ["Staff Nurse", "Registered Nurse"]);
+    }
+
+    #[test]
+    fn followed_employers_join_only_a_search_that_says_nowhere() {
+        let profile = store::Profile {
+            companies: vec!["Stripe".into()],
+            ..store::Profile::default()
+        };
+        let q = with_profile(SearchQuery::default(), &profile);
+        assert_eq!(q.companies, ["Stripe"]);
+        let missions = SearchQuery {
+            missions: vec![find::Mission::default()],
+            ..SearchQuery::default()
+        };
+        assert!(with_profile(missions, &profile).companies.is_empty());
     }
 
     #[test]
