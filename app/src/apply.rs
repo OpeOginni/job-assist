@@ -349,18 +349,20 @@ fn start(s: &mut State, job_id: &str, step: Step) {
         model,
         id: job_id.to_owned(),
         on_session,
+        warning: Default::default(),
     };
     std::thread::spawn(move || {
         let result = work.run(step, &target);
-        let id = work.id.clone();
-        handle.update(move |s, _| finish(s, &id, step, result));
+        let (id, warning) = (work.id.clone(), work.warning.take());
+        handle.update(move |s, _| finish(s, &id, step, result, warning));
     });
 }
 
 /// What went wrong, and whether adding the browser extension fixes it.
 type Outcome = Result<Application, (String, bool)>;
 
-fn finish(s: &mut State, job_id: &str, step: Step, result: Outcome) {
+/// `warning`: what went wrong besides the outcome, said unless something worse is.
+fn finish(s: &mut State, job_id: &str, step: Step, result: Outcome, warning: Option<String>) {
     // The step may have made an account on the application's site.
     crate::state::refresh_logins(s);
     let Ok(job) = s.paths.load_job(job_id) else {
@@ -368,6 +370,9 @@ fn finish(s: &mut State, job_id: &str, step: Step, result: Outcome) {
         s.reload_jobs();
         return;
     };
+    if let Some(warning) = warning {
+        s.error = Some(warning);
+    }
     let held = s.per_job_mut(job_id);
     held.run = None;
     held.step = None;
@@ -432,6 +437,8 @@ struct Work {
     model: ModelRef,
     id: String,
     on_session: Box<dyn Fn(String) + Send>,
+    /// Sending could not be closed again after a submit: said besides what the submit came to.
+    warning: std::cell::RefCell<Option<String>>,
 }
 
 impl Work {
@@ -522,7 +529,17 @@ impl Work {
             .map_err(|e| (format!("The app could not approve sending: {e}"), false))?;
         let result = self.step(session, Step::Submit, "Step: submit.", Some(&before));
         gate.open = false;
-        self.shut(session)?;
+        // What the send came to always counts: a form that went is recorded as sent, and one
+        // that may have gone is never "filled" again. A gate that would not close is said besides.
+        if let Err((e, _)) = self.shut(session) {
+            let sent = matches!(&result, Ok(app) if app.state == "submitted");
+            *self.warning.borrow_mut() = Some(if sent {
+                eprintln!("{e}");
+                SENT_NOT_SHUT.into()
+            } else {
+                e
+            });
+        }
         result.map_err(|(e, extension)| {
             // It may have gone: never back to "filled", where it could be approved again.
             let mut failed = before.clone();
@@ -616,6 +633,8 @@ fn connected() -> Result<(), (String, bool)> {
 
 const FILL_SAID_SENT: &str = "The assistant said the form was sent while it was only meant to fill it. Nothing was recorded as sent. Check the form in Chrome, then fill it again.";
 const SUBMIT_UNCLEAR: &str = "The assistant did not say whether the form was sent.";
+/// After a send, when the app could not close sending again: that conversation is not used again.
+const SENT_NOT_SHUT: &str = "Your application was sent, but the app could not close sending again, so the assistant will not use that form's conversation again.";
 /// After a submit that did not finish: the form may have gone, so never simply again.
 const CHECK_CHROME: &str = "Check the form in Chrome before trying again, and use \u{201C}I submitted it\u{201D} if it went.";
 
@@ -648,6 +667,13 @@ fn settle(dir: &Path, step: Step, before: Option<&Value>) -> Outcome {
     kept["state"] = json!(state);
     if let Some(c) = after.get("confirmation").filter(|c| !c.is_null()) {
         kept["confirmation"] = c.clone();
+    }
+    // A step that failed says why in what it left for the person: the page's error.
+    if let Some(left) = after
+        .get("left_for_you")
+        .filter(|l| state == "failed" && l.as_array().is_some_and(|l| !l.is_empty()))
+    {
+        kept["left_for_you"] = left.clone();
     }
     write_json_in_place(&file, &kept).map_err(|e| (e, false))?;
     read_application(dir).map_err(|e| (e, false))
@@ -1021,7 +1047,7 @@ mod tests {
             .unwrap();
         let mut s = State::open(paths, None);
         let app: Application = serde_json::from_str(&sample("submitted", false)).unwrap();
-        finish(&mut s, "A", Step::Fill, Ok(app));
+        finish(&mut s, "A", Step::Fill, Ok(app), None);
         assert_eq!(s.paths.load_job("A").unwrap().status, Status::Filled);
         assert!(!s.paths.job_dir("A").join("What was sent.txt").exists());
         let _ = std::fs::remove_dir_all(s.paths.data.parent().unwrap());
@@ -1078,7 +1104,53 @@ mod tests {
             settle(&dir, Step::Submit, Some(&before)).unwrap().state,
             "failed"
         );
+
+        // A submit the page refused shows what the page said.
+        failed["left_for_you"] =
+            json!([{ "label": "Phone", "reason": "The page says: enter a valid phone number." }]);
+        write_app(&dir, &failed);
+        let app = settle(&dir, Step::Submit, Some(&before)).unwrap();
+        assert_eq!(app.state, "failed");
+        assert_eq!(
+            app.left_for_you[0].reason,
+            "The page says: enter a valid phone number."
+        );
+        // One that went keeps the reviewed record as it was.
+        let mut sent = failed.clone();
+        sent["state"] = json!("submitted");
+        write_app(&dir, &sent);
+        let app = settle(&dir, Step::Submit, Some(&before)).unwrap();
+        assert_eq!(app.state, "submitted");
+        assert!(app.left_for_you.is_empty());
         let _ = std::fs::remove_dir_all(paths.data.parent().unwrap());
+    }
+
+    #[test]
+    fn a_send_is_recorded_even_when_sending_cannot_be_closed() {
+        let paths = temp_paths();
+        paths
+            .save_job(&Job {
+                id: "A".into(),
+                status: Status::Filled,
+                ..Job::default()
+            })
+            .unwrap();
+        let dir = paths.job_dir("A");
+        std::fs::write(dir.join("application.json"), sample("submitted", false)).unwrap();
+        let mut s = State::open(paths, None);
+        let app: Application = serde_json::from_str(&sample("submitted", false)).unwrap();
+        finish(
+            &mut s,
+            "A",
+            Step::Submit,
+            Ok(app),
+            Some(SENT_NOT_SHUT.into()),
+        );
+        assert_eq!(s.paths.load_job("A").unwrap().status, Status::Sent);
+        assert!(dir.join("What was sent.txt").exists());
+        assert_eq!(s.error.as_deref(), Some(SENT_NOT_SHUT));
+        assert!(s.per_job.get("A").is_none_or(|j| j.apply_failed.is_none()));
+        let _ = std::fs::remove_dir_all(s.paths.data.parent().unwrap());
     }
 
     #[test]
@@ -1443,6 +1515,7 @@ mod real_apply {
             model: model.clone(),
             id: id.into(),
             on_session: Box::new(|s| println!("session {s}")),
+            warning: Default::default(),
         };
         let mut s = State::open(paths.clone(), None);
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1450,7 +1523,7 @@ mod real_apply {
             let filled = work("single").run(Step::Fill, &format!("{}/single", forms.url));
             println!("single: {filled:?}");
             let app = filled.clone().unwrap();
-            finish(&mut s, "single", Step::Fill, filled);
+            finish(&mut s, "single", Step::Fill, filled, None);
             assert_eq!(app.state, "needs_person");
             assert!(
                 app.left_for_you
@@ -1476,7 +1549,7 @@ mod real_apply {
             let filled = work("clean").run(Step::Fill, &format!("{}/clean", forms.url));
             println!("clean: {filled:?}");
             let app = filled.clone().unwrap();
-            finish(&mut s, "clean", Step::Fill, filled);
+            finish(&mut s, "clean", Step::Fill, filled, None);
             assert_eq!(app.state, "filled", "{app:?}");
             can_submit_for_me(&app).unwrap();
             assert!(received(&forms).is_empty(), "nothing sent before approval");
@@ -1484,7 +1557,7 @@ mod real_apply {
             let sent = work("clean").run(Step::Submit, &sid);
             println!("submit: {sent:?}");
             assert_eq!(sent.as_ref().unwrap().state, "submitted");
-            finish(&mut s, "clean", Step::Submit, sent);
+            finish(&mut s, "clean", Step::Submit, sent, None);
             let got = received(&forms);
             println!("received: {got:?}");
             assert_eq!(got.len(), 1, "sent exactly once");
@@ -1573,10 +1646,11 @@ mod real_apply {
                 model: model.clone(),
                 id: "account".into(),
                 on_session: Box::new(|s| println!("session {s}")),
+                warning: Default::default(),
             }
             .run(Step::Fill, &format!("{}/account", forms.url));
             println!("account: {filled:?}");
-            finish(&mut s, "account", Step::Fill, filled.clone());
+            finish(&mut s, "account", Step::Fill, filled.clone(), None);
             let list = logins.list().unwrap();
             println!("logins: {list:?}");
             assert_eq!(list.len(), 1, "one account made");

@@ -220,7 +220,11 @@ impl Score {
     }
 
     pub fn check(&self) -> Result<(), String> {
-        if self.error.is_some() {
+        if let Some(error) = &self.error {
+            // The reason is what the person sees.
+            if error.trim().is_empty() {
+                return Err("\"error\" must say why the posting could not be read".into());
+            }
             return Ok(());
         }
         if !(1.0..=5.0).contains(&self.score) {
@@ -309,6 +313,8 @@ static JOB_LOCK: Mutex<()> = Mutex::new(());
 static ANSWERS_LOCK: Mutex<()> = Mutex::new(());
 /// The same for `seen.json`: a find, a chat search and a pasted link can all mark postings at once.
 static SEEN_LOCK: Mutex<()> = Mutex::new(());
+/// The same for `profile.json`: a CV import fills it on a thread while the person can save edits.
+static PROFILE_LOCK: Mutex<()> = Mutex::new(());
 
 fn lock(m: &Mutex<()>) -> MutexGuard<'_, ()> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -348,8 +354,26 @@ impl Paths {
             .map_err(|e| format!("The old file could not be kept: {e}"))
     }
 
+    /// Saves the whole profile, over one that could not be read too. To change part of it, use
+    /// [`Self::update_profile`].
     pub fn save_profile(&self, profile: &Profile) -> Result<(), String> {
+        let _guard = lock(&PROFILE_LOCK);
         write_json(&self.data.join("profile.json"), profile)
+    }
+
+    /// Reads, changes and writes `profile.json` while no other change can, so two changes never
+    /// undo each other. `change` says whether it changed anything; nothing is written when it did
+    /// not. A profile that cannot be read is an error, as in [`Self::profile_to_change`].
+    pub fn update_profile(
+        &self,
+        change: impl FnOnce(&mut Profile) -> bool,
+    ) -> Result<Profile, String> {
+        let _guard = lock(&PROFILE_LOCK);
+        let mut profile = self.profile_to_change()?;
+        if change(&mut profile) {
+            write_json(&self.data.join("profile.json"), &profile)?;
+        }
+        Ok(profile)
     }
 
     /// The CV as the person wrote it.
@@ -1293,5 +1317,44 @@ mod tests {
         assert!(paths.update_job(&job.id, |j| j.pinned = true).is_err());
         assert!(write_json_in_place(&paths.job_dir(&job.id).join("cv.json"), &1).is_err());
         assert!(!paths.job_dir(&job.id).exists());
+    }
+
+    #[test]
+    fn profile_changes_are_never_lost() {
+        let paths = temp_paths();
+        std::thread::scope(|scope| {
+            for i in 0..16 {
+                let paths = &paths;
+                scope.spawn(move || {
+                    paths
+                        .update_profile(|p| {
+                            p.companies.push(format!("Company {i}"));
+                            true
+                        })
+                        .unwrap()
+                });
+            }
+        });
+        assert_eq!(paths.load_profile().companies.len(), 16);
+
+        // Nothing written when nothing changed, and an unreadable file stays as it is.
+        let file = paths.data.join("profile.json");
+        std::fs::remove_file(&file).unwrap();
+        paths.update_profile(|_| false).unwrap();
+        assert!(!file.exists());
+        std::fs::write(&file, "{ broken").unwrap();
+        assert_eq!(paths.update_profile(|_| true).unwrap_err(), PROFILE_UNREAD);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "{ broken");
+    }
+
+    #[test]
+    fn an_unreadable_posting_says_why() {
+        let unreadable = |error: &str| Score {
+            error: Some(error.into()),
+            ..Score::default()
+        };
+        assert!(unreadable("The page asks to sign in.").check().is_ok());
+        assert!(unreadable("").check().is_err());
+        assert!(unreadable("  ").check().is_err());
     }
 }

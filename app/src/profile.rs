@@ -241,12 +241,14 @@ fn allowed(item: &Item) -> bool {
 /// Makes a change to the saved profile and shows it on the Profile screen. Edits the person has
 /// not saved yet stay, in the changed lists too. Returns what really changed.
 pub fn apply(s: &mut State, change: &Change) -> Result<Change, String> {
-    let mut p = s.paths.profile_to_change()?;
-    let done = change.make(&mut p);
+    let mut done = Change::default();
+    let p = s.paths.update_profile(|p| {
+        done = change.make(p);
+        !done.is_empty()
+    })?;
     if done.is_empty() {
         return Ok(done);
     }
-    s.paths.save_profile(&p)?;
     for list in List::ALL {
         if !done.items.iter().any(|i| i.list == list) {
             continue;
