@@ -3,7 +3,9 @@ description: Researches employers and looks for job postings on the web and in t
 mode: primary
 permissions:
   - { action: "*", resource: "*", effect: "deny" }
-  - { action: "read", resource: "*", effect: "allow" }
+  - { action: "read", resource: "profile.json", effect: "allow" }
+  - { action: "read", resource: "App files/known-jobs.json", effect: "allow" }
+  - { action: "read", resource: "App files/browse-found*.json", effect: "allow" }
   - { action: "external_directory", resource: "*", effect: "deny" }
   - { action: "edit", resource: "*App files/browse-found*.json", effect: "allow" }
   - { action: "websearch", resource: "*", effect: "allow" }
