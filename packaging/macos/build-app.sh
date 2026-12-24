@@ -32,7 +32,7 @@ cat > "$app/Contents/Resources/en.lproj/InfoPlist.strings" <<EOF
 "CFBundleName" = "$display_name";
 EOF
 cp "$root/assets/icon.icns" "$app/Contents/Resources/AppIcon.icns"
-cp "$root/THIRD_PARTY_NOTICES.md" "$app/Contents/Resources/"
+cp "$root/LICENSE" "$root/THIRD_PARTY_NOTICES.md" "$app/Contents/Resources/"
 plist() { /usr/libexec/PlistBuddy -c "Set :$1 $2" "$app/Contents/Info.plist"; }
 plist CFBundleShortVersionString "$version"
 plist CFBundleVersion "$version"
