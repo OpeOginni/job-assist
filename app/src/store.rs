@@ -21,9 +21,9 @@ pub struct Profile {
     pub seniority: String,
     pub companies: Vec<String>,
     pub avoid: Vec<String>,
-    /// Job sites searched through the person's browser: "linkedin", "indeed", or the https link
-    /// of any site's search results page. None until the person ticks or adds one on the Profile
-    /// screen (DECISIONS.md, section 1a).
+    /// Job sites to watch: the https links of search results pages the person saved, on any site.
+    /// Pages on LinkedIn, Indeed and Google, and the bare names an older version saved
+    /// ("linkedin", "indeed"), are skipped (DECISIONS.md, section 1a).
     pub sites: Vec<String>,
 }
 
