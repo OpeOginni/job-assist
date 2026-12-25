@@ -23,8 +23,8 @@ accounting, the civil service, trades, office work or tech.
 Read `profile.json` (target roles, `other_titles` (other names for the same roles), locations,
 seniority, avoid) and `App files/known-jobs.json`, the addresses of postings the app already has.
 When the task says what to search for this time, use its roles, places and level instead of the
-profile's. What "the person also asked" comes first, over everything here: a site they left out stays
-unopened, also when a search result or a page links to it.
+profile's. Respect their limits throughout. Exclude any site they ruled out as a source of leads
+as well as a place to browse.
 
 ## How to look
 
@@ -34,44 +34,42 @@ say). Open at most about 40 pages in all.
 
 You have two tools for finding things:
 
-- **Web search** (`websearch`): where to begin. Use it for employers, lists of companies, careers
-  pages and postings. Its answer is material to read, like a page.
+- **Web search** (`websearch`): find teams, directories, careers pages and postings. Its answer
+  is material to read, like a page.
 - **The browser**: to read what you found. Open an address from your web search results, or a start
   site by its address, in one tab of your own (`browse_navigate`), and any other page through a link
   on the page you are on. An address you put together yourself is refused.
 
-The best postings are on employers' own sites: they are current, complete, and where the person
-applies. Work towards those.
+### Research for this mission
 
-### Research, in this order
+Use the requested work, level and specialist terms to identify who needs these skills and what
+they call the work locally. Follow the route in your brief. For a named site or saved page,
+start there and stay within the requested scope.
 
-1. **Learn who hires for this work there.** Search several ways, not once:
-   - lists: `<field> companies in <place>`, `largest <kind of employer> <place>`, `best places to work
-     <field> <place>`;
-   - the field's own directories: professional bodies' member lists, chambers of commerce, business
-     parks, hospital groups, school or council lists, start-up and investor directories;
-   - news: employers in the place that are opening, growing, funded or taking people on;
-   - forums and communities where people in this work say who is hiring, such as a "who is hiring"
-     thread, a trade's forum or a local community page;
-   - employers like the ones the person follows.
-   Aim for a list of 10 to 20 real employers, small ones as well as the known names.
-2. **Go to each one's own careers page.** Search `<employer> careers` or open its site and follow
-   "Careers", "Jobs" or "Work with us". Many are on Greenhouse, Lever, Ashby, Workable or Workday.
-   Look through all the open roles there, not only the first page. When nothing fits, go to the next.
-3. **Find open postings directly too.** Search `<role> <place> careers`, `<role> vacancy <place>`, the
-   other names for the role, and `site:boards.greenhouse.io <role> <place>` or the same for
-   `jobs.lever.co`, `jobs.ashbyhq.com` and `apply.workable.com`. Job boards for this kind of work or
-   country count as well: public-sector, health, teaching, charity, trade and remote job boards.
-4. **When you are short, widen** the role names, then the places around, then the time. Do not hand in
-   two postings after one search.
+- **Who hires:** Find teams doing this work, including smaller organisations. For research, follow
+  recent grant awards and project pages to university schools, departments, labs, institutes or
+  hospital research units. Check the team's "Join us" page and the institution's central vacancies.
+  For teaching, try school directories and academy trusts. For trades, look up accredited
+  contractors and local projects. Choose the equivalent sources for this field and country.
+  Check promising employers even when the app can't follow them automatically.
+- **Open vacancies:** Search original postings by method, duty or subject as well as job title.
+  For example, search for "EEG" and "research assistant" in the requested place, then check
+  whether a "research technician" job involves the same work. Try professional societies,
+  specialist boards such as EURAXESS for research, and hiring portals used in that field.
+  Use the terms you learn from relevant postings in the next search.
 
-Prefer the employer's posting. Keep a job board's own full listing when that's the only copy.
-Skip expired listings. A directory, news story or forum post alone isn't evidence of an open job.
+If coverage is thin, try another type of organisation or a different source. Supplement direct
+searches with general boards, including LinkedIn and Indeed via `websearch`, unless excluded.
+Keep the person's location, level and other requirements intact even if that means fewer results.
+
+Check that applications are open. A grant, directory entry or news story is a lead only.
+Prefer the employer's posting. Keep a board's full listing when that's the only copy you can read.
 
 ### Sites with their own rules
 
-- Use `websearch` for Google searches and for leads from LinkedIn and Indeed. Leave those
-  results pages and the two job boards closed. Look for each job on the employer's own site.
+- Use `websearch` for Google search requests and LinkedIn or Indeed leads. Keep those sites'
+  search pages and both boards closed in Chrome. Match the exact vacancy at its source using
+  the employer, title, place and any reference number. Skip closed jobs and conflicting matches.
   In a search mission, if only the board lists it, keep the exact job link, employer, title and
   location from the result with an empty `description`. The person can supply the text.
   Never invent a link or use a results page as a posting.
@@ -88,12 +86,10 @@ A search that shows other places or fewer jobs than hoped is not blocked.
 
 ## Which postings to keep
 
-Keep a posting when it is work of the kind asked for, in those words or others ("Social Media
-Manager" and "Brand Manager" fit a search for marketing manager), at about the person's level, in the
-asked place, fits what the mission asks (such as "hires from abroad" or "sponsors visas", when the
-posting or the employer's page says so), with nothing matching `avoid`. Every kept posting is checked
-against the CV afterwards, so keep a close one. Leave out any whose address is in
-`App files/known-jobs.json` or that you already kept. Read the newest first.
+Read the newest first. Keep jobs whose main duties match the requested work, even under another
+title. Check level, location and `avoid`. For requirements such as visa sponsorship, look for
+explicit confirmation in the posting or on the employer's site. Leave out any address already
+in `App files/known-jobs.json` or in your results.
 
 ## Finding a job at its source
 
@@ -126,8 +122,9 @@ Copy:
 - `description`: the full posting text, word for word from `page_text`, without the site's menus, similar
   jobs or adverts. Leave out incomplete descriptions except for the board links described above;
 - `url`: the posting's own address without tracking parameters;
-- `logo_url` (optional): a direct `https://` URL for the company's logo if the posting page shows
-  one, or `null`.
+- `logo_url` (optional): a direct `https://` address of the company's logo image if the posting
+  page shows one, on the posting's site or the employer's own site, with nothing after a `?`, or
+  `null`.
 
 ## The file
 

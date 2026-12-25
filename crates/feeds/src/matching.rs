@@ -8,6 +8,37 @@ use crate::Posting;
 const STOP_WORDS: &[&str] = &[
     "a", "an", "and", "at", "for", "in", "of", "or", "the", "to", "with",
 ];
+/// Words an avoid entry may add that say nothing about the job: "sales roles" is "sales".
+const GENERIC_WORDS: &[&str] = &[
+    "role",
+    "roles",
+    "job",
+    "jobs",
+    "position",
+    "positions",
+    "work",
+    "opportunity",
+    "opportunities",
+    "vacancy",
+    "vacancies",
+    "posting",
+    "postings",
+];
+/// Ways a location says the job is done away from an office, as `split` gives them.
+const REMOTE: &[&[&str]] = &[
+    &["remote"],
+    &["remoto"],
+    &["remota"],
+    &["wfh"],
+    &["anywhere"],
+    &["teletravail"],
+    &["teletrabajo"],
+    &["homeoffice"],
+    &["homebased"],
+    &["home", "based"],
+    &["work", "from", "home"],
+    &["working", "from", "home"],
+];
 
 /// Cheap filter before any AI scoring: does the title fit one of the wanted roles, the location fit
 /// one of the wanted places ("Remote" matches remote postings), and nothing in `avoid` match the title?
@@ -21,10 +52,10 @@ pub fn matches(
     if !wanted_roles.is_empty() && !wanted_roles.iter().any(|r| has_words(&posting.title, r)) {
         return false;
     }
-    if avoid
-        .iter()
-        .any(|a| !words(a).is_empty() && has_words(&posting.title, a))
-    {
+    if avoid.iter().any(|a| {
+        let wanted = avoid_words(a);
+        !wanted.is_empty() && contains_all(&posting.title, &wanted)
+    }) {
         return false;
     }
     // Places keep their stop words: "OR", "IN" and "AT" are state and country codes.
@@ -35,30 +66,72 @@ pub fn matches(
         || places.iter().any(|place| location_fits(posting, place))
 }
 
+/// The words of an avoid entry that filter by title: a short keyword ("Intern", "sales roles"),
+/// two words at most once the generic ones are gone. A longer wish ("on-site outside Lagos or
+/// London") is left to the AI scorer, which reads the profile too.
+fn avoid_words(entry: &str) -> Vec<String> {
+    let wanted: Vec<String> = words(entry)
+        .into_iter()
+        .filter(|w| !GENERIC_WORDS.contains(&w.as_str()))
+        .collect();
+    if wanted.len() <= 2 {
+        wanted
+    } else {
+        Vec::new()
+    }
+}
+
 fn location_fits(posting: &Posting, place: &str) -> bool {
+    let location = countries(&posting.location);
+    let place = countries(place);
     // A place of one word keeps it whatever it is ("OR", "IN"). In a longer one ("Remote in
     // Europe") the filler words are not required of the posting.
-    let all = tokens(place);
-    let wanted = if all.len() > 1 && !words(place).is_empty() {
-        words(place)
+    let all = tokens(&place);
+    let wanted = if all.len() > 1 && !words(&place).is_empty() {
+        words(&place)
     } else {
         all
     };
-    if wanted.iter().any(|w| w == "remote") {
-        // The location text only decides when the feed gives no flag: "London (No Remote)".
-        let is_remote = posting
-            .remote
-            .unwrap_or_else(|| says_remote(&posting.location));
-        let rest: Vec<String> = wanted.into_iter().filter(|w| w != "remote").collect();
+    // The location text only decides when the feed gives no flag: "London (No Remote)".
+    let is_remote = posting
+        .remote
+        .unwrap_or_else(|| says_remote(&posting.location));
+    if says_remote(&place) {
+        let rest: Vec<String> = wanted
+            .into_iter()
+            .filter(|w| !REMOTE.iter().any(|phrase| phrase.contains(&w.as_str())))
+            .collect();
         return is_remote
-            && (rest.is_empty()
-                || posting.location.trim().is_empty()
-                || contains_all(&posting.location, &rest));
+            && (rest.is_empty() || location.trim().is_empty() || contains_all(&location, &rest));
     }
-    if posting.location.trim().is_empty() {
-        return true;
+    // A remote job with no place given fits only a person who asked for remote work.
+    if location.trim().is_empty() {
+        return posting.remote != Some(true);
     }
-    contains_all(&posting.location, &wanted)
+    contains_all(&location, &wanted)
+}
+
+/// The place with one spelling for each of two countries: "United Kingdom" is "uk", "United
+/// States" and "USA" are "us". Folded and split like any place.
+fn countries(text: &str) -> String {
+    let words = split(text);
+    let mut out: Vec<&str> = Vec::new();
+    let mut i = 0;
+    while i < words.len() {
+        let (word, used) = match &words[i..] {
+            [a, b, c, d, ..] if a == "united" && b == "states" && c == "of" && d == "america" => {
+                ("us", 4)
+            }
+            [a, b, ..] if a == "united" && b == "states" => ("us", 2),
+            [a, b, ..] if a == "united" && b == "kingdom" => ("uk", 2),
+            [a, ..] if a == "usa" => ("us", 1),
+            [a, ..] => (a.as_str(), 1),
+            [] => unreachable!(),
+        };
+        out.push(word);
+        i += used;
+    }
+    out.join(" ")
 }
 
 /// Every significant word of `needle` appears as a whole word in `haystack`, ignoring case,
@@ -68,11 +141,14 @@ fn has_words(haystack: &str, needle: &str) -> bool {
     contains_all(haystack, &words(needle))
 }
 
-/// Whether a location says remote: "Remote - US" does, "London (No Remote)" does not.
+/// Whether a location says remote: "Remote - US", "Work from home" and "Télétravail" do,
+/// "London (No Remote)" does not.
 pub(crate) fn says_remote(location: &str) -> bool {
     let words = split(location);
-    words.iter().enumerate().any(|(i, w)| {
-        w == "remote" && (i == 0 || !matches!(words[i - 1].as_str(), "no" | "not" | "non"))
+    (0..words.len()).any(|i| {
+        REMOTE.iter().any(|phrase| {
+            words.len() - i >= phrase.len() && phrase.iter().zip(&words[i..]).all(|(p, w)| w == p)
+        }) && (i == 0 || !matches!(words[i - 1].as_str(), "no" | "not" | "non"))
     })
 }
 
@@ -523,6 +599,81 @@ mod tests {
             &none,
             &v(&["staff"])
         ));
+        // Generic words are not required of the title.
+        for entry in [
+            "sales roles",
+            "Sales jobs",
+            "a sales position",
+            "sales opportunities",
+        ] {
+            assert!(
+                !matches(
+                    &posting("Sales Manager", "", None),
+                    &none,
+                    &none,
+                    &v(&[entry])
+                ),
+                "{entry}"
+            );
+        }
+        assert!(matches(
+            &posting("Data Analyst", "", None),
+            &none,
+            &none,
+            &v(&["sales roles", "roles"])
+        ));
+        // Two words still both have to be there.
+        assert!(!matches(
+            &posting("Night Shift Nurse", "", None),
+            &none,
+            &none,
+            &v(&["night shift"])
+        ));
+        assert!(matches(
+            &posting("Night Nurse", "", None),
+            &none,
+            &none,
+            &v(&["night shift"])
+        ));
+        // A longer wish is for the scorer: it filters no title.
+        for title in [
+            "On-site Data Analyst",
+            "Analyst, Lagos or London (outside office)",
+        ] {
+            assert!(
+                matches(
+                    &posting(title, "", None),
+                    &none,
+                    &none,
+                    &v(&["on-site outside Lagos or London"])
+                ),
+                "{title}"
+            );
+        }
+    }
+
+    #[test]
+    fn fixture_profile_avoid_list() {
+        #[derive(serde::Deserialize)]
+        struct Profile {
+            target_roles: Vec<String>,
+            locations: Vec<String>,
+            avoid: Vec<String>,
+        }
+        let p: Profile =
+            serde_json::from_str(include_str!("../../../tests/fixtures/profile.json")).unwrap();
+        let fits = |title: &str, location: &str| {
+            matches(
+                &posting(title, location, None),
+                &p.target_roles,
+                &p.locations,
+                &p.avoid,
+            )
+        };
+        assert!(fits("Data Analyst", "London, UK"));
+        assert!(fits("Reporting Analyst", "Lagos, Nigeria"));
+        assert!(!fits("Sales Data Analyst", "London, UK"));
+        assert!(!fits("Data Analyst", "Berlin, Germany"));
     }
 
     #[test]
@@ -585,6 +736,126 @@ mod tests {
             &posting("x", "Paris", Some(false)),
             &none,
             &v(&["Remote", "Paris"]),
+            &none
+        ));
+    }
+
+    #[test]
+    fn remote_job_with_no_place_fits_only_remote() {
+        let none: Vec<String> = vec![];
+        let remote_job = posting("x", "", Some(true));
+        assert!(!matches(&remote_job, &none, &v(&["London"]), &none));
+        assert!(matches(&remote_job, &none, &v(&["Remote"]), &none));
+        assert!(matches(
+            &remote_job,
+            &none,
+            &v(&["London", "Remote"]),
+            &none
+        ));
+        assert!(matches(&remote_job, &none, &v(&["Remote Europe"]), &none));
+        // An office job with no place given is a gap in the feed: kept.
+        assert!(matches(
+            &posting("x", "", Some(false)),
+            &none,
+            &v(&["London"]),
+            &none
+        ));
+        assert!(!matches(
+            &posting("x", "", Some(false)),
+            &none,
+            &v(&["Remote"]),
+            &none
+        ));
+    }
+
+    #[test]
+    fn other_ways_to_say_remote() {
+        let none: Vec<String> = vec![];
+        let remote = v(&["Remote"]);
+        for location in [
+            "Work from home",
+            "WFH - Nigeria",
+            "Home-based, UK",
+            "Homebased",
+            "Anywhere",
+            "Télétravail",
+            "Homeoffice, Deutschland",
+            "Remoto - España",
+            "Teletrabajo",
+            "Working from home (UK)",
+        ] {
+            assert!(
+                matches(&posting("x", location, None), &none, &remote, &none),
+                "{location}"
+            );
+            assert_eq!(
+                crate::remote_from_location(location),
+                Some(true),
+                "{location}"
+            );
+        }
+        for location in ["Home Office, London", "No WFH, Leeds", "Berlin"] {
+            assert!(
+                !matches(&posting("x", location, None), &none, &remote, &none),
+                "{location}"
+            );
+        }
+        // The person may say it in their own words too.
+        for place in ["Work from home", "Télétravail", "Home-based"] {
+            assert!(
+                matches(
+                    &posting("x", "Europe", Some(true)),
+                    &none,
+                    &v(&[place]),
+                    &none
+                ),
+                "{place}"
+            );
+            assert!(
+                !matches(
+                    &posting("x", "Paris", Some(false)),
+                    &none,
+                    &v(&[place]),
+                    &none
+                ),
+                "{place}"
+            );
+        }
+        assert!(matches(
+            &posting("x", "Remote - UK", None),
+            &none,
+            &v(&["Work from home UK"]),
+            &none
+        ));
+    }
+
+    #[test]
+    fn country_spellings() {
+        let none: Vec<String> = vec![];
+        for (location, place) in [
+            ("London, United Kingdom", "UK"),
+            ("London, UK", "United Kingdom"),
+            ("Austin, TX, USA", "United States"),
+            ("Austin, TX, United States", "US"),
+            ("New York, US", "USA"),
+            ("Remote - United States of America", "Remote US"),
+            ("Remote - USA", "Remote United States"),
+        ] {
+            assert!(
+                matches(&posting("x", location, None), &none, &v(&[place]), &none),
+                "{location} / {place}"
+            );
+        }
+        assert!(!matches(
+            &posting("x", "London, UK", None),
+            &none,
+            &v(&["US"]),
+            &none
+        ));
+        assert!(!matches(
+            &posting("x", "Austin, TX, USA", None),
+            &none,
+            &v(&["United Kingdom"]),
             &none
         ));
     }

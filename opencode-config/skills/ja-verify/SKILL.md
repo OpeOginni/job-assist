@@ -8,10 +8,13 @@ description: A second, independent reading of a generated CV and letter. Reports
 The task names a job folder, `jobs/<id>/`. You did not write these documents. Read them as an
 auditor would and write `jobs/<id>/verify.json`. You change no other file.
 
-1. Read `cv.md` (numbered lines) and `answers.json`. These are the only sources.
+1. Read `cv.md` (numbered lines) and `answers.json`. These are the only sources. Read
+   `jobs/<id>/job.json` too, for the company and job title step 3 allows.
 2. Read `jobs/<id>/cv.json` and `jobs/<id>/letter.json`, whichever exist. For every `text`, and
    for every entry's title, organisation and dates, look up the cited `sources` (`cv:10` is line
-   10 of `cv.md`, `answer:a7` is that answer) and compare.
+   10 of `cv.md`, `answer:a7` is that answer) and compare. Skip the letter's `greeting`,
+   `closing` and `signature`, and a last sentence that is a plain closing with no facts and no
+   sources.
 3. A statement is unsupported when any part of it goes beyond what its cited sources say:
    - a fact, number, date, employer, title, tool or qualification the sources do not contain;
    - more scope, seniority or ownership than the sources give: "helped" became "led",
@@ -27,7 +30,12 @@ auditor would and write `jobs/<id>/verify.json`. You change no other file.
    Rewording, reordering and dropping detail are fine. Naming the employer and job title from
    `jobs/<id>/job.json` (the role being applied for) is allowed in a cover letter without needing a
    CV citation. Judge only what the cited sources state, not what is likely true.
-4. Write the findings. `path` follows the JSON structure of the document.
+4. Write the findings: one item per unsupported statement, with `text` copied from the document
+   word for word. `path` says where it is, in exactly this form:
+   - CV: `name`, `contact[0]`, `summary[0]`, `sections[0].entries[1]` (an entry's title,
+     organisation and dates together), `sections[0].entries[1].bullets[2]`, `sections[1].lines[0]`;
+   - letter: `paragraphs[0][2]`, the third sentence of the first paragraph.
+   The file holds exactly two keys, `cv` and `letter`, both lists, and nothing else.
 
 ```json
 {
@@ -42,5 +50,5 @@ auditor would and write `jobs/<id>/verify.json`. You change no other file.
 }
 ```
 
-Both lists are empty when every statement is supported. Done when every text in both documents
-has been compared once.
+Both lists are there and empty when every statement is supported. Done when every text in both
+documents has been compared once.

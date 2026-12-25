@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="1024" height="1024">
+ <defs>
+  <linearGradient id="sky" x1=".22" y1="0" x2=".7" y2="1"><stop stop-color="#c1e6f4"/><stop offset=".62" stop-color="#dcf4e3"/><stop offset="1" stop-color="#ffebbc"/></linearGradient>
+  <linearGradient id="folder" x1=".35" y1="0" x2=".48" y2="1"><stop stop-color="#139fa5"/><stop offset="1" stop-color="#006478"/></linearGradient>
+  <filter id="shade" x="-25%" y="-30%" width="160%" height="175%"><feDropShadow dx="0" dy="8" stdDeviation="7" flood-color="#134055" flood-opacity=".25"/></filter>
+ </defs>
+ <rect width="256" height="256" rx="57" fill="url(#sky)"/>
+ <rect x="2" y="2" width="252" height="252" rx="55" stroke="white" opacity=".58" stroke-width="3" fill="none"/>
+ <g filter="url(#shade)">
+  <path d="M36 193V68Q36 51 53 51h44q9 0 16 8l13 14h77q17 0 17 17v103Z" fill="#07596b"/>
+  <rect x="59" y="59" width="139" height="113" rx="9" fill="#f3ce88" transform="rotate(-13 128 115)"/>
+  <rect x="62" y="58" width="139" height="113" rx="9" fill="#fffdf5" transform="rotate(8 132 115)"/>
+  <path d="M83 76h87" stroke="#bcd3d0" stroke-linecap="round" stroke-width="6" transform="rotate(8 132 115)"/>
+  <path d="M29 115Q27 98 44 98h168q17 0 15 17l-8 78q-2 17-19 17H56q-17 0-19-17Z" fill="url(#folder)"/>
+  <path d="M128 122v63m-27-47 54 31m-54 0 54-31" fill="none" stroke="#fffcf0" stroke-width="14" stroke-linecap="round"/>
+ </g>
+</svg>

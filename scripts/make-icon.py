@@ -1,6 +1,6 @@
 """Makes every size of the app icon from assets/icon.png (1024 px).
 
-Writes assets/icon.ico (Windows), app/src/ui/assets/mark-192.rgba (the mark inside the app) and, on
+Writes assets/icon.ico (Windows), site/public/img/icon.png, app/src/ui/assets/mark-192.rgba and, on
 macOS, assets/icon.icns. Run from anywhere: `python3 scripts/make-icon.py` (needs Pillow).
 
 After editing assets/icon.svg, add `--render` to redraw assets/icon.png from it first (also needs
@@ -39,8 +39,9 @@ def main():
         sys.exit(f"assets/icon.png must be 1024x1024, not {icon.width}x{icon.height}")
     # Windows icons fill their square, so the .ico drops most of the macOS margin.
     icon.crop((84, 84, 940, 940)).save(ASSETS / "icon.ico", sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
-    # The mark inside the app has no margin: the crop is the tile itself.
-    MARK.write_bytes(icon.crop((97, 97, 927, 927)).resize((192, 192), Image.LANCZOS).tobytes())
+    mark = icon.crop((97, 97, 927, 927))
+    MARK.write_bytes(mark.resize((192, 192), Image.LANCZOS).tobytes())
+    mark.resize((256, 256), Image.LANCZOS).save(ROOT / "site/public/img/icon.png")
     if sys.platform == "darwin":
         with tempfile.TemporaryDirectory() as tmp:
             iconset = Path(tmp) / "icon.iconset"

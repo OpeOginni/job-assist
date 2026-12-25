@@ -26,7 +26,7 @@ function Run([string]$file, [string[]]$arguments, [int]$seconds = 180) {
 function Silent([string]$file, [string]$log) { Run $file '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=$work\$log" }
 
 Check ((Silent $Installer 'install.log') -eq 0) 'silent install exits 0'
-foreach ($file in 'job-search-assistant.exe', 'opencode.exe', 'browse.exe', 'THIRD_PARTY_NOTICES.md') {
+foreach ($file in 'job-search-assistant.exe', 'opencode.exe', 'browse.exe', 'THIRD_PARTY_NOTICES.md', 'LICENSE.txt') {
     Check (Test-Path (Join-Path $app $file)) "$file is installed"
 }
 Check ((New-Object -ComObject WScript.Shell).CreateShortcut($shortcut).TargetPath -eq $exe) 'the Start menu shortcut opens the app'

@@ -52,6 +52,7 @@ pub const SCENES: &[Scene] = &[
     }),
     ("profile-accounts", |s| {
         base(s);
+        s.update = crate::updates::Status::Current;
         s.screen = Screen::Profile;
         s.profile_tab = ProfileTab::Accounts;
         s.connected = vec!["openai".into(), "openrouter".into()];
@@ -61,6 +62,106 @@ pub const SCENES: &[Scene] = &[
             account("cred_3", "openrouter", true),
         ];
         s.key_provider = "opencode";
+    }),
+    // "Add an AI account" on Profile > Settings: the first-run account step alone.
+    ("profile-x-add-account", |s| {
+        base(s);
+        s.screen = Screen::Profile;
+        s.profile_tab = ProfileTab::Accounts;
+        s.connected = vec!["openai".into(), "openrouter".into()];
+        s.accounts = vec![
+            account("cred_1", "openai", false),
+            account("cred_2", "openai", true),
+            account("cred_3", "openrouter", true),
+        ];
+        s.setup_open = true;
+        s.adding_account = true;
+    }),
+    ("profile-x-add-account-waiting", |s| {
+        base(s);
+        s.screen = Screen::Profile;
+        s.profile_tab = ProfileTab::Accounts;
+        s.accounts = vec![account("cred_1", "openai", true)];
+        s.sign_in = SignIn::Waiting {
+            provider: "openai",
+            code: Some("Enter code: QX4M-82TD".into()),
+        };
+        s.setup_open = true;
+        s.adding_account = true;
+    }),
+    ("profile-x-login-menu", |s| {
+        base(s);
+        s.screen = Screen::Profile;
+        s.profile_tab = ProfileTab::Accounts;
+        s.logins = Some(Logins::unopened(&s.paths));
+        s.login_list = vec![
+            Login {
+                id: "e8e1".into(),
+                company: "Acme Analytics".into(),
+                site: "acme.wd3.myworkdayjobs.com".into(),
+                username: "amara.okafor@example.com".into(),
+            },
+            Login {
+                id: "b20c".into(),
+                company: String::new(),
+                site: "uk.indeed.com".into(),
+                username: "amara.okafor@example.com".into(),
+            },
+        ];
+        s.login_shown = Some(("e8e1".into(), "plum-Ferry-41-quiet".into()));
+        s.login_menu = Some("e8e1".into());
+    }),
+    ("profile-x-cv-editing", |s| {
+        base(s);
+        s.screen = Screen::Profile;
+        s.cv_editing = true;
+    }),
+    ("profile-x-cv-changed", |s| {
+        base(s);
+        s.screen = Screen::Profile;
+        s.cv_editing = true;
+        s.cv = TextEdit::new(format!("{CV}\nFirst Aid at Work certificate (2024)"));
+    }),
+    // Where each application stands, from its row: every date's meaning, and the Update menu.
+    ("apps-update-menu", |s| {
+        base(s);
+        with_jobs(s);
+        s.jobs[1].0.status = Status::Ready;
+        s.jobs[2].0.status = Status::Interview;
+        let mut recent = job(
+            "s2",
+            "Data Analyst",
+            "Flutterwave",
+            "Lagos",
+            "applied",
+            "https://flutterwave.com/careers/7",
+        );
+        recent.history[0].date = crate::store::today();
+        s.jobs.push((recent, None));
+        s.jobs.push((
+            job(
+                "s1",
+                "Junior BI Analyst",
+                "Paystack",
+                "Lagos",
+                "sent",
+                "https://paystack.com/careers/1",
+            ),
+            None,
+        ));
+        s.jobs.push((
+            job(
+                "r1",
+                "Insights Analyst",
+                "Kuda",
+                "Remote",
+                "rejected",
+                "https://kuda.com/careers/2",
+            ),
+            None,
+        ));
+        s.screen = Screen::Applications;
+        s.apps_menu = Some("s1".into());
     }),
     ("setup-done", |s| {
         base(s);
@@ -177,6 +278,48 @@ pub const SCENES: &[Scene] = &[
         s.selected = Some("g1".into());
         s.job_menu = true;
         s.open_asks = vec![0];
+    }),
+    // The band after a search, each line with its next step, and a found job not checked yet.
+    ("jobs-find-notes", |s| {
+        base(s);
+        with_jobs(s);
+        with_found(s);
+        s.selected = Some("w1".into());
+        s.find_found = Some(3);
+        s.find_notes = vec![
+            crate::find::Note {
+                text: "Acme Analytics has no job board the app can read.".into(),
+                next: crate::find::Next::PasteLink,
+            },
+            crate::find::Note {
+                text:
+                    "Reed needs you to sign in or check something in Chrome before it shows jobs."
+                        .into(),
+                next: crate::find::Next::Open {
+                    site: "Reed".into(),
+                    link: "https://www.reed.co.uk".into(),
+                },
+            },
+            "We couldn't reach the jobs of Monzo just now. We'll try again next time.".into(),
+        ];
+    }),
+    ("jobs-found-menu", |s| {
+        base(s);
+        with_jobs(s);
+        with_found(s);
+        s.selected = Some("w1".into());
+        s.job_menu = true;
+    }),
+    // What is typed decides the bar's icon and button.
+    ("jobs-bar-link", |s| {
+        base(s);
+        with_jobs(s);
+        s.url = TextEdit::new("https://boards.greenhouse.io/wise/jobs/4410");
+    }),
+    ("jobs-bar-words", |s| {
+        base(s);
+        with_jobs(s);
+        s.url = TextEdit::new("Find remote data analyst jobs in London");
     }),
     // Every state the chat can be in, for looking them over together.
     ("assistant-attached", |s| {
@@ -583,18 +726,6 @@ pub const SCENES: &[Scene] = &[
         s.screen = Screen::Applications;
     }),
     // ---- Finding jobs, CV import, tracker housekeeping ----
-    ("find-results", |s| {
-        base(s);
-        with_jobs(s);
-        with_found(s);
-        s.selected = Some("w1".into());
-        s.find_found = Some(3);
-        s.find_notes = vec![
-            "We can't follow Acme Analytics yet. You can still paste links to its jobs.".into(),
-            "Reed needs you: the page asked you to sign in. Open it in Chrome and sort that out (sign in if it asks), then ask again.".into(),
-        ];
-        s.status_menu = Some("w1".into());
-    }),
     ("find-running", |s| {
         base(s);
         with_jobs(s);
@@ -835,12 +966,17 @@ pub const SCENES: &[Scene] = &[
                     "DeepSeek Flash Latest",
                 ),
                 ("openrouter/~openai/gpt-terra-latest", "GPT Terra Latest"),
-                (
-                    "opencode/deepseek-v4.1-flash-free",
-                    "DeepSeek V4.1 Flash Free",
-                ),
-                ("opencode-go/kimi-k3.1-pro", "Kimi K3.1 Pro"),
+                // The newest of each, as OpenCode 2.6.7 lists them: Go's GLM-5.4 replaced its
+                // GLM-5.3, while Zen's newest is still GLM-5.3.
+                ("opencode/claude-opus-5-6", "Claude Opus 5.6"),
+                ("opencode/claude-sonnet-5-6", "Claude Sonnet 5.6"),
+                ("opencode/glm-5.3-fast", "GLM-5.3 Fast"),
+                ("opencode/gemini-4-neon", "Gemini 4 Neon"),
+                ("opencode/glm-5.3", "GLM-5.3"),
+                ("opencode-go/kimi-k3.2-flash", "Kimi K3.2 Flash"),
+                ("opencode-go/glm-5.3-fast", "GLM-5.3 Fast"),
                 ("opencode-go/glm-5.4", "GLM-5.4"),
+                ("opencode-go/minimax-m4", "MiniMax M4"),
             ]
             .map(|(id, name)| (ModelRef::parse(id), name.to_owned())),
         );
@@ -1090,22 +1226,17 @@ fn with_files(s: &mut State) {
     s.chat_busy = false;
 }
 
-/// The models the composer offers, the first one picked.
+/// The models the composer offers (the newest of each), the first one picked.
 fn with_models(s: &mut State) {
-    s.models = crate::chat::newest_models(
-        [
-            ("gpt-6.2-sol", "GPT-6.2 Sol"),
-            ("gpt-6.2-sol-fast", "GPT-6.2 Sol Fast"),
-            ("gpt-6.2-astra", "GPT-6.2 Astra"),
-            ("gpt-6.1-terra", "GPT-6.1 Terra"),
-            ("gpt-6.1-sol", "GPT-6.1 Sol"),
-            ("gpt-6-luna", "GPT-6 Luna"),
-            ("gpt-6-astra", "GPT-6 Astra"),
-            ("gpt-5.6-luna", "GPT-5.6 Luna"),
-        ]
-        .map(|(a, b)| (ModelRef::parse(a), b.to_owned()))
-        .to_vec(),
-    );
+    s.models = [
+        ("gpt-6.2-sol", "GPT-6.2 Sol"),
+        ("gpt-6.2-sol-fast", "GPT-6.2 Sol Fast"),
+        ("gpt-6.2-astra", "GPT-6.2 Astra"),
+        ("gpt-6.1-terra", "GPT-6.1 Terra"),
+        ("gpt-6-luna", "GPT-6 Luna"),
+    ]
+    .map(|(a, b)| (ModelRef::parse(a), b.to_owned()))
+    .to_vec();
     s.model = Some(ModelRef::parse("gpt-6.2-sol"));
 }
 

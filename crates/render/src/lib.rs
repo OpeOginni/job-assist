@@ -10,7 +10,7 @@ pub use pdf::pdf_pages;
 use std::path::PathBuf;
 use std::sync::{LazyLock, OnceLock};
 
-use jsa_doc::{CvDoc, LetterDoc};
+use jsa_doc::{CvDoc, LetterDoc, needs_joiners};
 use serde_json::{Value as Json, json};
 use typst::diag::{FileError, FileResult, SourceDiagnostic};
 use typst::foundations::{Bytes, Datetime, Duration};
@@ -84,10 +84,14 @@ pub fn render_letter(
 
 /// Characters that applicant-tracking systems misread: smart quotes, long dashes, ellipsis,
 /// non-breaking and zero-width spaces, arrows, emoji. Applied to all text before rendering.
+/// `lang` is the text's language code: only English turns arrows into "to" and "from". The
+/// zero-width joiner and non-joiner stay next to letters of scripts that need them (Persian,
+/// Urdu, Hindi).
 ///
 /// The map follows `normalizeTextForATS` in career-ops `generate-pdf.mjs`
 /// (https://github.com/santifer/career-ops, MIT licence).
-pub fn normalize_ats(text: &str) -> String {
+pub fn normalize_ats(text: &str, lang: &str) -> String {
+    let english = lang_code(lang) == "en";
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
     // After an arrow, middle dot or bullet, the whitespace that follows it is dropped.
@@ -106,8 +110,8 @@ pub fn normalize_ats(text: &str) -> String {
         }
         // Characters that swallow the whitespace around them.
         let joined = match c {
-            '\u{2192}' => Some(" to "),
-            '\u{2190}' => Some(" from "),
+            '\u{2192}' if english => Some(" to "),
+            '\u{2190}' if english => Some(" from "),
             '\u{2191}' | '\u{2193}' => Some(" "),
             // A Catalan l·l is a letter pair inside a word, not a separator.
             '\u{00B7}'
@@ -130,6 +134,12 @@ pub fn normalize_ats(text: &str) -> String {
             '\u{201C}' | '\u{201D}' | '\u{201E}' | '\u{201F}' => out.push('"'),
             '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}' => out.push('\''),
             '\u{2026}' => out.push_str("..."),
+            '\u{200C}' | '\u{200D}'
+                if out.chars().next_back().is_some_and(needs_joiners)
+                    || chars.peek().is_some_and(|n| needs_joiners(*n)) =>
+            {
+                out.push(c)
+            }
             '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{2060}' | '\u{FEFF}' => {}
             '\u{00A0}' => out.push(' '),
             c => out.push(c),
@@ -138,11 +148,11 @@ pub fn normalize_ats(text: &str) -> String {
     out
 }
 
-fn normalize_json(value: &mut Json) {
+fn normalize_json(value: &mut Json, lang: &str) {
     match value {
-        Json::String(s) => *s = normalize_ats(s),
-        Json::Array(items) => items.iter_mut().for_each(normalize_json),
-        Json::Object(map) => map.values_mut().for_each(normalize_json),
+        Json::String(s) => *s = normalize_ats(s, lang),
+        Json::Array(items) => items.iter_mut().for_each(|v| normalize_json(v, lang)),
+        Json::Object(map) => map.values_mut().for_each(|v| normalize_json(v, lang)),
         _ => {}
     }
 }
@@ -258,28 +268,8 @@ fn lang_code(lang: &str) -> String {
     }
 }
 
-fn compile(template: &str, mut data: Json, lang: &str, paper: Paper) -> Result<Rendered, String> {
-    normalize_json(&mut data);
-    data["paper"] = match paper {
-        Paper::A4 => "a4",
-        Paper::Letter => "us-letter",
-    }
-    .into();
-    data["lang"] = lang_code(lang).into();
-    let world = DocWorld {
-        main: Source::detached(template),
-        data: Bytes::new(data.to_string().into_bytes()),
-    };
-    let compiled = typst::compile::<PagedDocument>(&world);
-    let mut warnings: Vec<String> = compiled
-        .warnings
-        .iter()
-        .map(|d| d.message.to_string())
-        .collect();
-    let document = compiled.output.map_err(errors)?;
-    for page in document.pages() {
-        missing_glyphs(&page.frame, &mut warnings);
-    }
+fn compile(template: &str, data: Json, lang: &str, paper: Paper) -> Result<Rendered, String> {
+    let (document, warnings) = typeset(template, data, lang, paper)?;
     let pdf = typst_pdf::pdf(&document, &typst_pdf::PdfOptions::default()).map_err(errors)?;
     let options = typst_render::RenderOptions {
         pixel_per_pt: 2.0.into(),
@@ -302,6 +292,38 @@ fn compile(template: &str, mut data: Json, lang: &str, paper: Paper) -> Result<R
         pages,
         warnings,
     })
+}
+
+/// The laid-out pages, with Typst's warnings and the characters no font has.
+fn typeset(
+    template: &str,
+    mut data: Json,
+    lang: &str,
+    paper: Paper,
+) -> Result<(PagedDocument, Vec<String>), String> {
+    let lang = lang_code(lang);
+    normalize_json(&mut data, &lang);
+    data["paper"] = match paper {
+        Paper::A4 => "a4",
+        Paper::Letter => "us-letter",
+    }
+    .into();
+    data["lang"] = lang.into();
+    let world = DocWorld {
+        main: Source::detached(template),
+        data: Bytes::new(data.to_string().into_bytes()),
+    };
+    let compiled = typst::compile::<PagedDocument>(&world);
+    let mut warnings: Vec<String> = compiled
+        .warnings
+        .iter()
+        .map(|d| d.message.to_string())
+        .collect();
+    let document = compiled.output.map_err(errors)?;
+    for page in document.pages() {
+        missing_glyphs(&page.frame, &mut warnings);
+    }
+    Ok((document, warnings))
 }
 
 /// Characters no font has, which print as empty boxes. Typst lays them out without a warning.

@@ -1,0 +1,265 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>J*b Assist: find jobs that fit and apply with less typing</title>
+<meta name="description" content="A desktop app for Mac and Windows that finds jobs, checks them against your CV, writes your application and fills in the form.">
+<meta name="theme-color" content="#0a0e22">
+<link rel="icon" href="../img/icon.png">
+<style>
+  :root {
+    color-scheme: dark;
+    --midnight: #0a0e22;
+    --deep: #060918;
+    --raised: #1a2042;
+    --text: #eceefb;
+    --muted: #a9b0d3;
+    --lavender: #c5bfff;
+    --lavender-down: #aca4f5;
+    --ink: #14123a;
+  }
+
+  * { box-sizing: border-box; margin: 0; }
+
+  body {
+    background: var(--midnight);
+    color: var(--text);
+    font: 400 1rem/1.5 "SF Pro Text", system-ui, "Segoe UI Variable Text", "Segoe UI", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .wrap { width: min(1240px, 100% - 3rem); margin-inline: auto; }
+  a { color: inherit; text-underline-offset: .2em; text-decoration-color: #69719f; }
+  a:hover { text-decoration-color: currentColor; }
+  :focus-visible { outline: 2px solid var(--lavender); outline-offset: 3px; }
+
+  .bar { display: flex; align-items: center; justify-content: space-between; padding-block: 1rem; }
+  .brand { display: flex; align-items: center; gap: .6rem; font-weight: 600; }
+  .bar > a { padding-block: .6rem; color: var(--muted); font-size: .9375rem; }
+
+  /* Opening */
+  .intro {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 2rem 4rem;
+    align-items: end;
+    padding-block: 1.75rem 2.5rem;
+  }
+  h1 {
+    max-width: 15em;
+    font: 650 clamp(2.125rem, 4vw, 3.25rem)/1.06 "SF Pro Display", system-ui, "Segoe UI Variable Display", "Segoe UI", sans-serif;
+    letter-spacing: -.032em;
+    text-wrap: balance;
+  }
+  .intro p { max-width: 36rem; margin-top: 1rem; color: var(--muted); font-size: 1.0625rem; text-wrap: pretty; }
+
+  .downloads { display: flex; gap: 2px; border-radius: 12px; }
+  .downloads a {
+    padding: .7rem 1.15rem .75rem;
+    background: var(--lavender);
+    color: var(--ink);
+    font-weight: 650;
+    line-height: 1.3;
+    text-decoration: none;
+    white-space: nowrap;
+  }
+  .downloads a:first-child { border-radius: 12px 3px 3px 12px; }
+  .downloads a:last-child { border-radius: 3px 12px 12px 3px; }
+  .downloads a:hover { background: var(--lavender-down); }
+  .downloads span { display: block; font-size: .8125rem; font-weight: 500; }
+  .intro .aside { margin-top: .7rem; font-size: .875rem; }
+
+  /* The lit stage */
+  .show { background: linear-gradient(var(--midnight), var(--deep) 45%); padding-bottom: 4rem; }
+  .show .wrap { display: grid; grid-template-columns: 17.5rem minmax(0, 1fr); gap: 1.75rem; align-items: start; }
+
+  .steps { display: grid; gap: .25rem; padding: 0; margin-left: -1rem; list-style: none; }
+  .steps button {
+    display: block;
+    width: 100%;
+    padding: .85rem 1rem .95rem;
+    border: 0;
+    border-radius: 10px;
+    background: none;
+    color: var(--muted);
+    font: inherit;
+    font-size: .9375rem;
+    line-height: 1.45;
+    text-align: left;
+    cursor: pointer;
+  }
+  .steps b { display: block; margin-bottom: .15rem; color: var(--text); font-size: 1.0625rem; font-weight: 600; }
+  .steps button:hover { background: #12183a; }
+  .steps button[aria-pressed="true"] { background: var(--raised); color: #c9cee9; }
+
+  .stage {
+    position: relative;
+    overflow: hidden;
+    aspect-ratio: 1400 / 910;
+    border-radius: 12px;
+    background: #131311;
+    box-shadow: 0 0 0 1px #ffffff1f, 0 30px 80px #0009;
+  }
+  /* x, y, w, h: lit area in screenshot pixels. mx, my, mw: phone crop. */
+  .stage[data-step="0"] { --x: 256; --y: 460; --w: 356; --h: 430; --mx: 250; --my: 463; --mw: 370; }
+  .stage[data-step="1"] { --x: 634; --y: 166; --w: 752; --h: 452; --mx: 636; --my: 372; --mw: 650; }
+  .stage[data-step="2"] { --x: 634; --y: 166; --w: 750; --h: 354; --mx: 652; --my: 301; --mw: 650; }
+  .stage[data-step="3"] { --x: 634; --y: 166; --w: 560; --h: 568; --mx: 636; --my: 166; --mw: 650; }
+
+  .canvas { position: absolute; inset: 0; }
+  .canvas img {
+    position: absolute; inset: 0;
+    width: 100%; height: 100%;
+    opacity: 0; visibility: hidden;
+    transition: opacity .35s, visibility .35s;
+  }
+  .canvas img.on { opacity: 1; visibility: visible; }
+  .light {
+    position: absolute;
+    left: calc(var(--x) / 1400 * 100%);
+    top: calc(var(--y) / 910 * 100%);
+    width: calc(var(--w) / 1400 * 100%);
+    height: calc(var(--h) / 910 * 100%);
+    border-radius: 14px;
+    box-shadow: 0 0 28px 2000px #050818a8;
+    pointer-events: none;
+    transition: left .6s, top .6s, width .6s, height .6s;
+    transition-timing-function: cubic-bezier(.3, .8, .25, 1);
+    animation: dim 1.1s .35s ease-out backwards;
+  }
+  @keyframes dim { from { opacity: 0; } }
+
+  /* Facts */
+  .facts { background: var(--deep); padding-bottom: 4rem; }
+  .facts .wrap { display: grid; grid-template-columns: 1fr 1fr; gap: 2.5rem 5rem; }
+  h2 { font-size: 1.5rem; font-weight: 620; line-height: 1.2; letter-spacing: -.02em; }
+  .facts p { max-width: 34rem; margin-top: .8rem; color: var(--muted); }
+  .facts strong { color: var(--text); font-weight: 600; }
+
+  footer { padding-block: 1.5rem; color: var(--muted); font-size: .875rem; }
+  footer .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .75rem 2rem; }
+  footer nav { display: flex; flex-wrap: wrap; gap: .5rem 1.5rem; }
+
+  @media (max-width: 1040px) {
+    .intro { grid-template-columns: 1fr; }
+    .show .wrap { grid-template-columns: 1fr; }
+    .stage { order: -1; }
+    .steps { grid-template-columns: 1fr 1fr; margin-inline: -1rem; }
+  }
+
+  @media (max-width: 640px) {
+    .wrap { width: calc(100% - 2.5rem); }
+    .bar { padding-block: .6rem; }
+    .intro { gap: 1.5rem; padding-block: 1rem 2rem; }
+    .downloads a { flex: 1 1 auto; padding-inline: .8rem; font-size: .9375rem; }
+    .downloads span { font-size: .75rem; }
+
+    .show, .facts { padding-bottom: 2.75rem; }
+    .show .wrap { gap: 1rem; }
+    .stage { aspect-ratio: 650 / 373; }
+    .canvas {
+      inset: auto;
+      width: calc(1400 / var(--mw) * 100%);
+      aspect-ratio: 1400 / 910;
+      left: calc(var(--mx) / var(--mw) * -100%);
+      top: calc(var(--my) / var(--mw) * 650 / 373 * -100%);
+    }
+    .canvas img { transition: none; }
+    .light { display: none; }
+
+    .steps { grid-template-columns: 1fr; margin-inline: -.5rem; }
+    .steps button { padding: .7rem .9rem; }
+    .steps b { margin: 0; }
+    .steps button[aria-pressed="false"] span { display: none; }
+    .facts .wrap { grid-template-columns: 1fr; }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .light, .canvas img { animation: none; transition: none; }
+  }
+</style>
+</head>
+<body>
+
+<header class="wrap bar">
+  <div class="brand"><img src="../img/icon.png" width="36" height="36" alt="">J*b Assist</div>
+  <a href="https://github.com/OpeOginni/job-search-assistant">View on GitHub</a>
+</header>
+
+<main>
+  <section class="wrap intro">
+    <div>
+      <h1>Find jobs that fit. Apply without starting from scratch.</h1>
+      <p>J*b Assist is a desktop app that helps you look for work, whatever the job. Give it your CV once, and it helps from the first search to the finished form.</p>
+    </div>
+    <div>
+      <div class="downloads" role="group" aria-label="Download J*b Assist">
+        <a href="https://github.com/OpeOginni/job-search-assistant/releases/latest" data-file="macos-arm64.dmg">Mac <span>Apple silicon</span></a>
+        <a href="https://github.com/OpeOginni/job-search-assistant/releases/latest" data-file="macos-x64.dmg">Mac <span>Intel</span></a>
+        <a href="https://github.com/OpeOginni/job-search-assistant/releases/latest" data-file="windows-x64.exe">Windows <span>10 or 11</span></a>
+      </div>
+      <p class="aside">Your computer will warn you that the app isn’t signed yet. <a href="https://github.com/OpeOginni/job-search-assistant/blob/main/docs/INSTALL.md">See what to click</a></p>
+    </div>
+  </section>
+
+  <section class="show" aria-label="What the app does">
+    <div class="wrap">
+      <ol class="steps">
+        <li><button type="button" aria-pressed="true"><b>Find jobs</b> <span>It searches the employers and job sites you choose, or checks a link you paste.</span></button></li>
+        <li><button type="button" aria-pressed="false"><b>See how well they fit</b> <span>It compares each job with your CV and tells you what matches and what doesn’t.</span></button></li>
+        <li><button type="button" aria-pressed="false"><b>Get a CV and cover letter</b> <span>Both are written for that job. Every line is checked against your CV and your answers.</span></button></li>
+        <li><button type="button" aria-pressed="false"><b>Fill in the form</b> <span>It fills in the application in your own Chrome, and sends it only when you say so.</span></button></li>
+      </ol>
+      <div class="stage" data-step="0">
+        <div class="canvas">
+          <img class="on" src="../img/jobs-find-notes-dark.webp" width="1400" height="910" alt="The jobs list after a search, with each job marked as a strong match, maybe, not a fit or not checked yet.">
+          <img src="../img/scored-good-dark.webp" width="1400" height="910" alt="A reporting analyst job marked as a strong match, with 4 of the 5 things the employer asks for.">
+          <img src="../img/documents-dark.webp" width="1400" height="910" alt="A CV written for the job, with buttons to edit the text or open the PDF.">
+          <img src="../img/apply-review-dark.webp" width="1400" height="910" alt="The filled-in application, ready to review. A note says nothing is sent until you say so.">
+          <div class="light"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="facts">
+    <div class="wrap">
+      <div>
+        <h2>Your files stay on your computer</h2>
+        <p>They live in a normal folder in your home folder. J*b Assist has no account or server of its own.</p>
+        <p>The AI account you connect sees what it works on, such as your CV and the job posting. It never sees your job site passwords.</p>
+      </div>
+      <div>
+        <h2>What you need</h2>
+        <p><strong>A computer.</strong> A Mac with macOS 13 or later (macOS 12 on Intel), or a PC with Windows 10 or 11.</p>
+        <p><strong>Google Chrome.</strong> The app uses it to search job sites and fill in forms.</p>
+        <p><strong>An AI account.</strong> A paid ChatGPT plan, a paid Claude plan with Claude Code installed, or an OpenCode or OpenRouter key.</p>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <p>The asterisk is there because some people find the word upsetting.</p>
+    <nav aria-label="Footer">
+      <a href="https://github.com/OpeOginni/job-search-assistant/blob/main/docs/INSTALL.md">Install guide</a>
+      <a href="https://github.com/OpeOginni/job-search-assistant/blob/main/LICENSE">MIT licence</a>
+    </nav>
+  </div>
+</footer>
+
+<script>
+  const stage = document.querySelector('.stage');
+  const shots = stage.querySelectorAll('img');
+  const steps = document.querySelectorAll('.steps button');
+  steps.forEach((button, i) => button.addEventListener('click', () => {
+    stage.dataset.step = i;
+    steps.forEach((b, n) => b.setAttribute('aria-pressed', n === i));
+    shots.forEach((s, n) => s.classList.toggle('on', n === i));
+  }));
+</script>
+<script src="downloads.js"></script>
+</body>
+</html>

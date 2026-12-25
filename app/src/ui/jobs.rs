@@ -6,9 +6,9 @@ use rune::{Align, Anim, Curve, Easing, El, Icon, Side, Transition, Tx, col, row,
 use super::icons;
 use super::look::{self, Brand, Look, On, READ_W, Tone, WIDE_W, space, ty};
 use super::notices;
-use crate::chat;
 use crate::state::{self, JobSort, Phase, Run, State};
 use crate::store::{Job, Requirement, Score, Status};
+use crate::{chat, find};
 
 /// The list's width beside an open job.
 const LIST_W: f32 = 318.0;
@@ -79,7 +79,14 @@ fn open_job(s: &mut State, tx: &mut Tx, id: &str) {
 /// checked, a sentence goes to the Assistant, and with nothing typed the app looks for jobs.
 fn add_bar(s: &State, t: &Look) -> El {
     let ready = matches!(s.phase, Phase::Ready) && s.signed_in();
-    let button = match chat::bar_route(&s.url.text) {
+    let route = chat::bar_route(&s.url.text);
+    // The icon says what the box will do with what is in it, as the button does.
+    let lead = match route {
+        chat::BarRoute::Link => &icons::LINK,
+        chat::BarRoute::Chat(_) => &icons::MESSAGE_SQUARE,
+        chat::BarRoute::Nothing => &icons::PLUS,
+    };
+    let button = match route {
         chat::BarRoute::Chat(_) => Some(
             look::primary("Ask the assistant")
                 .build(t)
@@ -100,11 +107,11 @@ fn add_bar(s: &State, t: &Look) -> El {
             col().key("job-url").grow(1.0).shrink().min_w(0.0).child(
                 look::input(
                     &s.url,
-                    "Paste a job link, or say what you want",
-                    "Paste a job link, or say what you want",
+                    "Paste a job link, or ask for jobs",
+                    "Paste a job link, or ask for jobs",
                     On::Canvas,
                 )
-                .leading(&icons::SEARCH)
+                .leading(lead)
                 .build(
                     |s: &mut State| &mut s.url,
                     Some(Box::new(|s: &mut State, _: &mut Tx| chat::submit_bar(s))),
@@ -433,7 +440,14 @@ fn list_row(s: &State, job: &Job, score: Option<&Score>, t: &Look) -> El {
         .shrink()
         .min_w(0.0)
         .gap(1.0)
-        .child(look::line(job_name(job), ty::BODY_STRONG, t.c.ink).w_full())
+        .child(
+            text(job_name(job))
+                .font(ty::BODY_STRONG)
+                .color(t.c.ink)
+                .max_lines(2)
+                .w_full()
+                .min_w(0.0),
+        )
         .children(meta.map(|m| look::line(m, ty::META, t.c.ink_2).w_full()));
     let row = look::list_row(selected, t)
         .key(format!("job-{}", job.id))
@@ -525,7 +539,7 @@ fn findings(s: &State, job: &Job, score: Option<&Score>, t: &Look) -> Vec<El> {
         (Status::Unreadable, _) => out.push(unreadable(s, job, score, t)),
         (Status::Failed, _) => out.push(failed(job, t)),
         (_, Some(score)) if score.error.is_none() => out.extend(verdict(s, job, score, t)),
-        _ => out.push(not_checked(job, t)),
+        _ => out.push(not_checked(t)),
     }
     out
 }
@@ -537,7 +551,9 @@ fn detail_header(s: &State, job: &Job, t: &Look) -> El {
     } else {
         format!("Added {}", look::short_date(&job.added))
     };
-    let meta = look::dotted([employer(job), job.location.clone(), added]);
+    let meta = look::dotted([employer(job), job.location.clone(), added.clone()]);
+    // A narrow header takes a second line rather than cutting the date short.
+    let date = meta.len() - added.len()..meta.len();
     row()
         .key("detail-header")
         .gap(14.0)
@@ -554,7 +570,7 @@ fn detail_header(s: &State, job: &Job, t: &Look) -> El {
                         .role("heading")
                         .level(1),
                 )
-                .child(look::line(meta, ty::META, t.c.ink_2)),
+                .child(look::meta(meta, t).no_wrap_range(date)),
         )
         .child(
             row()
@@ -634,6 +650,14 @@ fn actions(s: &State, job: &Job, score: Option<&Score>, t: &Look) -> El {
                     .on_press(move |s: &mut State| state::reveal_job(s, &folder)),
             );
     }
+    let check = unchecked(s, job, score).then(|| {
+        let id = job.id.clone();
+        look::primary("Check this job")
+            .icon(&icons::SEARCH)
+            .build(t)
+            .key("check-job")
+            .on_press(move |s: &mut State| state::score_job(s, &id))
+    });
     let id = job.id.clone();
     let url = job.url.clone();
     let site = Brand::job_site(&job.source).or_else(|| Brand::from_url(&job.url));
@@ -644,6 +668,7 @@ fn actions(s: &State, job: &Job, score: Option<&Score>, t: &Look) -> El {
         _ => look::secondary("Open posting", On::Sheet).icon_end(&icons::EXTERNAL_LINK),
     };
     actions
+        .children(check)
         .children(super::documents::prepare_button(s, job, score, t))
         .children(super::apply::send_button(s, job, t))
         .children(super::apply::apply_button(s, job, t))
@@ -652,13 +677,74 @@ fn actions(s: &State, job: &Job, score: Option<&Score>, t: &Look) -> El {
                 .build(t)
                 .key("open-posting")
                 .on_press(move |s: &mut State, tx: &mut Tx| {
-                    if let Err(e) = tx.open_url(&url) {
+                    if let Err(e) = open_web(tx, &url) {
                         s.error = Some(format!("Couldn't open the posting: {e}"));
                     } else if ready {
                         s.per_job_mut(&id).applying_manually = true;
                     }
                 }),
         )
+}
+
+/// Opens a page in the browser: only an http or https link, never a file or a program.
+fn open_web(tx: &mut Tx, link: &str) -> Result<(), String> {
+    let link = state::job_url(link).ok_or("its link is not a web address")?;
+    tx.open_url(&link).map_err(|e| e.to_string())
+}
+
+/// Opens a page in Google Chrome, where Browse's extension runs, so a sign-in there is one the
+/// assistant can use. Chrome is started directly, never through a shell. Without Chrome, the
+/// default browser opens it.
+fn open_in_chrome(tx: &mut Tx, link: &str) -> Result<(), String> {
+    let link = state::job_url(link).ok_or("its link is not a web address")?;
+    let mut cmd = chrome(&link);
+    let started = cmd.as_mut().is_some_and(|cmd| {
+        cmd.stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .is_ok()
+    });
+    match started {
+        true => Ok(()),
+        false => tx.open_url(&link).map_err(|e| e.to_string()),
+    }
+}
+
+/// The command that opens `link` in Google Chrome, when Chrome is installed.
+fn chrome(link: &str) -> Option<std::process::Command> {
+    #[cfg(target_os = "macos")]
+    {
+        let installed = ["/Applications", "~/Applications"].iter().any(|dir| {
+            let dir = dir.replace('~', &std::env::var("HOME").unwrap_or_default());
+            std::path::Path::new(&dir)
+                .join("Google Chrome.app")
+                .exists()
+        });
+        installed.then(|| {
+            let mut cmd = std::process::Command::new("/usr/bin/open");
+            cmd.args(["-a", "Google Chrome", link]);
+            cmd
+        })
+    }
+    #[cfg(windows)]
+    {
+        ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"]
+            .iter()
+            .filter_map(|var| std::env::var_os(var))
+            .map(|dir| std::path::Path::new(&dir).join(r"Google\Chrome\Application\chrome.exe"))
+            .find(|exe| exe.exists())
+            .map(|exe| {
+                let mut cmd = std::process::Command::new(exe);
+                cmd.arg(link);
+                cmd
+            })
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        let _ = link;
+        None
+    }
 }
 
 /// What floats above the screen: the open job's "More" menu.
@@ -669,7 +755,7 @@ pub fn overlays(s: &State, t: &Look) -> Vec<El> {
     }
 }
 
-/// Pin, where it stands, check again, open the folder, delete.
+/// Where it stands, then pin, check again, open the folder, delete.
 fn job_menu(s: &State, job: &Job, score: Option<&Score>, t: &Look) -> El {
     let can_recheck = s.run_for(&job.id).is_none()
         && score.is_some_and(|sc| sc.error.is_none())
@@ -683,24 +769,25 @@ fn job_menu(s: &State, job: &Job, score: Option<&Score>, t: &Look) -> El {
                 f(s, &id);
             })
     };
+    // Kept in the job's history, and shown in Applications.
+    let stands = Status::HAND.iter().map(|&(status, words)| {
+        let id = job.id.clone();
+        look::menu_item(None, words, job.status == status, t)
+            .key(format!("status-{}", status.as_str()))
+            .on_press(move |s: &mut State| {
+                s.job_menu = false;
+                state::set_status(s, &id, status);
+            })
+    });
     look::menu(216.0, t)
         .key("job-menu")
         .role("menu")
         .label("More for this job")
         .anchored("job-more", Side::Bottom, Align::End, 6.0)
         .modal(true, |s: &mut State| s.job_menu = false)
-        .child(act(
-            "status",
-            &icons::FLAG,
-            "Set where it stands",
-            false,
-            |s, id| {
-                s.status_menu = match s.status_menu.take() {
-                    None => Some(id.to_owned()),
-                    Some(_) => None,
-                }
-            },
-        ))
+        .child(look::menu_heading("Where it stands", t))
+        .children(stands)
+        .child(look::rule(t))
         .child(act(
             "pin",
             &icons::PIN,
@@ -789,14 +876,20 @@ fn working(s: &State, job: &Job, run: &Run, t: &Look) -> El {
         )
 }
 
-fn not_checked(job: &Job, t: &Look) -> El {
-    let id = job.id.clone();
+/// Whether the job waits for its first check: nothing found, nothing running, nothing stuck.
+fn unchecked(s: &State, job: &Job, score: Option<&Score>) -> bool {
+    s.run_for(&job.id).is_none()
+        && !matches!(job.status, Status::Unreadable | Status::Failed)
+        && !score.is_some_and(|sc| sc.error.is_none())
+}
+
+fn not_checked(t: &Look) -> El {
     look::notice(
         &icons::CLOCK,
         Tone::Quiet,
         "Not checked yet",
         Some("The assistant reads the posting and compares it with your CV. It takes a minute or two.".into()),
-        Some(look::primary("Check this job").icon(&icons::SEARCH).build(t).on_press(move |s: &mut State| state::score_job(s, &id))),
+        None,
         t,
     )
     .key("not-checked")
@@ -1067,17 +1160,30 @@ fn find_lines(s: &State, t: &Look) -> Vec<El> {
         );
     }
     for (i, note) in s.find_notes.iter().enumerate() {
+        // It wraps; its next step, when there is one, is the button beside it.
+        let said = row()
+            .shrink()
+            .min_w(0.0)
+            .gap(6.0)
+            .items_start()
+            .child(look::glyph(&icons::TRIANGLE_ALERT, look::ICON_SMALL, t.c.caution.fg).mt(2.0))
+            .child(
+                text(note.text.clone())
+                    .font(ty::META)
+                    .color(t.c.ink_2)
+                    .selectable(true)
+                    .wrap()
+                    .shrink()
+                    .min_w(0.0),
+            );
         out.push(
-            // It wraps: the end often says what to do.
             row()
+                .key(format!("find-note-{i}"))
                 .w_full()
-                .gap(6.0)
-                .items_start()
-                .child(
-                    look::glyph(&icons::TRIANGLE_ALERT, look::ICON_SMALL, t.c.caution.fg).mt(2.0),
-                )
-                .child(look::meta(note.clone(), t).shrink())
-                .key(format!("find-note-{i}")),
+                .gap(space::M)
+                .center_y()
+                .child(said)
+                .children(find_step(i, &note.next, t)),
         );
     }
     if out.is_empty() {
@@ -1103,27 +1209,34 @@ fn find_lines(s: &State, t: &Look) -> Vec<El> {
     ]
 }
 
-/// Under the header: the status menu when open, and the confirm sheet before deleting.
+/// The button under a line about finding jobs: what the person can do about it.
+fn find_step(i: usize, next: &find::Next, t: &Look) -> Option<El> {
+    let button = match next {
+        find::Next::Read => return None,
+        find::Next::Open { site, link } => {
+            let link = link.clone();
+            look::secondary(format!("Open {site}"), On::Canvas)
+                .icon_end(&icons::EXTERNAL_LINK)
+                .small()
+                .build(t)
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    if let Err(e) = open_in_chrome(tx, &link) {
+                        s.error = Some(format!("Couldn't open the site: {e}"));
+                    }
+                })
+        }
+        find::Next::PasteLink => look::secondary("Paste a job link", On::Canvas)
+            .icon(&icons::LINK)
+            .small()
+            .build(t)
+            .on_press(|_: &mut State, tx: &mut Tx| tx.focus("job-url", true)),
+    };
+    Some(button.key(format!("find-step-{i}")))
+}
+
+/// Under the header: the confirm sheet before deleting.
 fn job_tools(s: &State, job: &Job, t: &Look) -> Vec<El> {
     let mut out = Vec::new();
-    if s.status_menu.as_deref() == Some(job.id.as_str()) {
-        let choices = row()
-            .w_full()
-            .gap(space::S)
-            .flex_wrap()
-            .children(Status::HAND.iter().map(|&(status, words)| {
-                let id = job.id.clone();
-                look::choice(words, job.status == status, t)
-                    .on_press(move |s: &mut State| state::set_status(s, &id, status))
-            }));
-        out.push(look::section(
-            "status-menu",
-            "Where does this application stand?",
-            Some("Kept in the job's history, and shown in Applications."),
-            choices,
-            t,
-        ));
-    }
     if s.confirm_delete.as_deref() == Some(job.id.as_str()) {
         let id = job.id.clone();
         let actions = row()

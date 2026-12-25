@@ -1537,6 +1537,7 @@ dependencies = [
  "png",
  "rune",
  "rune-kit",
+ "semver",
  "serde",
  "serde_json",
  "ureq",

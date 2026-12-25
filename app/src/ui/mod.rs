@@ -20,8 +20,8 @@ mod setup;
 use rune::{Cx, El, HelpLook, Icon, Key, KeyEvent, Side, Tx, col, el, row};
 
 use crate::browse::BrowseStatus;
-use crate::paths::APP_NAME;
 use crate::state::{self, Phase, ProfileTab, Question, Screen, State};
+use crate::updates::{self, Status as Update};
 use look::{Look, On, Tone, space, ty};
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
@@ -34,10 +34,14 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             .delay(0.3)
             .on_focus(true),
     );
+    // An open job needs the room: in a narrow window the rail shows only its icons meanwhile.
+    let fold = matches!(s.screen, Screen::Jobs)
+        && s.selected.is_some()
+        && cx.window_width() < FOLD_RAIL_BELOW;
     let window = if s.setup_open {
         setup::page(s, &t)
     } else {
-        shell(s, &t)
+        shell(s, fold, &t)
     };
     let overlays = match s.screen {
         _ if s.setup_open => Vec::new(),
@@ -82,7 +86,7 @@ pub fn window_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     true
 }
 
-fn shell(s: &State, t: &Look) -> El {
+fn shell(s: &State, fold: bool, t: &Look) -> El {
     let page = match s.screen {
         Screen::Jobs => jobs::page(s, t),
         Screen::Applications => applications::page(s, t),
@@ -103,7 +107,7 @@ fn shell(s: &State, t: &Look) -> El {
         .w_full()
         .h_full()
         .fill(t.c.canvas)
-        .child(sidebar(s, t))
+        .child(sidebar(s, fold, t))
         .child(panel)
 }
 
@@ -294,15 +298,19 @@ pub(crate) fn job_questions(s: &State, job_id: &str, t: &Look) -> Vec<El> {
 const SIDEBAR_W: f32 = 212.0;
 /// On a Mac the window's own buttons sit at the rail's top left, at this spot on every macOS
 /// version (AppKit's own spot moves between versions), in a band above the screens' names.
-pub const TRAFFIC_LIGHTS: (f32, f32) = (16.0, 18.0);
+pub const TRAFFIC_LIGHTS: (f32, f32) = (16.0, 15.0);
 const MAC: bool = cfg!(target_os = "macos");
 /// Collapsed, the rail is as wide as the Mac's three buttons with their margin either side.
 const SIDEBAR_W_COLLAPSED: f32 = if MAC { 88.0 } else { 64.0 };
 /// The band at the rail's top: the Mac's buttons, and the one that collapses the rail.
-const RAIL_BAND: f32 = 50.0;
+const RAIL_BAND: f32 = if MAC { 44.0 } else { 50.0 };
+/// Narrower than this, the rail folds to its icons while a job is open.
+const FOLD_RAIL_BELOW: f32 = 1000.0;
 
-fn sidebar(s: &State, t: &Look) -> El {
-    let collapsed = s.sidebar_collapsed;
+/// `fold`: the window is too narrow for the whole rail beside an open job. That is the width's
+/// doing, so the person's own choice is kept for when there is room again.
+fn sidebar(s: &State, fold: bool, t: &Look) -> El {
+    let collapsed = s.sidebar_collapsed || fold;
     // The only numbers here are things that wait for the person.
     let waiting = s.jobs.iter().filter(|(j, _)| s.needs_person(j)).count();
     let nav = col()
@@ -346,27 +354,30 @@ fn sidebar(s: &State, t: &Look) -> El {
             t,
         ));
 
-    let toggle = look::rail_icon_button(
-        if collapsed {
-            &icons::PANEL_LEFT_OPEN
-        } else {
-            &icons::PANEL_LEFT_CLOSE
-        },
-        if collapsed {
+    // Folded by the width, the rail has no button to open it: only a wider window could.
+    let toggle = (s.sidebar_collapsed || !fold).then(|| {
+        look::rail_icon_button(
+            if collapsed {
+                &icons::PANEL_LEFT_OPEN
+            } else {
+                &icons::PANEL_LEFT_CLOSE
+            },
+            if collapsed {
+                "Expand sidebar"
+            } else {
+                "Collapse sidebar"
+            },
+            t,
+        )
+        .key("sidebar-toggle")
+        .help(if collapsed {
             "Expand sidebar"
         } else {
             "Collapse sidebar"
-        },
-        t,
-    )
-    .key("sidebar-toggle")
-    .help(if collapsed {
-        "Expand sidebar"
-    } else {
-        "Collapse sidebar"
-    })
-    .help_side(Side::Right)
-    .on_press(|s: &mut State| s.sidebar_collapsed = !s.sidebar_collapsed);
+        })
+        .help_side(Side::Right)
+        .on_press(|s: &mut State| s.sidebar_collapsed = !s.sidebar_collapsed)
+    });
 
     let band = row()
         .key("rail-band")
@@ -375,29 +386,13 @@ fn sidebar(s: &State, t: &Look) -> El {
         .center_y()
         .window_drag();
     // Beside the Mac's buttons while there is room, else under them.
-    let header = if collapsed && MAC {
-        vec![band, row().w_full().justify_center().child(toggle)]
-    } else if collapsed {
-        vec![band.justify_center().child(toggle)]
-    } else {
-        vec![band.justify_end().child(toggle)]
-    };
-
-    // The app's mark and name, in line with the screens' icons and names under them.
-    let mark = look::app_mark(22.0);
-    let brand = if collapsed {
-        row()
-            .w_full()
-            .justify_center()
-            .child(mark.help(APP_NAME).help_side(Side::Right))
-    } else {
-        row()
-            .w_full()
-            .px(7.0)
-            .gap(7.0)
-            .center_y()
-            .child(mark)
-            .child(look::line(APP_NAME, ty::BODY_STRONG, t.c.ink))
+    let header = match toggle {
+        None => vec![band],
+        Some(toggle) if collapsed && MAC => {
+            vec![band, row().w_full().justify_center().child(toggle)]
+        }
+        Some(toggle) if collapsed => vec![band.justify_center().child(toggle)],
+        Some(toggle) => vec![band.justify_end().child(toggle)],
     };
 
     look::rail(t)
@@ -411,11 +406,73 @@ fn sidebar(s: &State, t: &Look) -> El {
         .px(if collapsed { space::S } else { 10.0 })
         .pb(space::M)
         .gap(space::S)
-        .children(header)
-        .child(brand.key("brand").pb(space::XS))
-        .child(nav)
+        .child(
+            col()
+                .gap(if MAC && !collapsed { 0.0 } else { space::S })
+                .children(header)
+                .child(nav),
+        )
         .child(el().grow(1.0))
         .children(engine_status(s, collapsed, t))
+        .child(look::rule(t))
+        .child(version_footer(s, collapsed, t))
+}
+
+fn update_action(s: &mut State, tx: &mut Tx) {
+    if let Update::Available(version) = &s.update {
+        let link = format!("https://github.com/OpeOginni/job-assist/releases/tag/v{version}");
+        if let Err(e) = tx.open_url(&link) {
+            s.error = Some(format!("Couldn't open the release: {e}"));
+        }
+    } else {
+        updates::check(s, true);
+    }
+}
+
+fn version_footer(s: &State, collapsed: bool, t: &Look) -> El {
+    let available = matches!(s.update, Update::Available(_));
+    let label = s.update.label();
+    let tip = if available || s.update == Update::Checking {
+        label.clone()
+    } else {
+        "Check for updates".into()
+    };
+    let icon = if available {
+        &icons::EXTERNAL_LINK
+    } else {
+        &icons::REFRESH_CW
+    };
+    let button = look::rail_icon_button(icon, &tip, t)
+        .key("update-action")
+        .help(format!("{} · {tip}", updates::INSTALLED))
+        .help_side(Side::Right)
+        .on_press(update_action);
+    if collapsed {
+        return row().w_full().justify_center().child(button);
+    }
+    let mut footer = col().w_full().px(space::S).gap(space::XS);
+    if s.update != Update::Idle {
+        let status = look::line(
+            label,
+            ty::META,
+            if available { t.c.accent } else { t.c.ink_2 },
+        );
+        footer = footer.child(if available {
+            status
+                .role("button")
+                .focusable(true)
+                .on_press(update_action)
+        } else {
+            status.role("status")
+        });
+    }
+    footer.child(
+        row()
+            .w_full()
+            .center_y()
+            .child(look::line(updates::INSTALLED, ty::META, t.c.ink_2).grow(1.0))
+            .child(button),
+    )
 }
 
 fn nav_item(
@@ -825,6 +882,73 @@ mod tests {
         click(&mut rt, "cancel-fill");
         assert!(rt.state.per_job["g1"].pending_form.is_none());
         assert_eq!(rt.state.running(), 0);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// A job not checked yet: checking it is the next step at the foot, and where it stands is
+    /// set from the More menu.
+    #[test]
+    fn unchecked_job_is_checked_from_the_foot_and_marked_from_the_menu() {
+        let (mut rt, root) = open_at("jobs-find-notes", (1200.0, 780.0));
+        let job = rt.state.selected_job().unwrap().0.clone();
+        rt.state.paths.save_job(&job).unwrap();
+        assert!(rect(&rt, "check-job").is_some());
+        assert!(rect(&rt, "status-menu").is_none());
+        click(&mut rt, "job-more");
+        click(&mut rt, "status-applied");
+        assert!(!rt.state.job_menu);
+        assert_eq!(
+            rt.state.paths.load_job(&job.id).unwrap().status,
+            crate::store::Status::Applied
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// In a narrow window the rail shows only its icons while a job is open, and the person's
+    /// own choice is left as it was.
+    #[test]
+    fn rail_folds_beside_an_open_job_in_a_narrow_window() {
+        let width = |rt: &Runtime<State>| rect(rt, "sidebar").unwrap()[2];
+        let (mut rt, root) = open_at("scored-good", (860.0, 640.0));
+        assert_eq!(width(&rt), SIDEBAR_W_COLLAPSED);
+        assert!(rect(&rt, "sidebar-toggle").is_none());
+        click(&mut rt, "close-job");
+        assert_eq!(width(&rt), SIDEBAR_W);
+        assert!(!rt.state.sidebar_collapsed);
+        let _ = std::fs::remove_dir_all(root);
+        let (rt, root) = open_at("scored-good", (1200.0, 780.0));
+        assert_eq!(width(&rt), SIDEBAR_W);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// Each line after a search offers its next step: "Paste a job link" goes to the box.
+    #[test]
+    fn find_notes_offer_their_next_step() {
+        let (mut rt, root) = open_at("jobs-find-notes", (1200.0, 780.0));
+        assert!(rect(&rt, "find-step-1").is_some(), "Open Reed");
+        assert!(rect(&rt, "find-step-2").is_none(), "nothing to do");
+        click(&mut rt, "find-step-0");
+        // What is typed next goes in the box.
+        rt.ime(rune::Ime::Commit("https://acme.example/jobs/7".into()));
+        rt.frame(0.016);
+        assert_eq!(rt.state.url.text, "https://acme.example/jobs/7");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// Only a web address is opened as the posting.
+    #[test]
+    fn posting_opens_only_a_web_address() {
+        let (mut rt, root) = open_at("scored-good", (1200.0, 780.0));
+        rt.update(|s, _| {
+            let job = s.jobs.iter_mut().find(|(j, _)| j.id == "g1");
+            job.unwrap().0.url = "file:///etc/hosts".into();
+        });
+        rt.frame(0.016);
+        click(&mut rt, "open-posting");
+        assert_eq!(
+            rt.state.error.as_deref(),
+            Some("Couldn't open the posting: its link is not a web address")
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 

@@ -135,7 +135,8 @@ pub fn job_id_ok(id: &str) -> bool {
 
 /// A helper program shipped with the app (`opencode`, `browse`, `deadbolt`).
 /// Order: an override for development, the folder the app runs from, then, in development
-/// builds only, a copy the developer already has installed.
+/// builds only, the pinned copy `scripts/fetch-sidecars.sh` downloaded into the repository, and
+/// last a copy the developer already has installed.
 pub fn sidecar(name: &str) -> Option<PathBuf> {
     let exe = if cfg!(windows) {
         format!("{name}.exe")
@@ -158,16 +159,38 @@ pub fn sidecar(name: &str) -> Option<PathBuf> {
         .map(|d| d.join(&exe))
         .filter(|p| p.is_file());
     #[cfg(debug_assertions)]
-    let beside = beside.or_else(|| {
-        let home = dirs::home_dir()?;
-        [
-            home.join(".opencode").join("bin").join(&exe),
-            home.join(".local").join("bin").join(&exe),
-        ]
-        .into_iter()
-        .find(|p| p.is_file())
-    });
+    let beside = beside
+        .or_else(|| workspace_sidecar(&exe).filter(|p| p.is_file()))
+        .or_else(|| {
+            let home = dirs::home_dir()?;
+            [
+                home.join(".opencode").join("bin").join(&exe),
+                home.join(".local").join("bin").join(&exe),
+            ]
+            .into_iter()
+            .find(|p| p.is_file())
+        });
     beside
+}
+
+/// The target `scripts/fetch-sidecars.sh` names this build's helpers by, on the systems it
+/// downloads them for.
+#[cfg(any(debug_assertions, test))]
+const SIDECAR_TARGET: Option<&str> = if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+    Some("aarch64-apple-darwin")
+} else if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
+    Some("x86_64-apple-darwin")
+} else if cfg!(all(windows, target_arch = "x86_64")) {
+    Some("x86_64-pc-windows-msvc")
+} else {
+    None
+};
+
+/// Where `scripts/fetch-sidecars.sh` puts a helper: `sidecars/<target>/` in the repository.
+#[cfg(any(debug_assertions, test))]
+fn workspace_sidecar(exe: &str) -> Option<PathBuf> {
+    let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).parent()?;
+    Some(workspace.join("sidecars").join(SIDECAR_TARGET?).join(exe))
 }
 
 #[cfg(test)]
@@ -184,6 +207,27 @@ mod tests {
                 "{name:?} contains a Windows-illegal character"
             );
         }
+    }
+
+    #[test]
+    fn development_builds_find_the_fetched_helpers() {
+        let Some(target) = SIDECAR_TARGET else {
+            assert_eq!(workspace_sidecar("opencode"), None);
+            return;
+        };
+        let path = workspace_sidecar("opencode").unwrap();
+        let root = path.ancestors().nth(3).unwrap();
+        assert_eq!(path, root.join("sidecars").join(target).join("opencode"));
+        assert!(
+            root.join("Cargo.lock").is_file(),
+            "{} is not the workspace",
+            root.display()
+        );
+        let script = std::fs::read_to_string(root.join("scripts/fetch-sidecars.sh")).unwrap();
+        assert!(
+            script.contains(&format!("\n  {target})")),
+            "fetch-sidecars.sh has no {target}"
+        );
     }
 
     #[test]

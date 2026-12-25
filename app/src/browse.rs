@@ -15,6 +15,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value, json};
 
@@ -49,8 +50,13 @@ pub fn status() -> BrowseStatus {
         v = read_status().unwrap_or(Value::Null);
         *started = v["relay"]["pid"].as_u64();
     }
+    // A little longer than Browse's own wait, then no longer: still away is not connected.
+    let until = Instant::now() + Duration::from_secs(40);
     while v["extension"]["reconnecting"] == true {
-        std::thread::sleep(std::time::Duration::from_secs(1));
+        if Instant::now() >= until {
+            return BrowseStatus::NotConnected { paired: true };
+        }
+        std::thread::sleep(Duration::from_secs(1));
         v = read_status().unwrap_or(Value::Null);
     }
     if v["connected"] == true {
@@ -136,10 +142,14 @@ fn quiet(cmd: &mut Command) {
 /// permission check and submit-gate decision.
 pub fn mcp_entry() -> Option<Value> {
     let bin = sidecar("browse")?;
-    let env: Map<String, Value> = environment()
+    let mut env: Map<String, Value> = environment()
         .into_iter()
         .map(|(k, v)| (k, Value::String(v)))
         .collect();
+    // OpenCode passes its own environment on: Browse gets neither its password nor the logins'.
+    for secret in ["OPENCODE_PASSWORD", "JSA_DEADBOLT"] {
+        env.insert(secret.into(), Value::String(String::new()));
+    }
     Some(json!({
         "type": "local",
         "command": [bin.to_string_lossy(), "mcp", "--tools", "plain"],

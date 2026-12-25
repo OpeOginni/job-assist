@@ -1,0 +1,371 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>J*b Assist, a desktop app that helps you look for work</title>
+<meta name="description" content="A desktop app that finds jobs, tells you how well each one fits, writes your CV and cover letter, and fills in the form. You approve it before anything is sent.">
+<meta name="theme-color" content="#f3c969">
+<link rel="icon" href="../img/icon.png">
+<style>
+  :root {
+    color-scheme: light;
+    --desk: #f3c969;
+    --paper: #fffef9;
+    --ink: #2d2320;
+    --pen: #2438a6;
+    --blotter: #24554a;
+    --pink: #f7b9b4;
+    --mint: #a9d2bd;
+    --marker: #ffe45c;
+    --shadow: 2px 4px 0 rgb(64 36 0 / .18);
+    --type: "American Typewriter", Rockwell, "Rockwell Nova", "Roboto Slab", Constantia, Georgia, serif;
+    --body: "Avenir Next", "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+    --hand: "Bradley Hand", "Segoe Print", "Noteworthy", "Comic Neue", "Comic Sans MS", cursive;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; -webkit-text-size-adjust: 100%; }
+  body {
+    margin: 0; background: var(--desk); color: var(--ink);
+    font: 1.0625rem/1.55 var(--body); overflow-x: clip;
+  }
+  h1, h2, h3, p, ul, ol, figure { margin: 0; }
+  h1, h2, h3 { font-family: var(--type); font-weight: 600; text-wrap: balance; }
+  h2 { font-size: clamp(1.6rem, 3vw, 2.1rem); line-height: 1.2; }
+  a { color: inherit; text-underline-offset: .2em; }
+  a:hover { text-decoration-thickness: 2px; }
+  :focus-visible { outline: 3px solid var(--pen); outline-offset: 3px; border-radius: 3px; }
+  svg { display: block; }
+  .wrap { width: min(1120px, 100% - 2.5rem); margin-inline: auto; }
+  .hand { font-family: var(--hand); font-weight: 700; color: var(--pen); line-height: 1.25; }
+  .pen { fill: none; stroke: var(--pen); stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; }
+  .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+  /* Header */
+  .top { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding-block: 1rem; }
+  .brand { display: flex; align-items: center; gap: .6rem; font: 600 1.15rem var(--type); text-decoration: none; white-space: nowrap; }
+  .top nav { display: flex; gap: 1.25rem; font-size: 1rem; }
+  .top nav a { padding-block: .6rem; }
+
+  /* Hero */
+  .hero { display: grid; grid-template-columns: 1.05fr 1fr; gap: 2.5rem; align-items: center; padding-block: 1.25rem 3rem; }
+  h1 { font-size: clamp(2.3rem, 5vw, 3.7rem); line-height: 1.08; letter-spacing: -.02em; }
+  .job { white-space: nowrap; }
+  .star { display: inline-block; width: .5em; height: .5em; vertical-align: .22em; stroke-width: 9; }
+  .lead { margin-top: 1.25rem; max-width: 34em; font-size: 1.15rem; }
+  .downloads { display: flex; flex-wrap: wrap; gap: .75rem; margin-top: 1.6rem; }
+  /* Luggage-label shape: cut corners and a punched hole */
+  .tag {
+    display: flex; align-items: center; gap: .65rem; min-height: 50px; padding: .5rem 1.1rem .5rem .95rem;
+    background: var(--pen); color: #fff; font-weight: 600; line-height: 1.2; text-decoration: none;
+    clip-path: polygon(13px 0, 100% 0, 100% 100%, 13px 100%, 0 calc(100% - 13px), 0 13px);
+  }
+  .tag::before { content: ""; width: 9px; height: 9px; border-radius: 50%; background: var(--desk); }
+  .tag:hover { background: #18277c; }
+  .tag:focus-visible { outline: 3px solid #fff; outline-offset: -6px; }
+  .small { margin-top: .9rem; font-size: .95rem; max-width: 36em; }
+  .scene { width: 100%; height: auto; overflow: visible; }
+  .scene text { font-family: var(--type); fill: var(--ink); }
+  .scene text.hand { font-family: var(--hand); fill: var(--pen); }
+  .draw { stroke-dasharray: 1; stroke-dashoffset: 0; animation: draw .8s .5s ease-out backwards; }
+  @keyframes draw { from { stroke-dashoffset: 1; } }
+
+  /* Desk blotter with the four documents */
+  .blotter { position: relative; background: var(--blotter); color: #fff; border-radius: 14px; padding: 2.75rem 3rem 3rem; box-shadow: var(--shadow); overflow: hidden; }
+  .blotter::before, .blotter::after { content: ""; position: absolute; top: 0; width: 46px; height: 46px; background: #6d3b22; }
+  .blotter::before { left: 0; clip-path: polygon(0 0, 100% 0, 0 100%); }
+  .blotter::after { right: 0; clip-path: polygon(0 0, 100% 0, 100% 100%); }
+  .jobs { list-style: none; padding: 0; margin-top: 2rem; display: grid; grid-template-columns: 1fr 1fr; gap: 2.75rem 2.75rem; }
+  .jobs > li { display: grid; grid-template-columns: 260px 1fr; gap: 1.5rem; align-items: center; }
+  .jobs h3 { font-size: 1.25rem; line-height: 1.25; }
+  .jobs h3 + p { margin-top: .5rem; font-size: 1rem; }
+
+  .doc { position: relative; background: var(--paper); color: var(--ink); min-height: 250px; padding: 1.15rem 1.2rem; font-size: .875rem; line-height: 1.45; box-shadow: 2px 4px 0 rgb(0 0 0 / .22); }
+  .doc b { font-family: var(--type); }
+  .doc .hand { font-size: 1.02rem; }
+
+  .clip { background: #ece9df; font-family: Georgia, serif; transform: rotate(-2deg); box-shadow: none; padding-block: 1.4rem;
+    clip-path: polygon(0 2%, 9% 0, 21% 2%, 36% .5%, 52% 2.5%, 68% .5%, 83% 2%, 100% 0, 99% 22%, 100% 47%, 98.5% 71%, 100% 98%, 86% 100%, 71% 98%, 55% 100%, 38% 98%, 22% 100%, 8% 98%, 0 100%, 1.5% 74%, 0 50%, 1% 25%); }
+  .clip b { display: block; font-size: 1.3rem; line-height: 1.15; margin-bottom: .45rem; }
+  .clip .ring { position: absolute; left: 3px; top: 7px; width: 215px; height: 84px; }
+  .clip .hand { margin-top: .7rem; transform: rotate(-3deg); }
+
+  .check { transform: rotate(1.5deg); border-radius: 3px; padding-top: 1.6rem; }
+  .check::before { content: ""; position: absolute; inset: 0 0 auto; height: 14px; background: #d65a4c; border-radius: 3px 3px 0 0; }
+  .check b { font-size: 1.15rem; color: #1c6b47; }
+  .check ul { list-style: none; padding: 0; margin-top: .6rem; }
+  .check li { display: flex; align-items: center; gap: .55rem; min-height: 1.95rem; border-bottom: 1px solid #c8d8e8; }
+  .check li svg { flex: none; width: 18px; height: 18px; }
+
+  .letter { transform: rotate(1deg); padding-top: 1.4rem; }
+  .letter p + p { margin-top: .55rem; }
+  .letter mark { background: var(--marker); color: inherit; padding: .1em .15em; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
+  .letter .hand { transform: rotate(-2deg); }
+  .letter .hand svg { display: inline-block; width: 20px; height: 20px; vertical-align: -2px; }
+
+  .form { background: #f9dcd8; transform: rotate(-1.5deg); }
+  .form dl { margin: 0; }
+  .form dt { font-size: .8125rem; line-height: 1.3; }
+  .form dd { margin: 0 0 .55rem; padding: .2rem .5rem; background: var(--paper); font-family: var(--type); }
+  .form .tick { display: flex; gap: .5rem; align-items: center; margin-top: .7rem; }
+  .form .tick::before { content: ""; flex: none; width: 17px; height: 17px; background: var(--paper); border: 2px solid var(--ink); }
+  .form .hand { margin-top: .4rem; text-align: right; transform: rotate(-2deg); }
+
+  /* The app */
+  .app { display: grid; grid-template-columns: 1fr 1.75fr; gap: 3rem; align-items: center; padding-block: 4rem; }
+  .steps { padding-left: 1.4rem; margin-top: 1.1rem; }
+  .steps li { padding-left: .35rem; }
+  .steps li + li { margin-top: .7rem; }
+  .steps li::marker { font-family: var(--type); font-weight: 600; color: var(--pen); }
+  .print { position: relative; background: var(--paper); padding: 12px 12px 0; box-shadow: var(--shadow); transform: rotate(1deg); }
+  .print::before { content: ""; position: absolute; z-index: 1; top: -14px; left: 50%; width: 110px; height: 30px; margin-left: -55px; background: rgb(247 185 180 / .88); transform: rotate(-2deg); }
+  .print img { display: block; width: 100%; height: auto; }
+  .print figcaption { padding: .65rem .5rem .8rem; text-align: center; font-size: 1.15rem; }
+
+  /* Notepad and letter */
+  .papers { display: grid; grid-template-columns: 1fr 1.25fr; gap: 2.5rem; align-items: start; padding-bottom: 3.5rem; }
+  .sheet { position: relative; background: var(--paper); box-shadow: var(--shadow); padding: 2rem 2.25rem 2.25rem; }
+  .sheet h2 { font-size: 1.5rem; }
+  .sheet ul { padding-left: 1.15rem; margin-top: .8rem; }
+  .sheet li + li { margin-top: .55rem; }
+  .sheet li li { margin-top: .25rem; }
+  .sheet ul ul { margin-top: .3rem; }
+  .pad { padding-top: 3.4rem; transform: rotate(-.8deg); }
+  .pad::before { content: ""; position: absolute; top: 14px; left: 1.4rem; right: 1.4rem; height: 14px;
+    background: radial-gradient(circle, var(--desk) 6px, transparent 6.7px) center / 30px 14px repeat-x; }
+  .post { background: var(--mint); }
+  .post p { margin-top: .8rem; max-width: 34em; }
+  .post .stamp { float: right; width: 74px; height: auto; margin: -.6rem -.6rem .5rem 1rem; transform: rotate(4deg); }
+
+  footer { display: flex; flex-wrap: wrap; gap: .4rem 1.5rem; align-items: center; padding-block: .5rem 2.5rem; font-size: 1rem; }
+  footer p { flex: 1 1 18rem; }
+  footer a { padding-block: .5rem; }
+
+  @media (max-width: 1080px) {
+    .jobs > li { grid-template-columns: 1fr; justify-items: center; align-content: start; align-items: start; }
+    .jobs > li > * { width: 100%; max-width: 300px; }
+  }
+  @media (max-width: 800px) {
+    .hero, .app, .papers { grid-template-columns: 1fr; }
+    .hero { gap: 2rem; padding-block: .5rem 2.5rem; }
+    .scene { max-width: 480px; margin-inline: auto; }
+    .app { gap: 2.5rem; padding-block: 3rem; }
+    .papers { gap: 1.75rem; padding-bottom: 2.25rem; }
+    .blotter { padding: 2.5rem 1.75rem; }
+  }
+  @media (max-width: 620px) {
+    .jobs { grid-template-columns: 1fr; gap: 2.5rem; }
+    .blotter { padding-inline: 1.25rem; }
+    .blotter h2 { padding-inline: .5rem; }
+    .sheet { padding-inline: 1.4rem; }
+    .top nav { gap: 1rem; }
+    /* Show only the job panel, so it stays readable */
+    .print img { aspect-ratio: 780 / 780; object-fit: cover; object-position: right top; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    html { scroll-behavior: auto; }
+    .draw { animation: none; }
+  }
+</style>
+</head>
+<body>
+
+<header class="top wrap">
+  <a class="brand" href="#top"><img src="../img/icon.png" width="38" height="38" alt="">J*b Assist</a>
+  <nav aria-label="Main">
+    <a href="https://github.com/OpeOginni/job-search-assistant/blob/main/docs/INSTALL.md">Install guide</a>
+    <a href="https://github.com/OpeOginni/job-search-assistant">GitHub</a>
+  </nav>
+</header>
+
+<main id="top">
+  <section class="hero wrap">
+    <div>
+      <h1>Looking for a <span class="job">j<svg class="star pen" viewBox="0 0 50 50" aria-hidden="true"><path d="M26 5c-2 13-1 27-2 40M7 14c12 6 24 14 36 22M43 13C31 20 19 28 7 37"/></svg><span class="sr">*</span>b</span> is a lot of paperwork</h1>
+      <p class="lead">J*b Assist is a desktop app that does the paperwork with you. It finds jobs, writes a CV and cover letter for each one, and fills in the form. You decide what gets sent.</p>
+      <div class="downloads" id="download">
+        <a class="tag" data-file="macos-arm64.dmg" href="https://github.com/OpeOginni/job-search-assistant/releases/latest">Mac, Apple chip</a>
+        <a class="tag" data-file="macos-x64.dmg" href="https://github.com/OpeOginni/job-search-assistant/releases/latest">Mac, Intel</a>
+        <a class="tag" data-file="windows-x64.exe" href="https://github.com/OpeOginni/job-search-assistant/releases/latest">Windows</a>
+      </div>
+      <p class="small">Your computer will warn you that the app isn't signed yet. The <a href="https://github.com/OpeOginni/job-search-assistant/blob/main/docs/INSTALL.md">install guide</a> shows what to click.</p>
+    </div>
+
+    <svg class="scene" viewBox="0 0 540 450" role="img" aria-label="A drawing of a desk with a CV in an open folder, a pencil, a cup of coffee and a note saying: you only do this bit once.">
+      <!-- folder back -->
+      <path d="M92 118q0-10 10-10h94q8 0 12 8l8 16h196q10 0 10 10l3 252q0 10-10 10H98q-10 0-10-10z" fill="#40240030" transform="translate(4 7)"/>
+      <path d="M92 118q0-10 10-10h94q8 0 12 8l8 16h196q10 0 10 10l3 252q0 10-10 10H98q-10 0-10-10z" fill="#79b195"/>
+      <!-- CV -->
+      <g transform="rotate(-5 250 200)">
+        <path d="M133 51l240 2 1 316-242-1z" fill="#fffef9"/>
+        <text x="158" y="101" font-size="25" font-weight="600">Robin Hale</text>
+        <text x="158" y="125" font-size="15">Bakery assistant, Leeds</text>
+        <g fill="none" stroke="#2d2320" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M304 76q24-3 46-1 2 28 0 55-23 2-46 0-2-27 0-54z" fill="#f7b9b4"/>
+          <path d="M309 129q3-18 18-18t18 18M317 99q0-13 10-13t10 12-10 13-10-12z" fill="#fffef9"/>
+          <path d="M315 96q2-14 13-13 11 1 11 13-6-1-10-6-5 6-14 6z" fill="#2d2320"/>
+          <path d="M323 101h.1M332 101h.1M324 105q4 3 7 0"/>
+        </g>
+        <g stroke="#b9b2a6" stroke-width="5" stroke-linecap="round">
+          <path d="M160 183h176M160 200h148M160 249h182M160 266h120"/>
+        </g>
+        <text x="158" y="167" font-size="16" font-weight="600">Work</text>
+        <text x="158" y="233" font-size="16" font-weight="600">Good at</text>
+        <!-- paper clip -->
+        <path d="M205 71V38q0-11 10-11t10 11v42q0 7-6 7t-6-7V46" fill="none" stroke="#55606b" stroke-width="3.5" stroke-linecap="round"/>
+      </g>
+      <!-- folder front -->
+      <path d="M66 292q-2-11 9-11l375-3q11 0 9 11l-22 117q-2 10-12 10H98q-10 0-12-10z" fill="#a9d2bd"/>
+      <path d="M121 319l118-3 2 45-119 2z" fill="#fffef9"/>
+      <text x="136" y="348" font-size="22" font-weight="600">My CV</text>
+      <!-- coffee, from above -->
+      <g>
+        <circle cx="462" cy="372" r="52" fill="#40240030"/>
+        <path d="M494 330q24-27 35-15t-15 36" fill="none" stroke="#d65a4c" stroke-width="13" stroke-linecap="round"/>
+        <circle cx="457" cy="365" r="52" fill="#d65a4c"/>
+        <circle cx="457" cy="365" r="42" fill="#fffef9"/>
+        <circle cx="457" cy="366" r="37" fill="#6d3b22"/>
+        <path d="M435 352q9-13 25-13" fill="none" stroke="#a96d49" stroke-width="5" stroke-linecap="round"/>
+      </g>
+      <!-- pencil -->
+      <g transform="rotate(-7 200 425)">
+        <path d="M80 418h206v19H80z" fill="#d65a4c"/>
+        <path d="M80 424h206v6H80z" fill="#ed8478"/>
+        <path d="M286 418l33 9.5-33 9.5z" fill="#f6dfb8"/>
+        <path d="M308 424.300l11 3.200-11 3.200z" fill="#2d2320"/>
+        <path d="M66 418h14v19H66z" fill="#9aa3a8"/>
+        <path d="M66 418q-17 0-17 9.500t17 9.500z" fill="#f7b9b4"/>
+      </g>
+      <!-- note -->
+      <g transform="rotate(5 455 150)">
+        <path d="M394 88l128-1 1 104q-10 10-25 11l-104 1z" fill="#40240026" transform="translate(3 5)"/>
+        <path d="M394 88l128-1 1 104q-14 0-25 11l-104 1z" fill="#f7b9b4"/>
+        <text class="hand" x="407" y="122" font-size="22">You only</text>
+        <text class="hand" x="407" y="150" font-size="22">do this</text>
+        <text class="hand" x="407" y="178" font-size="22">bit once</text>
+      </g>
+      <path class="pen draw" pathLength="1" d="M431 214q-8 42-59 37"/>
+      <path class="pen draw" pathLength="1" d="M386 239l-15 12 13 13"/>
+    </svg>
+  </section>
+
+  <section class="wrap" aria-labelledby="does">
+    <div class="blotter">
+      <h2 id="does">What it does with your CV</h2>
+      <ul class="jobs">
+        <li>
+          <div class="doc clip" aria-hidden="true">
+            <svg class="ring" viewBox="0 0 215 84" preserveAspectRatio="none"><path class="pen" d="M190 17C142 1 43 3 15 26-8 51 38 77 111 77c68 0 105-24 94-45C194 13 129 5 76 10"/></svg>
+            <b>Shop supervisor wanted</b>
+            <p style="margin-top:1.1rem">Little Loaf Bakery, Leeds. Open the shop, train new staff and keep the shelves full. Early starts, free bread.</p>
+            <p class="hand">This one looks good!</p>
+          </div>
+          <div>
+            <h3>Finds jobs</h3>
+            <p>It looks at the employers and job sites you choose. Already found one? Paste the link.</p>
+          </div>
+        </li>
+        <li>
+          <div class="doc check" aria-hidden="true">
+            <b>Strong match</b>
+            <p>You have 4 of the 5 things they ask for</p>
+            <ul>
+              <li><svg viewBox="0 0 20 20"><path class="pen" d="M3 11l5 5L18 3"/></svg>Opening up a shop</li>
+              <li><svg viewBox="0 0 20 20"><path class="pen" d="M2 10l6 7L17 4"/></svg>Training new staff</li>
+              <li><svg viewBox="0 0 20 20"><path class="pen" d="M3 12l5 4L18 4"/></svg>Ordering stock</li>
+              <li><svg viewBox="0 0 20 20"><path class="pen" d="M3 10l5 6L17 3"/></svg>Serving customers</li>
+              <li><svg viewBox="0 0 20 20"><path class="pen" d="M3 11q7-3 14-1"/></svg>Managing a rota</li>
+            </ul>
+          </div>
+          <div>
+            <h3>Tells you if it fits</h3>
+            <p>It compares the job with your CV and explains what matches and what's missing.</p>
+          </div>
+        </li>
+        <li>
+          <div class="doc letter" aria-hidden="true">
+            <p>Dear Little Loaf team,</p>
+            <p>I would like to be your next shop supervisor. <mark>I have trained four new starters</mark> and I open the shop three days a week.</p>
+            <p class="hand"><svg viewBox="0 0 20 20"><path class="pen" d="M16 17Q5 16 6 3M2 8l4-6 5 5"/></svg> it's in your CV, so it can go in</p>
+            <p>Best wishes,<br>Robin Hale</p>
+          </div>
+          <div>
+            <h3>Writes the CV and letter</h3>
+            <p>Every line is checked against your CV and your own answers, so nothing is made up. You can correct any of it.</p>
+          </div>
+        </li>
+        <li>
+          <div class="doc form" aria-hidden="true">
+            <dl>
+              <dt>Full name</dt><dd>Robin Hale</dd>
+              <dt>Current role</dt><dd>Bakery assistant</dd>
+              <dt>Your CV</dt><dd>Attached</dd>
+            </dl>
+            <p class="tick">I accept the terms</p>
+            <p class="hand">this one's yours to tick</p>
+          </div>
+          <div>
+            <h3>Fills in the form</h3>
+            <p>It types into the application in your own Chrome. Check it, then send it yourself or tell the app to.</p>
+          </div>
+        </li>
+      </ul>
+    </div>
+  </section>
+
+  <section class="app wrap">
+    <div>
+      <h2>Getting started</h2>
+      <ol class="steps">
+        <li>Install the app and connect your AI account.</li>
+        <li>Drop in your CV as a PDF or Word file, or paste the text.</li>
+        <li>Click "Find jobs for me", or ask in plain words, such as "Find jobs near where I live".</li>
+      </ol>
+    </div>
+    <figure class="print">
+      <img src="../img/scored-good-light.webp" width="1400" height="910" loading="lazy" alt="J*b Assist showing a reporting analyst job marked as a strong match, with 4 of the 5 things the employer asks for.">
+      <figcaption class="hand">A job, checked against a CV</figcaption>
+    </figure>
+  </section>
+
+  <div class="papers wrap">
+    <section class="sheet pad">
+      <h2>What you need</h2>
+      <ul>
+        <li>A Mac with macOS 13 or later (macOS 12 on Intel), or a PC with Windows 10 or 11</li>
+        <li>Google Chrome</li>
+        <li>One AI account:
+          <ul>
+            <li>ChatGPT Plus or Pro</li>
+            <li>Claude Pro or Max, with <a href="https://code.claude.com/docs/en/setup">Claude Code</a> installed</li>
+            <li>an OpenCode or OpenRouter key</li>
+          </ul>
+        </li>
+      </ul>
+    </section>
+    <section class="sheet post">
+      <svg class="stamp" viewBox="0 0 74 88" aria-hidden="true">
+        <path d="M4 4h66v80H4z" fill="#fffef9" stroke="#fffef9" stroke-width="7" stroke-dasharray="0 9" stroke-linecap="round"/>
+        <path d="M10 10h54v68H10z" fill="#d65a4c"/>
+        <path d="M22 43h30v22H22zM28 43v-8q0-10 9-10t9 10v8" fill="none" stroke="#fffef9" stroke-width="4" stroke-linejoin="round"/>
+        <path d="M37 51v6" stroke="#fffef9" stroke-width="4" stroke-linecap="round"/>
+      </svg>
+      <h2>Where your details go</h2>
+      <p><strong>Your files stay on your computer</strong>, in a folder called Jb Assist. The app has no account or server of its own.</p>
+      <p><strong>Your AI account sees what it works on</strong>, such as your CV, your answers and the job posting. That account's terms apply.</p>
+      <p><strong>Employers get nothing until you approve it.</strong> Legal tick-boxes and CAPTCHAs are always left for you.</p>
+      <p><a href="https://github.com/OpeOginni/job-search-assistant#your-files-and-privacy">More about files and privacy</a></p>
+    </section>
+  </div>
+</main>
+
+<footer class="wrap">
+  <p>* Sorry for the language.</p>
+  <a href="#download">Download</a>
+  <a href="https://github.com/OpeOginni/job-search-assistant">Source code</a>
+  <a href="https://github.com/OpeOginni/job-search-assistant/blob/main/LICENSE">MIT licence</a>
+</footer>
+
+<script src="downloads.js"></script>
+</body>
+</html>

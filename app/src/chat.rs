@@ -170,9 +170,10 @@ fn saved_model(paths: &Paths) -> Option<ModelRef> {
     ))
 }
 
-/// The model to use and the ones there are: the person's pick from `settings.json` when it is
-/// still offered (or the list could not be read, as can happen just after signing in), else
-/// `default`. `JSA_MODEL` (test runs) always wins.
+/// The model to use and the ones there are (only the newest of each, see `Client::models`): the
+/// person's pick from `settings.json` when it is still offered (or the list could not be read, as
+/// can happen just after signing in), else its newer version, else `default`. `JSA_MODEL` (test
+/// runs) always wins.
 pub fn chosen_model(
     client: &Client,
     paths: &Paths,
@@ -181,46 +182,23 @@ pub fn chosen_model(
     let Some(default) = default else {
         return (None, Vec::new());
     };
-    let models = newest_models(client.models().unwrap_or_default());
+    let models = client.models().unwrap_or_default();
     (Some(pick_model(paths, &models, default)), models)
 }
 
 fn pick_model(paths: &Paths, models: &[(ModelRef, String)], default: ModelRef) -> ModelRef {
     match saved_model(paths) {
-        Some(m)
-            if std::env::var_os("JSA_MODEL").is_none()
-                && (models.is_empty() || models.iter().any(|(id, _)| *id == m)) =>
-        {
-            m
+        Some(m) if std::env::var_os("JSA_MODEL").is_none() => {
+            if models.is_empty() || models.iter().any(|(id, _)| *id == m) {
+                m
+            } else {
+                crate::opencode::newer_version(&m, models)
+                    .cloned()
+                    .unwrap_or(default)
+            }
         }
         _ => default,
     }
-}
-
-/// Only the newest version of each ChatGPT model: "gpt-6.2-sol" hides "gpt-6.1-sol" and
-/// "gpt-6-sol", while "gpt-6.2-sol-fast" is a model of its own. Other providers' models, and
-/// ids that do not read as name-version-family, are kept as they are. Order is kept.
-pub fn newest_models(models: Vec<(ModelRef, String)>) -> Vec<(ModelRef, String)> {
-    fn split(m: &ModelRef) -> Option<(Vec<u32>, &str, &str)> {
-        if m.provider != "openai" {
-            return None;
-        }
-        let (maker, rest) = m.id.split_once('-')?;
-        let (version, family) = rest.split_once('-')?;
-        let parts: Option<Vec<u32>> = version.split('.').map(|p| p.parse().ok()).collect();
-        Some((parts?, maker, family))
-    }
-    let newer = |a: &[u32], b: &[u32]| a > b;
-    models
-        .iter()
-        .filter(|(id, _)| match split(id) {
-            None => true,
-            Some((v, maker, family)) => !models.iter().any(|(other, _)| {
-                split(other).is_some_and(|(w, m, f)| m == maker && f == family && newer(&w, &v))
-            }),
-        })
-        .cloned()
-        .collect()
 }
 
 /// The person picked a model: used for everything the assistant does from now on, and kept.
@@ -859,8 +837,12 @@ fn converse(
         None => client.create_session("Assistant chat", model, json!({ "kind": "chat" }))?,
     };
     on_session(&session);
-    // A session gone from the engine (deleted by hand) is started again once.
-    if client.prompt(&session, text, "ja-chat").is_err() {
+    // A session gone from the engine (deleted by hand) is started again once. Any other problem,
+    // or a stop, keeps the conversation for the next try.
+    if let Err(e) = client.prompt(&session, text, "ja-chat") {
+        if client.stopped() || !gone(client, &session) {
+            return Err(e);
+        }
         session = client.create_session("Assistant chat", model, json!({ "kind": "chat" }))?;
         on_session(&session);
         client.prompt(&session, text, "ja-chat")?;
@@ -881,6 +863,12 @@ fn converse(
         remember: to_remember(file.as_deref()),
         suggest: suggested(file.as_deref()),
     })
+}
+
+/// Whether the engine answers that it no longer has the session. When it is not answering at
+/// all, the session may well still be there.
+fn gone(client: &Client, session: &str) -> bool {
+    matches!(client.get(&format!("/api/session/{session}")), Err(e) if e != crate::opencode::ENGINE_GONE)
 }
 
 /// The facts `chat-action.json` asks to keep.
@@ -1029,8 +1017,9 @@ fn with_profile(mut q: SearchQuery, profile: &store::Profile) -> SearchQuery {
     if q.roles.is_empty() && q.keywords.is_empty() {
         q.roles = profile.all_titles();
     }
-    // A named job site is the place to look: the followed employers are not added to it.
-    if q.companies.is_empty() && q.sites.is_empty() {
+    // A named job site is the place to look: the followed employers are not added to it. Nor to
+    // missions, which say where to look themselves.
+    if q.companies.is_empty() && q.sites.is_empty() && q.missions.is_empty() {
         q.companies = profile.companies.clone();
     }
     if q.seniority.is_empty() {
@@ -1322,6 +1311,21 @@ mod tests {
         };
         let q = with_profile(SearchQuery::default(), &profile);
         assert_eq!(q.roles, ["Staff Nurse", "Registered Nurse"]);
+    }
+
+    #[test]
+    fn followed_employers_join_only_a_search_that_says_nowhere() {
+        let profile = store::Profile {
+            companies: vec!["Stripe".into()],
+            ..store::Profile::default()
+        };
+        let q = with_profile(SearchQuery::default(), &profile);
+        assert_eq!(q.companies, ["Stripe"]);
+        let missions = SearchQuery {
+            missions: vec![find::Mission::default()],
+            ..SearchQuery::default()
+        };
+        assert!(with_profile(missions, &profile).companies.is_empty());
     }
 
     #[test]
@@ -1792,67 +1796,39 @@ mod tests {
     }
 
     #[test]
-    fn only_the_newest_of_each_model() {
-        let list = |ids: &[&str]| {
-            ids.iter()
-                .map(|id| (ModelRef::parse(id), id.to_string()))
-                .collect::<Vec<_>>()
-        };
-        let kept = newest_models(list(&[
+    fn a_saved_older_version_moves_to_the_newest() {
+        let paths = temp_paths();
+        let m = |id: &str| ModelRef::parse(id);
+        let models: Vec<_> = [
+            "opencode/glm-5.3",
+            "opencode-go/glm-5.3-fast",
+            "opencode-go/glm-5.4",
             "gpt-6.2-sol",
-            "gpt-6.2-sol-fast",
-            "gpt-6.1-terra",
-            "gpt-6.1-sol",
-            "gpt-6-luna",
-            "gpt-6-sol",
-            "gpt-5.6-luna",
-            "gpt-5.6-luna-fast",
-            "o4-mini",
-        ]));
-        let ids: Vec<&str> = kept.iter().map(|(_, id)| id.as_str()).collect();
-        assert_eq!(
-            ids,
-            vec![
-                "gpt-6.2-sol",
-                "gpt-6.2-sol-fast",
-                "gpt-6.1-terra",
-                "gpt-6-luna",
-                "gpt-5.6-luna-fast",
-                "o4-mini"
-            ]
-        );
-        assert_eq!(
-            newest_models(list(&["gpt-6.10-sol", "gpt-6.9-sol"])),
-            list(&["gpt-6.10-sol"])
-        );
-    }
-
-    #[test]
-    fn other_providers_keep_every_model() {
-        let list = |ids: &[&str]| {
-            ids.iter()
-                .map(|id| (ModelRef::parse(id), id.to_string()))
-                .collect::<Vec<_>>()
+        ]
+        .map(|id| (m(id), id.to_owned()))
+        .to_vec();
+        let default = m("gpt-6.2-sol");
+        let save = |provider: &str, model: &str| {
+            write_json(
+                &paths.app_file("settings.json"),
+                &json!({ "provider": provider, "model": model }),
+            )
+            .unwrap();
         };
-        let all = list(&[
-            "gpt-6.2-sol",
-            "gpt-6.1-sol",
-            "openrouter/deepseek/deepseek-v4-pro",
-            "openrouter/deepseek/deepseek-v3.2",
-            "opencode/gpt-6.1-sol",
-            "opencode-go/kimi-k2",
-        ]);
-        let kept: Vec<String> = newest_models(all).into_iter().map(|(_, id)| id).collect();
-        assert_eq!(
-            kept,
-            vec![
-                "gpt-6.2-sol",
-                "openrouter/deepseek/deepseek-v4-pro",
-                "openrouter/deepseek/deepseek-v3.2",
-                "opencode/gpt-6.1-sol",
-                "opencode-go/kimi-k2"
-            ]
-        );
+        if std::env::var_os("JSA_MODEL").is_none() {
+            save("opencode-go", "glm-5.3");
+            assert_eq!(
+                pick_model(&paths, &models, default.clone()),
+                m("opencode-go/glm-5.4"),
+                "the same model on the same provider, not its Fast one"
+            );
+            save("opencode-go", "qwen3.8-max");
+            assert_eq!(
+                pick_model(&paths, &models, default.clone()),
+                default,
+                "nothing like it is offered"
+            );
+        }
     }
 
     #[test]

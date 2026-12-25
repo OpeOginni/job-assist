@@ -9,6 +9,11 @@ import { appendFileSync, readFileSync } from "node:fs"
 
 const [command, flag, json] = process.argv.slice(2)
 if (!["eval", "fill", "tabs"].includes(command) || flag !== "--json") process.exit(2)
+// The app's secrets never reach Browse.
+if (process.env.OPENCODE_PASSWORD || process.env.JSA_DEADBOLT) {
+  console.error("Browse was given the app's secrets")
+  process.exit(3)
+}
 const args = JSON.parse(json)
 // `fill` only records what it was asked to type, in the file named by FAKE_BROWSE_FILLS.
 if (command === "fill") {

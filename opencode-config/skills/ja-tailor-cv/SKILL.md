@@ -31,23 +31,27 @@ cited line says six years.
 1. Read `jobs/<id>/job.json` and `jobs/<id>/score.json` (the requirements, by importance), then
    `cv.md`, `answers.json` and `profile.json`. When `jobs/<id>/cv.json` exists and the task carries
    a direction, start from that file and change what the direction asks.
-2. Plan the top third: a recruiter reading for six seconds should see the target role, the
+2. Write in the language of `cv.md` unless the person asked for another: every line is checked
+   against the CV's own words. Job titles and qualifications keep the words `cv.md` uses. Section
+   titles are standard headings (Experience, Education, Skills and the like) or titles `cv.md`
+   uses itself.
+3. Plan the top third: a recruiter reading for six seconds should see the target role, the
    strongest matching experience and one concrete result.
-3. Write the entries. Every job and every education entry in `cv.md` appears, with its title,
+4. Write the entries. Every job and every education entry in `cv.md` appears, with its title,
    organisation and dates as written, newest first, so the history has no holes. Give more bullets
    to entries that bear on this job and one or two to the rest.
-4. Write each bullet from one or two source lines and list them in `sources`
+5. Write each bullet from one or two source lines and list them in `sources`
    (`"cv:10"` for line 10 of `cv.md`, `"answer:a7"` for an answer). A text that names an
    employer, school or place also cites the line that names it.
-5. Add a `summary` of at most two sentences only when it tells the reader something the first
+6. Add a `summary` of at most two sentences only when it tells the reader something the first
    entry does not.
-6. Length: one page, about 450 words, by default. Use two pages, up to about 900 words, when the
+7. Length: one page, about 450 words, by default. Use two pages, up to about 900 words, when the
    person has enough relevant experience to fill them, or when the field or the job's country
    expects two: nursing and other clinical work, teaching, academic and research posts, senior
    roles with ten or more years, and countries such as the UK, Ireland, Germany, Australia and
    India. Never pad: every line on a second page bears on this job. A direction such as "make it
    one page" wins.
-7. Follow the direction where it and the rules above agree. Where it asks for something the
+8. Follow the direction where it and the rules above agree. Where it asks for something the
    sources do not support, do the supported part and name the unsupported part in your closing
    sentence.
 
@@ -88,9 +92,9 @@ cited line says six years.
 }
 ```
 
-When the CV is written in a language other than English, add `"lang"` with its two-letter code
-(`"fr"`, `"de"`, `"ar"`) at the top level, so the PDF uses the right hyphenation, quotes and
-text direction.
+When you write the CV in a language other than English, add `"lang"` with its two-letter code
+(`"fr"`, `"de"`, `"ar"`) at the top level, so the PDF uses that language's quotes and text
+direction.
 
 Every `text` has at least one source. Done when the file is valid JSON in this shape and each
 text can be checked word for word against the lines it cites.

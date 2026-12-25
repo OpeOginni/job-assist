@@ -175,16 +175,24 @@ pub struct OAuthStart {
 }
 
 pub struct Server {
-    child: Child,
+    _engine: Process,
     _stdin: ChildStdin,
     pub client: Client,
 }
 
-impl Drop for Server {
+/// The engine's process: stopped, and waited for so nothing is left behind, when dropped. That
+/// is when the app quits, and on every early return while it starts.
+struct Process(Child);
+
+impl Drop for Process {
     fn drop(&mut self) {
-        let _ = self.child.kill();
+        let _ = self.0.kill();
+        let _ = self.0.wait();
     }
 }
+
+/// How long the engine may take to answer: to say where it listens, and each ordinary call.
+const ANSWER_WITHIN: Duration = Duration::from_secs(30);
 
 const STOPPED: &str = "It was stopped before it finished.";
 
@@ -278,31 +286,32 @@ pub fn start(paths: &Paths) -> Result<Server, String> {
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: no console flashes up
     }
 
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("Could not start the assistant's engine: {e}"))?;
-    let stdin = child.stdin.take().ok_or("no stdin")?;
-    let mut stdout = BufReader::new(child.stdout.take().ok_or("no stdout")?);
-    let mut first = String::new();
-    stdout.read_line(&mut first).map_err(|e| e.to_string())?;
+    let mut engine = Process(
+        cmd.spawn()
+            .map_err(|e| format!("Could not start the assistant's engine: {e}"))?,
+    );
+    let stdin = engine.0.stdin.take().ok_or("no stdin")?;
+    let stdout = engine.0.stdout.take().ok_or("no stdout")?;
+    let log_path = paths.logs.join("opencode.log");
+    let first = first_line(stdout, ANSWER_WITHIN).ok_or_else(|| {
+        format!(
+            "The assistant's engine did not answer within 30 seconds. See {}",
+            log_path.display()
+        )
+    })?;
     let url = serde_json::from_str::<Value>(&first)
         .ok()
         .and_then(|v| v["url"].as_str().map(str::to_owned))
         .ok_or_else(|| {
             format!(
                 "The assistant's engine did not start. See {}",
-                paths.logs.join("opencode.log").display()
+                log_path.display()
             )
         })?;
-    // Keep reading so the server never blocks on a full pipe.
-    std::thread::spawn(move || {
-        let mut sink = Vec::new();
-        let _ = stdout.read_to_end(&mut sink);
-    });
 
     let http: ureq::Agent = ureq::Agent::config_builder()
         .http_status_as_error(false)
-        .timeout_global(Some(Duration::from_secs(30)))
+        .timeout_global(Some(ANSWER_WITHIN))
         .build()
         .into();
     let patient: ureq::Agent = ureq::Agent::config_builder()
@@ -324,10 +333,27 @@ pub fn start(paths: &Paths) -> Result<Server, String> {
     };
     client.warm_up()?;
     Ok(Server {
-        child,
+        _engine: engine,
         _stdin: stdin,
         client,
     })
+}
+
+/// The first line the engine prints, empty when it ends first, or `None` when it prints none
+/// within `limit`. The rest is read on to the end, so the engine never blocks on a full pipe.
+fn first_line(stdout: impl Read + Send + 'static, limit: Duration) -> Option<String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut stdout = BufReader::new(stdout);
+        let mut first = String::new();
+        let _ = stdout.read_line(&mut first);
+        let _ = tx.send(first);
+        let _ = std::io::copy(&mut stdout, &mut std::io::sink());
+    });
+    match rx.recv_timeout(limit) {
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => None,
+        line => Some(line.unwrap_or_default()),
+    }
 }
 
 /// Settings that do not live in a file: no self-update, and nothing the agents were not given.
@@ -509,7 +535,9 @@ impl Client {
             && connected.iter().any(|p| p == provider)
             && offered(provider, id)
         {
-            return Ok(ModelRef::new(provider, id));
+            let model = ModelRef::new(provider, id);
+            let plain = (self.get("/api/model").ok()).and_then(|list| plain_version(&list, &model));
+            return Ok(plain.unwrap_or(model));
         }
         self.models()?
             .into_iter()
@@ -670,7 +698,8 @@ impl Client {
         v
     }
 
-    /// The models the person can use, across every connected provider: (model, name).
+    /// The models the person can use, across every connected provider: (model, name). Only the
+    /// newest of each model, as OpenCode lists them, so a new release replaces the one before.
     pub fn models(&self) -> Result<Vec<(ModelRef, String)>, String> {
         Ok(enabled_models(&self.get("/api/model")?))
     }
@@ -918,21 +947,109 @@ fn offered(provider: &str, id: &str) -> bool {
     }
 }
 
-/// The enabled models in an `/api/model` reply from the providers in [`PROVIDERS`].
+/// The models the app offers from an `/api/model` reply, in OpenCode's order: from the providers
+/// in [`PROVIDERS`], enabled, not deprecated, and only the newest of each model. Two models are
+/// versions of one when they share a provider, OpenCode's `family`, and the words of their ids
+/// beyond the family's own: in family `gpt-sol`, "gpt-6.2-sol" replaces "gpt-6.1-sol" and
+/// "gpt-5.6", while "gpt-6.2-sol-fast" and "gpt-6.2-sol-healthcare" are models of their own, as
+/// are "gemini-4-neon" and "gemini-4-argon" in family `gemini`. The newest was released last,
+/// or on the same day with the higher version.
 fn enabled_models(list: &Value) -> Vec<(ModelRef, String)> {
-    list.as_array()
-        .map(|list| {
-            list.iter()
-                .filter(|m| m["enabled"] != false)
-                .filter_map(|m| {
-                    let pid = m["providerID"].as_str().filter(|p| provider(p).is_some())?;
-                    let id = m["id"].as_str().filter(|id| offered(pid, id))?;
-                    let name = m["name"].as_str().unwrap_or(id).to_owned();
-                    Some((ModelRef::new(pid, id), name))
-                })
-                .collect()
+    let models: Vec<_> = list
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|m| m["enabled"] != false && m["status"] != "deprecated")
+        .filter_map(|m| {
+            let pid = m["providerID"].as_str().filter(|p| provider(p).is_some())?;
+            let id = m["id"].as_str().filter(|id| offered(pid, id))?;
+            let name = m["name"].as_str().unwrap_or(id).to_owned();
+            let family = m["family"].as_str();
+            let own = id_parts(family.unwrap_or_default()).0;
+            let (words, version) = id_parts(id);
+            let rest: Vec<String> = words.into_iter().filter(|w| !own.contains(w)).collect();
+            let kind = (pid, family, rest);
+            let rank = (m["time"]["released"].as_f64().unwrap_or(0.0), version);
+            Some((ModelRef::new(pid, id), name, kind, rank))
         })
-        .unwrap_or_default()
+        .collect();
+    models
+        .iter()
+        .filter(|(_, _, kind, rank)| !models.iter().any(|(_, _, k, r)| k == kind && r > rank))
+        .map(|(m, name, _, _)| (m.clone(), name.clone()))
+        .collect()
+}
+
+/// Where someone starts before they pick a model. OpenCode's default is only the model released
+/// last, which may be a special version such as "gpt-6-luna-healthcare" or "glm-5.3-fast": then
+/// the newest plain model of its family on the same provider, its id no more than the family's
+/// words. `None` keeps the default.
+fn plain_version(list: &Value, default: &ModelRef) -> Option<ModelRef> {
+    let on_provider = |m: &&Value| m["providerID"] == default.provider.as_str();
+    // A model's family, whether its id says no more than the family does, and how new it is.
+    // One-letter words are a version's prefix, as in "kimi-k3".
+    let parts = |m: &Value| {
+        let family = m["family"].as_str()?;
+        let own = id_parts(family).0;
+        let (words, version) = id_parts(m["id"].as_str()?);
+        let plain = words.iter().all(|w| w.len() == 1 || own.contains(w));
+        let rank = (m["time"]["released"].as_f64().unwrap_or(0.0), version);
+        Some((family.to_owned(), plain, rank))
+    };
+    let models = list.as_array()?;
+    let this = models
+        .iter()
+        .filter(on_provider)
+        .find(|m| m["id"] == default.id.as_str())?;
+    let (family, plain, _) = parts(this)?;
+    if plain {
+        return None;
+    }
+    models
+        .iter()
+        .filter(on_provider)
+        .filter(|m| m["enabled"] != false && m["status"].as_str().unwrap_or("active") == "active")
+        .filter_map(|m| {
+            let id = m["id"]
+                .as_str()
+                .filter(|id| offered(&default.provider, id))?;
+            let (f, plain, rank) = parts(m)?;
+            (plain && f == family).then_some((rank, id))
+        })
+        .max_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal))
+        .map(|(_, id)| ModelRef::new(&default.provider, id))
+}
+
+/// An id's words and its version: "kimi-k3.1-pro" is `kimi k pro` and 3.1, "claude-opus-5-6"
+/// is `claude opus` and 5.6, "llama-3-70b" is `llama 70b` and 3. A slash's prefix is left out.
+fn id_parts(id: &str) -> (Vec<String>, Vec<u64>) {
+    let (mut words, mut version) = (Vec::new(), Vec::new());
+    let id = id.rsplit('/').next().unwrap_or(id).to_lowercase();
+    for token in id.split(['-', ':', '_']) {
+        let word = token.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+        if !word.is_empty() {
+            words.push(word.to_owned());
+        }
+        version.extend(
+            token[word.len()..]
+                .split('.')
+                .filter_map(|n| n.parse::<u64>().ok()),
+        );
+    }
+    (words, version)
+}
+
+/// The model offered in place of one that is not offered (any more): the same model on the same
+/// provider, its id the same once version numbers are left out. "glm-5.3" moves to "glm-5.4".
+pub fn newer_version<'a>(
+    model: &ModelRef,
+    offered: &'a [(ModelRef, String)],
+) -> Option<&'a ModelRef> {
+    let words = id_parts(&model.id).0;
+    offered
+        .iter()
+        .map(|(m, _)| m)
+        .find(|m| m.provider == model.provider && id_parts(&m.id).0 == words)
 }
 
 /// Does `/api/model` list this model with this reasoning variant?
@@ -1009,6 +1126,37 @@ mod tests {
             serde_json::from_str(request.split("\r\n\r\n").nth(1).unwrap_or_default())
                 .unwrap_or_default();
         assert_eq!(body, json!({ "key": "sk-test" }), "{request}");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn an_engine_that_does_not_answer_is_stopped() {
+        assert_eq!(
+            first_line(std::io::Cursor::new("{\"url\":\"x\"}\nmore"), ANSWER_WITHIN).as_deref(),
+            Some("{\"url\":\"x\"}\n")
+        );
+        assert_eq!(
+            first_line(std::io::empty(), ANSWER_WITHIN).as_deref(),
+            Some("")
+        );
+
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let pid = child.id().to_string();
+        let engine = Process(child);
+        assert_eq!(first_line(stdout, Duration::from_millis(200)), None);
+        drop(engine);
+        let alive = std::process::Command::new("kill")
+            .args(["-0", &pid])
+            .stderr(Stdio::null())
+            .status()
+            .unwrap()
+            .success();
+        assert!(!alive, "stopped and waited for");
     }
 
     #[test]
@@ -1193,22 +1341,7 @@ mod tests {
             vec!["openai", "openrouter"],
             "in the app's order, only providers it offers"
         );
-        let models = json!([
-            { "providerID": "openai", "id": "gpt-6.2-sol", "name": "GPT 6.2 Sol", "variants": [{ "id": "medium" }] },
-            { "providerID": "openrouter", "id": "deepseek/deepseek-v4-pro", "name": "DeepSeek V4 Pro", "variants": [{ "id": "high" }] },
-            { "providerID": "openrouter", "id": "deepseek/deepseek-v4-pro:tee", "name": "DeepSeek V4 Pro (TEE)" },
-            { "providerID": "openrouter", "id": "~deepseek/deepseek-pro-latest", "name": "DeepSeek Pro Latest" },
-            { "providerID": "openrouter", "id": "~deepseek/deepseek-flash-latest", "name": "DeepSeek Flash Latest" },
-            { "providerID": "openrouter", "id": "deepseek/deepseek-v4-flash", "name": "DeepSeek V4 Flash" },
-            { "providerID": "openrouter", "id": "openai/gpt-6.1-terra", "name": "GPT-6.1 Terra" },
-            { "providerID": "openrouter", "id": "~openai/gpt-terra-latest", "name": "GPT Terra Latest" },
-            { "providerID": "openrouter", "id": "openai/gpt-6.2-sol", "name": "GPT-6.2 Sol" },
-            { "providerID": "openrouter", "id": "qwen/qwen-4", "name": "Qwen 4" },
-            { "providerID": "claude-agent", "id": "sonnet", "name": "Sonnet 5.5" },
-            { "providerID": "claude-agent", "id": "claude-sonnet-5", "name": "Sonnet 5" },
-            { "providerID": "openrouter", "id": "deepseek/deepseek-old", "enabled": false },
-            { "providerID": "302ai", "id": "other" },
-        ]);
+        let models = catalog();
         let names: Vec<String> = enabled_models(&models)
             .into_iter()
             .map(|(m, n)| format!("{}/{} {n}", m.provider, m.id))
@@ -1216,12 +1349,31 @@ mod tests {
         assert_eq!(
             names,
             vec![
-                "openai/gpt-6.2-sol GPT 6.2 Sol",
+                "openai/gpt-6.2-sol-healthcare GPT-6.2 Sol Healthcare",
+                "openai/gpt-6.2-sol GPT-6.2 Sol",
+                "openai/gpt-6.2-sol-fast GPT-6.2 Sol Fast",
+                "openai/gpt-5.5 GPT-5.5",
+                "openai/gpt-5.4-mini GPT-5.4 mini",
+                "opencode/claude-opus-5-6 Claude Opus 5.6",
+                "opencode/glm-5.3-fast GLM-5.3 Fast",
+                "opencode/gemini-4-neon Gemini 4 Neon",
+                "opencode/gemini-4-argon Gemini 4 Argon",
+                "opencode/glm-5.3-flash GLM-5.3-Flash",
+                "opencode/glm-5.3 GLM-5.3",
+                "opencode/minimax-m3 MiniMax-M3",
+                "opencode-go/glm-5.3-fast GLM-5.3 Fast",
+                "opencode-go/glm-5.4 GLM-5.4",
+                "opencode-go/kimi-k3.1-pro-fast Kimi K3.1 Pro Fast",
+                "opencode-go/kimi-k3.1-pro Kimi K3.1 Pro",
+                "opencode-go/kimi-k3 Kimi K3",
+                "opencode-go/longcat-2.5 LongCat-2.5",
                 "openrouter/~deepseek/deepseek-flash-latest DeepSeek Flash Latest",
                 "openrouter/~openai/gpt-terra-latest GPT Terra Latest",
-                "claude-agent/sonnet Sonnet 5.5"
+                "claude-agent/opus Opus 5.6",
+                "claude-agent/sonnet Sonnet 5.6",
             ],
-            "from OpenRouter, only the newest DeepSeek Flash and GPT Terra; from Claude, only the names for the newest"
+            "the newest of each model, in OpenCode's order; from OpenRouter, only the newest DeepSeek \
+             Flash and GPT Terra; from Claude, only the names for the newest"
         );
         assert!(offers_variant(
             &models,
@@ -1230,9 +1382,101 @@ mod tests {
         ));
         assert!(!offers_variant(
             &models,
-            &ModelRef::new("openrouter", "deepseek/deepseek-v4-pro"),
+            &ModelRef::new("openrouter", "~deepseek/deepseek-flash-latest"),
             "medium"
         ));
+    }
+
+    #[test]
+    fn model_ids_split_into_words_and_a_version() {
+        let parts = |id| {
+            let (words, version) = id_parts(id);
+            (words.join(" "), version)
+        };
+        assert_eq!(parts("kimi-k3.1-pro"), ("kimi k pro".into(), vec![3, 1]));
+        assert_eq!(parts("claude-opus-5-6"), ("claude opus".into(), vec![5, 6]));
+        assert_eq!(parts("gpt-6.10-sol"), ("gpt sol".into(), vec![6, 10]));
+        assert_eq!(parts("llama-3-70b"), ("llama 70b".into(), vec![3]));
+        assert_eq!(
+            parts("~openai/gpt-terra-latest"),
+            ("gpt terra latest".into(), vec![])
+        );
+    }
+
+    /// An `/api/model` reply from OpenCode 2.6.7, trimmed to a few models and the fields the app
+    /// reads. Times are OpenCode's own (milliseconds) except where a case needed one.
+    /// A special version OpenCode would start on gives way to the plain model of its family.
+    #[test]
+    fn a_new_person_starts_on_a_plain_model() {
+        let list = catalog();
+        let start = |provider: &str, id: &str| {
+            plain_version(&list, &ModelRef::new(provider, id)).map(|m| m.id)
+        };
+        assert_eq!(
+            start("openai", "gpt-6.2-sol-healthcare").as_deref(),
+            Some("gpt-6.2-sol")
+        );
+        assert_eq!(
+            start("opencode-go", "kimi-k3.1-pro-fast").as_deref(),
+            Some("kimi-k3.1-pro")
+        );
+        assert_eq!(
+            start("opencode-go", "glm-5.3-fast").as_deref(),
+            Some("glm-5.4")
+        );
+        // Plain already, or with no family to go by: OpenCode's default stays.
+        assert_eq!(start("openai", "gpt-6.2-sol"), None);
+        assert_eq!(start("opencode-go", "kimi-k3"), None);
+        assert_eq!(start("opencode-go", "longcat-2.5"), None);
+    }
+
+    fn catalog() -> Value {
+        json!([
+            // Released the same day as 6.1's: the higher version wins.
+            { "id": "gpt-6.2-sol-healthcare", "modelID": "gpt-6.2-sol-healthcare", "providerID": "openai", "family": "gpt-sol", "name": "GPT-6.2 Sol Healthcare", "time": { "released": 1795478400000_u64 }, "status": "active", "enabled": true },
+            { "id": "gpt-6.1-sol-healthcare", "modelID": "gpt-6.1-sol-healthcare", "providerID": "openai", "family": "gpt-sol", "name": "GPT-6.1 Sol Healthcare", "time": { "released": 1795478400000_u64 }, "status": "active", "enabled": true },
+            { "id": "gpt-6.2-sol", "modelID": "gpt-6.2-sol", "providerID": "openai", "family": "gpt-sol", "name": "GPT-6.2 Sol", "variants": [{ "id": "low" }, { "id": "medium" }, { "id": "high" }], "time": { "released": 1794873600000_u64 }, "status": "active", "enabled": true },
+            { "id": "gpt-6.2-sol-fast", "modelID": "gpt-6.2-sol", "providerID": "openai", "family": "gpt-sol", "name": "GPT-6.2 Sol Fast", "time": { "released": 1794873600000_u64 }, "status": "active", "enabled": true },
+            { "id": "gpt-6.1-sol", "modelID": "gpt-6.1-sol", "providerID": "openai", "family": "gpt-sol", "name": "GPT-6.1 Sol", "time": { "released": 1790640000000_u64 }, "status": "active", "enabled": true },
+            { "id": "gpt-6.1-sol-fast", "modelID": "gpt-6.1-sol", "providerID": "openai", "family": "gpt-sol", "name": "GPT-6.1 Sol Fast", "time": { "released": 1790640000000_u64 }, "status": "active", "enabled": true },
+            // An older Sol under another name.
+            { "id": "gpt-5.6", "modelID": "gpt-5.6", "providerID": "openai", "family": "gpt-sol", "name": "GPT-5.6", "time": { "released": 1783555200000_u64 }, "status": "active", "enabled": true },
+            { "id": "gpt-5.5", "modelID": "gpt-5.5", "providerID": "openai", "family": "gpt", "name": "GPT-5.5", "time": { "released": 1776902400000_u64 }, "status": "active", "enabled": true },
+            { "id": "gpt-5.4-mini", "modelID": "gpt-5.4-mini", "providerID": "openai", "family": "gpt-mini", "name": "GPT-5.4 mini", "time": { "released": 1773705600000_u64 }, "status": "active", "enabled": true },
+            { "id": "gpt-5.4", "modelID": "gpt-5.4", "providerID": "openai", "family": "gpt", "name": "GPT-5.4", "time": { "released": 1772668800000_u64 }, "status": "active", "enabled": true },
+            { "id": "claude-opus-5-6", "modelID": "claude-opus-5-6", "providerID": "opencode", "family": "claude-opus", "name": "Claude Opus 5.6", "time": { "released": 1797811200000_u64 }, "status": "active", "enabled": true },
+            { "id": "glm-5.3-fast", "modelID": "glm-5.3-fast", "providerID": "opencode", "family": "glm", "name": "GLM-5.3 Fast", "time": { "released": 1797638400000_u64 }, "status": "active", "enabled": true },
+            // One family, two models.
+            { "id": "gemini-4-neon", "modelID": "gemini-4-neon", "providerID": "opencode", "family": "gemini", "name": "Gemini 4 Neon", "time": { "released": 1794960000000_u64 }, "status": "active", "enabled": true },
+            { "id": "claude-opus-5-5", "modelID": "claude-opus-5-5", "providerID": "opencode", "family": "claude-opus", "name": "Claude Opus 5.5", "time": { "released": 1790035200000_u64 }, "status": "active", "enabled": true },
+            { "id": "gemini-4-argon", "modelID": "gemini-4-argon", "providerID": "opencode", "family": "gemini", "name": "Gemini 4 Argon", "time": { "released": 1791849600000_u64 }, "status": "active", "enabled": true },
+            { "id": "glm-5.3-flash", "modelID": "glm-5.3-flash", "providerID": "opencode", "family": "glm-flash", "name": "GLM-5.3-Flash", "time": { "released": 1787702400000_u64 }, "status": "active", "enabled": true },
+            { "id": "glm-5.3", "modelID": "glm-5.3", "providerID": "opencode", "family": "glm", "name": "GLM-5.3", "time": { "released": 1786665600000_u64 }, "status": "active", "enabled": true },
+            // Deprecated: left out, and it hides nothing.
+            { "id": "minimax-m3.5", "modelID": "minimax-m3.5", "providerID": "opencode", "family": "minimax-m", "name": "MiniMax-M3.5", "time": { "released": 1782000000000_u64 }, "status": "deprecated", "enabled": true },
+            { "id": "minimax-m3", "modelID": "minimax-m3", "providerID": "opencode", "family": "minimax-m", "name": "MiniMax-M3", "time": { "released": 1780272000000_u64 }, "status": "active", "enabled": true },
+            { "id": "claude-opus-4-8", "modelID": "claude-opus-4-8", "providerID": "opencode", "family": "claude-opus", "name": "Claude Opus 4.8", "time": { "released": 1779926400000_u64 }, "status": "active", "enabled": true },
+            // Fast came out after 5.4 and hides neither 5.4 nor itself.
+            { "id": "glm-5.3-fast", "modelID": "glm-5.3-fast", "providerID": "opencode-go", "family": "glm", "name": "GLM-5.3 Fast", "time": { "released": 1797724800000_u64 }, "status": "active", "enabled": true },
+            { "id": "glm-5.4", "modelID": "glm-5.4", "providerID": "opencode-go", "family": "glm", "name": "GLM-5.4", "time": { "released": 1796256000000_u64 }, "status": "active", "enabled": true },
+            { "id": "kimi-k3.1-pro-fast", "modelID": "kimi-k3.1-pro-fast", "providerID": "opencode-go", "family": "kimi-pro", "name": "Kimi K3.1 Pro Fast", "time": { "released": 1797724800000_u64 }, "status": "active", "enabled": true },
+            { "id": "kimi-k3.1-pro", "modelID": "kimi-k3.1-pro", "providerID": "opencode-go", "family": "kimi-pro", "name": "Kimi K3.1 Pro", "time": { "released": 1792713600000_u64 }, "status": "active", "enabled": true },
+            { "id": "glm-5.3", "modelID": "glm-5.3", "providerID": "opencode-go", "family": "glm", "name": "GLM-5.3", "time": { "released": 1786665600000_u64 }, "status": "active", "enabled": true },
+            { "id": "kimi-k3", "modelID": "kimi-k3", "providerID": "opencode-go", "family": "kimi", "name": "Kimi K3", "time": { "released": 1784160000000_u64 }, "status": "active", "enabled": true },
+            // No family (as some of OpenRouter's) and the same day: read from the ids.
+            { "id": "longcat-2.5", "modelID": "longcat-2.5", "providerID": "opencode-go", "name": "LongCat-2.5", "time": { "released": 1793577600000_u64 }, "status": "active", "enabled": true },
+            { "id": "longcat-2", "modelID": "longcat-2", "providerID": "opencode-go", "name": "LongCat-2", "time": { "released": 1793577600000_u64 }, "status": "active", "enabled": true },
+            { "id": "qwen4-max", "modelID": "qwen4-max", "providerID": "opencode-go", "family": "qwen-max", "name": "Qwen4 Max", "time": { "released": 1795305600000_u64 }, "status": "active", "enabled": false },
+            { "id": "~deepseek/deepseek-flash-latest", "modelID": "~deepseek/deepseek-flash-latest", "providerID": "openrouter", "family": "deepseek-flash", "name": "DeepSeek Flash Latest", "variants": [{ "id": "none" }, { "id": "low" }, { "id": "high" }, { "id": "max" }], "time": { "released": 1789344000000_u64 }, "status": "active", "enabled": true },
+            { "id": "~deepseek/deepseek-flash-latest:tee", "modelID": "~deepseek/deepseek-flash-latest:tee", "providerID": "openrouter", "family": "deepseek-flash", "name": "DeepSeek Flash Latest (TEE)", "time": { "released": 1789344000000_u64 }, "status": "active", "enabled": true },
+            { "id": "deepseek/deepseek-v4.1-flash", "modelID": "deepseek/deepseek-v4.1-flash", "providerID": "openrouter", "family": "deepseek-flash", "name": "DeepSeek V4.1 Flash", "time": { "released": 1788998400000_u64 }, "status": "active", "enabled": true },
+            { "id": "~openai/gpt-terra-latest", "modelID": "~openai/gpt-terra-latest", "providerID": "openrouter", "family": "gpt-terra", "name": "GPT Terra Latest", "time": { "released": 1789084800000_u64 }, "status": "active", "enabled": true },
+            { "id": "~openai/gpt-sol-latest", "modelID": "~openai/gpt-sol-latest", "providerID": "openrouter", "family": "gpt-sol", "name": "GPT Sol Latest", "time": { "released": 1789084800000_u64 }, "status": "active", "enabled": true },
+            { "id": "opus", "modelID": "opus", "providerID": "claude-agent", "family": "claude-opus", "name": "Opus 5.6", "time": { "released": 1797811200000_u64 }, "status": "active", "enabled": true },
+            { "id": "sonnet", "modelID": "sonnet", "providerID": "claude-agent", "family": "claude-sonnet", "name": "Sonnet 5.6", "time": { "released": 1797811200000_u64 }, "status": "active", "enabled": true },
+            { "id": "claude-sonnet-5-6", "modelID": "claude-sonnet-5-6", "providerID": "claude-agent", "family": "claude-sonnet", "name": "Sonnet 5.6", "time": { "released": 1797811200000_u64 }, "status": "active", "enabled": true },
+            { "id": "other", "modelID": "other", "providerID": "302ai", "name": "Other", "time": { "released": 0 }, "status": "active", "enabled": true },
+        ])
     }
 }
 

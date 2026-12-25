@@ -1,7 +1,7 @@
 //! Profile: what the assistant knows about the person, in four parts under tabs: the CV and
 //! documents, the job search, the saved answers, and accounts and settings.
 
-use rune::{El, FileDialogOptions, TextEdit, Tx, col, row};
+use rune::{Align, El, FileDialogOptions, Side, TextEdit, Tx, col, row};
 
 use super::icons;
 use super::look::{self, IconKind, Look, On, READ_W, Tone, space, ty};
@@ -12,6 +12,7 @@ use crate::find;
 use crate::opencode;
 use crate::state::{self, ProfileTab, State};
 use crate::store;
+use crate::updates::{self, Status as Update};
 
 /// The level choices and what each keeps in `profile.json` for the title filter.
 const LEVELS: [(&str, &str); 4] = [
@@ -80,30 +81,93 @@ pub fn page(s: &State, t: &Look) -> El {
             content,
             t,
         ))
+        .children(login_menu(s, t))
 }
 
+/// The CV, folded to its first lines until the person asks to edit the text.
 fn cv(s: &State, t: &Look) -> El {
     let over = s.drop_over == Some("cv");
+    let empty = s.cv.text.trim().is_empty();
+    let content = if s.cv_editing || empty {
+        // Done folds it again once the text is saved; Save in the top bar keeps changes.
+        let done = (!empty && s.cv.text == s.saved.cv).then(|| {
+            look::secondary("Done", On::Sheet)
+                .build(t)
+                .key("cv-done")
+                .on_press(|s: &mut State| s.cv_editing = false)
+        });
+        col()
+            .w_full()
+            .gap(space::M)
+            .child(col().key("cv-field").w_full().child(look::text_area(
+                &s.cv,
+                "Your CV",
+                "Paste the text of your CV here",
+                14,
+                |s: &mut State| &mut s.cv,
+                t,
+            )))
+            .child(choose_file(s, done, t))
+    } else {
+        let edit = look::secondary("Edit text", On::Sheet)
+            .icon(&icons::PENCIL)
+            .build(t)
+            .key("cv-edit")
+            .on_press(|s: &mut State, tx: &mut Tx| {
+                s.cv_editing = true;
+                tx.focus_when_shown("cv-field", false);
+            });
+        col()
+            .w_full()
+            .gap(space::L)
+            .child(cv_start(&s.cv.text, t))
+            .child(choose_file(s, Some(edit), t))
+    };
     drop_cv(look::sheet(t).key("cv"), "cv")
         .child(look::section(
             "cv-section",
             "Your CV",
             Some("Every job is compared with this, and the assistant only says what it backs up."),
-            col()
-                .w_full()
-                .gap(space::M)
-                .child(choose_file(s, On::Sheet, t))
-                .child(col().key("cv-field").w_full().child(look::text_area(
-                    &s.cv,
-                    "Your CV",
-                    "Paste the text of your CV here",
-                    14,
-                    |s: &mut State| &mut s.cv,
-                    t,
-                ))),
+            content,
             t,
         ))
         .children(over.then(|| look::drop_here("Drop your CV to read it", t)))
+}
+
+/// The first lines of a CV: the name, then the next two lines that are not a heading such as
+/// "SUMMARY", which are usually how to reach the person and a line about them.
+fn cv_start(text: &str, t: &Look) -> El {
+    let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
+    let name = lines.next().unwrap_or_default();
+    let mut rest = lines.filter(|l| !is_heading(l));
+    let (reach, about) = (rest.next(), rest.next());
+    row()
+        .key("cv-start")
+        .w_full()
+        .gap(space::M)
+        .items_start()
+        .child(look::tile(
+            look::glyph(&icons::FILE_USER, look::ICON, t.c.ink_2),
+            40.0,
+            t.c.well,
+        ))
+        .child(
+            col()
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .gap(2.0)
+                .child(look::line(name, ty::BODY_STRONG, t.c.ink))
+                .children(reach.map(|l| look::line(l, ty::META, t.c.ink_2)))
+                .children(about.map(|l| look::words(l, ty::BODY, t.c.ink_2).max_lines(2).mt(4.0))),
+        )
+}
+
+/// A CV's section heading: a few words in capitals, such as "WORK EXPERIENCE".
+fn is_heading(line: &str) -> bool {
+    line.split_whitespace().count() <= 4
+        && line.chars().any(char::is_alphabetic)
+        && !line.chars().any(char::is_lowercase)
 }
 
 /// What the person is looking for: a line each, with the things they keep as tags.
@@ -335,6 +399,28 @@ fn keep_tag(s: &mut State, get: Field, tx: &mut Tx) {
 
 /// How the app looks, and the person's own folder.
 fn settings(s: &State, t: &Look) -> El {
+    let available = matches!(s.update, Update::Available(_));
+    let action = if available {
+        s.update.label()
+    } else {
+        "Check for updates".into()
+    };
+    let update = look::secondary(action, On::Sheet)
+        .icon(if available {
+            &icons::EXTERNAL_LINK
+        } else {
+            &icons::REFRESH_CW
+        })
+        .small()
+        .busy(s.update == Update::Checking)
+        .build(t)
+        .key("settings-update")
+        .on_press(super::update_action);
+    let about = match s.update {
+        Update::Idle | Update::Available(_) => updates::INSTALLED.to_owned(),
+        Update::Current => format!("{} · Up to date", updates::INSTALLED),
+        _ => format!("{} · {}", updates::INSTALLED, s.update.label()),
+    };
     let look_like = look::segmented("Appearance", t).children(
         [
             (chat::Theme::System, "Automatic"),
@@ -359,6 +445,8 @@ fn settings(s: &State, t: &Look) -> El {
         .py(space::XS)
         .gap(0.0)
         .child(line("Appearance", "", row().child(look_like), t))
+        .child(look::rule(t))
+        .child(line("App updates", &about, row().child(update), t))
         .child(look::rule(t))
         .child(line(
             "Your files",
@@ -485,12 +573,14 @@ pub fn drop_cv(e: El, place: &'static str) -> El {
     })
 }
 
-/// "Choose a file", and what reading it came to.
-fn choose_file(s: &State, on: On, t: &Look) -> El {
+/// `first` (Edit text or Done), "Choose a file", and what reading it came to.
+fn choose_file(s: &State, first: Option<El>, t: &Look) -> El {
     let button = if s.importing {
-        look::secondary("Reading your CV", on).busy(true).build(t)
+        look::secondary("Reading your CV", On::Sheet)
+            .busy(true)
+            .build(t)
     } else {
-        look::secondary("Choose a file", on)
+        look::secondary("Choose a file", On::Sheet)
             .icon(&icons::UPLOAD)
             .build(t)
             .on_press(|_: &mut State, tx: &mut Tx| pick_cv(tx))
@@ -500,6 +590,7 @@ fn choose_file(s: &State, on: On, t: &Look) -> El {
         .gap(space::M)
         .center_y()
         .flex_wrap()
+        .children(first)
         .child(button)
         .child(match &s.import_note {
             Some(e) => look::status(Tone::Bad, false, &icons::CIRCLE_ALERT, e, t),
@@ -652,7 +743,7 @@ fn sites(s: &State, t: &Look) -> El {
         look::tag(&host, false, Some(remove), t).help(link.clone())
     });
     let typed = s.site_link.text.trim();
-    let asked = find::only_when_asked(typed);
+    let never = find::never_opened(typed);
     let usable = find::watchable(typed);
     let add = look::secondary("Add", On::Sheet)
         .icon(&icons::PLUS)
@@ -700,10 +791,11 @@ fn sites(s: &State, t: &Look) -> El {
                 Tone::Caution,
                 false,
                 &icons::CIRCLE_ALERT,
-                if asked {
-                    "Ask the Assistant to find jobs from this site."
-                } else {
-                    "Paste a public search link starting with https://"
+                &match never {
+                    Some(site) => format!(
+                        "The app doesn't open {site}. It finds the same jobs on employers' own sites, and you can still paste a link to one job."
+                    ),
+                    None => "Paste a public search link starting with https://".into(),
                 },
                 t,
             )
@@ -733,45 +825,31 @@ fn logins(s: &State, t: &Look) -> Option<El> {
             .filter(|(id, _)| *id == login.id)
             .map(|(_, password)| password.clone());
         let copied = s.login_copied.as_deref() == Some(login.id.as_str());
-        let (open, show, copy, remove) = (
-            login.id.clone(),
-            login.id.clone(),
-            login.id.clone(),
-            login.id.clone(),
-        );
-        let (eye, eye_label) = if shown.is_some() {
-            (&icons::EYE_OFF, "Hide the password")
-        } else {
-            (&icons::EYE, "Show the password")
-        };
-        let (copy_icon, copy_label) = if copied {
-            (&icons::CHECK, "Password copied")
-        } else {
-            (&icons::COPY, "Copy the password")
-        };
-        let tools = row()
-            .gap(6.0)
-            .child(
-                look::icon_button(
-                    &icons::EXTERNAL_LINK,
-                    "Open the sign-in page",
-                    IconKind::Plain,
-                    t,
-                )
-                .on_press(move |s: &mut State| state::open_login(s, &open)),
+        let copy_id = login.id.clone();
+        let copy = look::secondary(if copied { "Copied" } else { "Copy password" }, On::Sheet)
+            .icon(if copied { &icons::CHECK } else { &icons::COPY })
+            .small()
+            .build(t)
+            .key(format!("copy-{}", login.id))
+            .on_press(move |s: &mut State, tx: &mut Tx| state::copy_password(s, &copy_id, tx));
+        let menu = login.id.clone();
+        let open = s.login_menu.as_deref() == Some(menu.as_str());
+        let more = look::icon_button(
+            &icons::ELLIPSIS,
+            "More for this login",
+            if open { IconKind::On } else { IconKind::Plain },
+            t,
+        )
+        .key(format!("login-more-{}", login.id))
+        .on_press(move |s: &mut State| {
+            s.login_menu = (!open).then(|| menu.clone());
+        });
+        let not_opened = site_not_opened(&login.site).map(|site| {
+            look::hint(
+                format!("The app doesn't open {site}. It keeps this login for you to use."),
+                t,
             )
-            .child(
-                look::icon_button(eye, eye_label, IconKind::Plain, t)
-                    .on_press(move |s: &mut State| state::toggle_password(s, &show)),
-            )
-            .child(
-                look::icon_button(copy_icon, copy_label, IconKind::Plain, t)
-                    .on_press(move |s: &mut State, tx: &mut Tx| state::copy_password(s, &copy, tx)),
-            )
-            .child(
-                look::icon_button(&icons::TRASH_2, "Delete this login", IconKind::Danger, t)
-                    .on_press(move |s: &mut State| state::remove_login(s, &remove)),
-            );
+        });
         rows = rows.child(
             row()
                 .key(format!("login-{}", login.id))
@@ -779,7 +857,7 @@ fn logins(s: &State, t: &Look) -> Option<El> {
                 .w_full()
                 .py(space::S)
                 .gap(space::M)
-                .center_y()
+                .items_start()
                 .child(look::tile(
                     look::glyph(&icons::KEY_ROUND, look::ICON, t.c.ink_2),
                     32.0,
@@ -809,10 +887,14 @@ fn logins(s: &State, t: &Look) -> Option<El> {
                             ty::META,
                             t.c.ink_2,
                         ))
-                        .children(shown.map(|password| look::words(password, ty::BODY, t.c.ink))),
+                        .children(shown.map(|password| look::words(password, ty::BODY, t.c.ink)))
+                        .children(not_opened),
                 )
-                .child(tools),
+                .child(row().gap(6.0).mt(2.0).child(copy).child(more)),
         );
+        if s.confirm_delete_login.as_deref() == Some(login.id.as_str()) {
+            rows = rows.child(confirm_delete_login(login, t));
+        }
     }
     let list = if s.login_list.is_empty() {
         look::hint(
@@ -904,11 +986,122 @@ fn logins(s: &State, t: &Look) -> Option<El> {
     )))
 }
 
+/// The open login's "More" menu: open its site, show or hide its password, delete it.
+fn login_menu(s: &State, t: &Look) -> Option<El> {
+    let id = s.login_menu.as_deref()?;
+    let login = s.login_list.iter().find(|l| l.id == id)?;
+    if s.profile_tab != ProfileTab::Accounts {
+        return None;
+    }
+    let shown = s.login_shown.as_ref().is_some_and(|(i, _)| *i == login.id);
+    let act = |key: &str, i, label: &str, danger, f: fn(&mut State, &str)| {
+        let id = login.id.clone();
+        look::menu_action(i, label, danger, t)
+            .key(key.to_owned())
+            .on_press(move |s: &mut State| {
+                s.login_menu = None;
+                f(s, &id);
+            })
+    };
+    Some(
+        look::menu(200.0, t)
+            .key("login-menu")
+            .role("menu")
+            .label("More for this login")
+            .anchored(
+                format!("login-more-{}", login.id),
+                Side::Bottom,
+                Align::End,
+                6.0,
+            )
+            .modal(true, |s: &mut State| s.login_menu = None)
+            .child(act(
+                "login-open",
+                &icons::EXTERNAL_LINK,
+                "Open site",
+                false,
+                state::open_login,
+            ))
+            .child(act(
+                "login-show",
+                if shown { &icons::EYE_OFF } else { &icons::EYE },
+                if shown {
+                    "Hide password"
+                } else {
+                    "Show password"
+                },
+                false,
+                state::toggle_password,
+            ))
+            .child(look::rule(t))
+            .child(act(
+                "login-delete",
+                &icons::TRASH_2,
+                "Delete login",
+                true,
+                |s: &mut State, id: &str| s.confirm_delete_login = Some(id.to_owned()),
+            )),
+    )
+}
+
+/// Asks before a login is deleted: its password is kept nowhere else.
+fn confirm_delete_login(login: &crate::logins::Login, t: &Look) -> El {
+    let id = login.id.clone();
+    let actions = row()
+        .gap(space::S)
+        .flex_wrap()
+        .child(
+            look::primary("Delete it")
+                .icon(&icons::TRASH_2)
+                .small()
+                .build(t)
+                .key("login-delete-yes")
+                .on_press(move |s: &mut State| {
+                    s.confirm_delete_login = None;
+                    state::remove_login(s, &id);
+                }),
+        )
+        .child(
+            look::secondary("Keep it", On::Sheet)
+                .small()
+                .build(t)
+                .key("login-delete-no")
+                .on_press(|s: &mut State| s.confirm_delete_login = None),
+        );
+    look::notice(
+        &icons::TRASH_2,
+        Tone::Bad,
+        "Delete this login?",
+        Some(format!("The password for {} is kept only here. Once it's deleted, the app can't bring it back.", login.site)),
+        Some(actions),
+        t,
+    )
+    .key("confirm-delete-login")
+}
+
+/// The job sites the app no longer opens, by a login's host: LinkedIn and Indeed, in any country.
+fn site_not_opened(host: &str) -> Option<&'static str> {
+    let host = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    // Any part of the host but the last, so "uk.indeed.com" and "indeed.co.uk" count.
+    let named = |name: &str| host.split('.').rev().skip(1).any(|part| part == name);
+    if named("linkedin") {
+        Some("LinkedIn")
+    } else if named("indeed") {
+        Some("Indeed")
+    } else {
+        None
+    }
+}
+
 /// The AI accounts the assistant runs on, several per provider when the person added more, with
-/// the one in use marked and a way to switch, add another ChatGPT account, or connect another.
+/// the one in use marked and a way to switch to or remove the others. "Add an AI account" opens
+/// the first-run account step over this screen.
 fn accounts(s: &State, t: &Look) -> El {
-    let idle = matches!(s.sign_in, state::SignIn::Idle | state::SignIn::Failed(_));
-    let mut rows = col().w_full();
+    let mut rows = col()
+        .key("account-list")
+        .role("list")
+        .label("AI accounts")
+        .w_full();
     let mut first = true;
     for p in opencode::PROVIDERS
         .iter()
@@ -969,6 +1162,7 @@ fn accounts(s: &State, t: &Look) -> El {
             rows = rows.child(
                 row()
                     .key(format!("account-{key}"))
+                    .role("listitem")
                     .w_full()
                     .py(space::S)
                     .gap(space::M)
@@ -982,30 +1176,33 @@ fn accounts(s: &State, t: &Look) -> El {
                     .child(end),
             );
         }
-        // Another ChatGPT plan, say a work one: signed in to in the browser like the first.
-        if matches!(p.connect, opencode::Connect::OAuth { .. }) {
-            let id = p.id;
-            let add = look::secondary(format!("Add another {} account", p.name), On::Sheet)
-                .icon(&icons::PLUS)
-                .small()
-                .disabled(!idle)
-                .build(t)
-                .key(format!("add-{id}"));
-            rows = rows.child(
-                row()
-                    .w_full()
-                    .pb(space::S)
-                    .pl(32.0 + space::M)
-                    .child(if idle {
-                        add.on_press(move |s: &mut State| state::connect_oauth(s, id))
-                    } else {
-                        add
-                    }),
-            );
-        }
     }
-    let connect = match &s.phase {
-        state::Phase::Ready => super::setup::connect(s, false, t),
+    let add = match &s.phase {
+        state::Phase::Ready => {
+            // A sign-in left waiting in the browser: back to it, where its code shows.
+            let waiting = matches!(s.sign_in, state::SignIn::Waiting { .. });
+            row().child(
+                look::secondary(
+                    if waiting {
+                        "Finish signing in"
+                    } else {
+                        "Add an AI account"
+                    },
+                    On::Sheet,
+                )
+                .icon(if waiting {
+                    &icons::LOG_IN
+                } else {
+                    &icons::PLUS
+                })
+                .build(t)
+                .key("add-account")
+                .on_press(|s: &mut State| {
+                    s.adding_account = true;
+                    s.setup_open = true;
+                }),
+            )
+        }
         state::Phase::Starting => look::status(
             Tone::Quiet,
             true,
@@ -1029,7 +1226,7 @@ fn accounts(s: &State, t: &Look) -> El {
             .w_full()
             .gap(space::L)
             .children((!s.connected.is_empty()).then_some(rows))
-            .child(connect),
+            .child(add),
         t,
     ))
 }
@@ -1046,4 +1243,110 @@ fn save_bar(s: &State, t: &Look) -> Option<El> {
             .key("save-profile")
             .on_press(|s: &mut State| state::save_profile(s)),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::paths::Paths;
+    use rune::{Env, Runtime};
+
+    #[test]
+    fn linkedin_and_indeed_logins_are_named() {
+        assert_eq!(site_not_opened("linkedin.com"), Some("LinkedIn"));
+        assert_eq!(site_not_opened("www.LinkedIn.com."), Some("LinkedIn"));
+        assert_eq!(site_not_opened("uk.indeed.com"), Some("Indeed"));
+        assert_eq!(site_not_opened("indeed.co.uk"), Some("Indeed"));
+        assert_eq!(site_not_opened("acme.wd3.myworkdayjobs.com"), None);
+        assert_eq!(site_not_opened("notindeed.com"), None);
+        assert_eq!(site_not_opened("indeed"), None);
+    }
+
+    /// A window on a scene, over a folder of its own.
+    fn open(scene: &str) -> (Runtime<State>, std::path::PathBuf) {
+        let root =
+            std::env::temp_dir().join(format!("jsa-profile-{}", uuid::Uuid::new_v4().simple()));
+        let paths = Paths::under(root.join("data"), root.clone());
+        paths.ensure().unwrap();
+        let mut s = State::open(paths, None);
+        let found = super::super::scenes::SCENES
+            .iter()
+            .find(|(name, _)| *name == scene);
+        found.unwrap_or_else(|| panic!("{scene}")).1(&mut s);
+        let mut rt = Runtime::new(s, super::super::view, (1040.0, 690.0), Env::new(false, 2.0));
+        rt.frame(1.0);
+        (rt, root)
+    }
+
+    fn shown(rt: &Runtime<State>, key: &str) -> bool {
+        rt.elements()
+            .into_iter()
+            .any(|e| e.key.as_deref() == Some(key))
+    }
+
+    fn click(rt: &mut Runtime<State>, key: &str) {
+        let found = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(key));
+        let r = found
+            .unwrap_or_else(|| panic!("{key} is not on screen"))
+            .rect;
+        let (x, y) = (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        for _ in 0..3 {
+            rt.frame(0.016);
+        }
+    }
+
+    /// A login's "More" opens its menu; Escape closes it.
+    #[test]
+    fn a_login_has_a_menu() {
+        let (mut rt, root) = open("profile-logins");
+        assert!(shown(&rt, "copy-b20c") && !shown(&rt, "login-menu"));
+        click(&mut rt, "login-more-b20c");
+        assert_eq!(rt.state.login_menu.as_deref(), Some("b20c"));
+        assert!(shown(&rt, "login-delete"));
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Escape,
+            mods: rune::Mods::default(),
+        });
+        for _ in 0..3 {
+            rt.frame(0.016);
+        }
+        assert!(rt.state.login_menu.is_none());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// The CV shows its first lines; "Edit text" opens the text and Done folds it again.
+    #[test]
+    fn the_cv_folds() {
+        let (mut rt, root) = open("profile");
+        assert!(shown(&rt, "cv-start") && !shown(&rt, "cv-field"));
+        click(&mut rt, "cv-edit");
+        assert!(shown(&rt, "cv-field") && shown(&rt, "cv-done"));
+        click(&mut rt, "cv-done");
+        // Let the text box finish fading out.
+        for _ in 0..60 {
+            rt.frame(0.016);
+        }
+        assert!(shown(&rt, "cv-start") && !shown(&rt, "cv-field"));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// "Add an AI account" opens only the account step, with the way back to Settings.
+    #[test]
+    fn another_account_is_added_on_the_account_step() {
+        let (mut rt, root) = open("profile-accounts");
+        click(&mut rt, "add-account");
+        assert!(rt.state.setup_open);
+        assert!(shown(&rt, "connect-openai") && shown(&rt, "connect-claude-agent"));
+        assert!(!shown(&rt, "finish-setup"), "not the end of first run");
+        click(&mut rt, "back-to-settings");
+        assert!(!rt.state.setup_open);
+        assert_eq!(rt.state.profile_tab, ProfileTab::Accounts);
+        let _ = std::fs::remove_dir_all(root);
+    }
 }

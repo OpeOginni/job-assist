@@ -6,7 +6,7 @@
 
 A desktop app that helps you look for work, whatever the job.
 
-[Download](https://github.com/OpeOginni/job-search-assistant/releases/latest) · [Install guide](docs/INSTALL.md) · [For developers](docs/DEVELOPMENT.md)
+[Download](https://github.com/OpeOginni/job-assist/releases/latest) · [Install guide](docs/INSTALL.md) · [For developers](docs/DEVELOPMENT.md)
 
 </div>
 
@@ -20,7 +20,8 @@ Give it your CV once. It then:
 
 ## What you need
 
-- A Mac with macOS 13 or later, or a PC with Windows 10 or 11.
+- A Mac with macOS 13 Ventura or later (an Intel Mac also works on macOS 12 Monterey), or a PC with
+  Windows 10 or 11.
 - Google Chrome, to search job sites and fill in forms.
 - One of these AI accounts:
   - ChatGPT, on a paid plan (Plus or Pro)
@@ -30,7 +31,7 @@ Give it your CV once. It then:
 
 ## Get started
 
-1. **Install the app.** [Download it](https://github.com/OpeOginni/job-search-assistant/releases/latest)
+1. **Install the app.** [Download it](https://github.com/OpeOginni/job-assist/releases/latest)
    and follow the [install guide](docs/INSTALL.md). Your computer will warn you that the app is not
    signed yet. The guide shows what to click.
 2. **Connect your AI account.** Your browser opens so you can sign in.
@@ -44,12 +45,16 @@ Give it your CV once. It then:
 
 ## Your files and privacy
 
+- **Updates.** The installed app checks GitHub for a new release at startup. You can also check
+  from the sidebar or Profile > Settings. Open the release to download and install it yourself.
 - **Your files stay on your computer**, in a folder called **Jb Assist** in your home folder. J*b Assist
   has no account or server of its own.
 - **The AI account you connect sees what it works on:** your CV, profile, answers, the job posting and
   any document you ask about, under that account's terms.
 - **Nothing goes to an employer until you approve it.** Legal tick-boxes and CAPTCHAs are always left
   for you.
+- **Employer logos come from Google's favicon service.** To show a job's logo, the app sends it only
+  the employer's website address, such as `stripe.com`. The logo is then kept in the job's folder.
 - **The assistant never sees your job site passwords.** When a site needs an account on a Mac, the app
   makes the password and keeps it in an encrypted store on your computer. On Windows you sign in
   yourself.
@@ -59,4 +64,6 @@ Give it your CV once. It then:
 The app is written in Rust. [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) covers how to build, test and
 release it.
 
-J*b Assist includes other people's work, listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+J*b Assist is released under the [MIT licence](LICENSE). It includes other people's work, listed in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). To help, read [CONTRIBUTING.md](CONTRIBUTING.md).
+To report a security problem, see [SECURITY.md](SECURITY.md).

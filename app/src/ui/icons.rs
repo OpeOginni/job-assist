@@ -3,8 +3,9 @@
 //!
 //! - Lucide (lucide-static 1.88.0), ISC licence: interface icons. One 24-unit grid and one
 //!   stroke weight; each takes the colour of the text beside it.
-//! - Simple Icons (simple-icons 16.40.0, including Claude, OpenCode and OpenRouter; the OpenAI mark from 13.21.0), CC0: brand marks, used only
-//!   to name the thing itself.
+//! - Simple Icons (simple-icons 16.40.0, including Claude and OpenCode; the OpenAI mark from
+//!   13.21.0), CC0: brand marks, used only to name the thing itself. The OpenRouter mark comes
+//!   from openrouter.ai.
 //!   The marks are trademarks of their owners.
 
 use rune::Icon;
@@ -155,11 +156,6 @@ pub static FILE_TEXT: Icon = Icon {
     name: "lucide-file-text",
     view: 24.0,
     body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z" /><path d="M14 2v5a1 1 0 0 0 1 1h5" /><path d="M10 9H8" /><path d="M16 13H8" /><path d="M16 17H8" /></g>"#,
-};
-pub static FLAG: Icon = Icon {
-    name: "lucide-flag",
-    view: 24.0,
-    body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 22V4a1 1 0 0 1 .4-.8A6 6 0 0 1 8 2c3 0 5 2 7.333 2q2 0 3.067-.8A1 1 0 0 1 20 4v10a1 1 0 0 1-.4.8A6 6 0 0 1 16 16c-3 0-5-2-8-2a6 6 0 0 0-4 1.528" /></g>"#,
 };
 pub static PANEL_LEFT_CLOSE: Icon = Icon {
     name: "lucide-panel-left-close",

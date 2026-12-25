@@ -144,6 +144,11 @@ pub struct State {
     pub lists_open: Vec<&'static str>,
     /// Setup shows the box for pasting a CV, not only "Choose your CV file".
     pub cv_paste: bool,
+    /// The CV's whole text is open for editing on Profile, rather than folded to its first lines.
+    pub cv_editing: bool,
+    /// Setup was opened from Settings to add another AI account: only its account step shows, and
+    /// it closes once a sign-in succeeds.
+    pub adding_account: bool,
     /// The open job's "More" menu, and which of the things it asks for show their detail.
     pub job_menu: bool,
     pub open_asks: Vec<usize>,
@@ -152,6 +157,7 @@ pub struct State {
     /// "New chat" was pressed and waits for the person to confirm.
     pub confirm_new_chat: bool,
     pub handle: Option<AppHandle<State>>,
+    pub update: crate::updates::Status,
     pub paths: Paths,
     pub server: Option<Server>,
     pub phase: Phase,
@@ -202,7 +208,7 @@ pub struct State {
     /// how many new jobs the last run found.
     pub finding: bool,
     pub find_progress: String,
-    pub find_notes: Vec<String>,
+    pub find_notes: Vec<find::Note>,
     pub find_found: Option<usize>,
     /// Employers the assistant suggests following, with the reason, and whether it is thinking.
     pub suggestions: Vec<(String, String)>,
@@ -214,8 +220,13 @@ pub struct State {
     /// link being typed.
     pub sites: Vec<String>,
     pub site_link: TextEdit,
-    /// The job whose status menu is open, and the job waiting for the person to confirm deleting.
-    pub status_menu: Option<String>,
+    /// The Applications row whose "Update" menu is open, by job id.
+    pub apps_menu: Option<String>,
+    /// The saved login whose "More" menu is open, and the one waiting for the person to confirm
+    /// deleting it, by login id.
+    pub login_menu: Option<String>,
+    pub confirm_delete_login: Option<String>,
+    /// The job waiting for the person to confirm deleting.
     pub confirm_delete: Option<String>,
     // ---- Preparing applications (prepare.rs) ----
     /// The selected job's documents as page images.
@@ -330,6 +341,7 @@ impl State {
     /// The state for the data in `paths`.
     pub fn open(paths: Paths, handle: Option<AppHandle<State>>) -> State {
         let _ = paths.ensure();
+        prepare::undo_unfinished(&paths);
         let (profile, unread) = match paths.profile_to_change() {
             Ok(profile) => (profile, None),
             Err(e) => (Profile::default(), Some(e)),
@@ -338,12 +350,15 @@ impl State {
         let cv = paths.load_cv();
         let mut s = State {
             handle,
+            update: crate::updates::Status::Idle,
             theme: chat::saved_theme(&paths),
             profile_tab: ProfileTab::default(),
             tag_adding: None,
             tag_text: TextEdit::default(),
             lists_open: Vec::new(),
             cv_paste: false,
+            cv_editing: false,
+            adding_account: false,
             job_menu: false,
             open_asks: Vec::new(),
             posting_text: TextEdit::default(),
@@ -390,7 +405,9 @@ impl State {
             import_note: None,
             sites: profile.sites.clone(),
             site_link: TextEdit::default(),
-            status_menu: None,
+            apps_menu: None,
+            login_menu: None,
+            confirm_delete_login: None,
             confirm_delete: None,
             preview: None,
             preview_gen: 0,
@@ -513,7 +530,6 @@ impl State {
             self.submit_for_me = false;
             self.line_edit = None;
             self.open_asks.clear();
-            self.status_menu = None;
             self.posting_text = TextEdit::default();
         }
         self.job_menu = false;
@@ -969,7 +985,14 @@ fn finish_connect(
     refresh_sign_in(client, handle, paths);
     handle.update(move |s, _| {
         s.sign_in = match outcome {
-            Ok(()) => SignIn::Idle,
+            Ok(()) => {
+                // Someone adding another account from Settings goes back there once it works.
+                if s.adding_account {
+                    s.adding_account = false;
+                    s.setup_open = false;
+                }
+                SignIn::Idle
+            }
             Err(e) => SignIn::Failed(e),
         }
     });
@@ -1487,7 +1510,7 @@ pub fn skip_question(s: &mut State, form: &str) {
     };
     std::thread::spawn(move || {
         if let Err(e) = client.cancel_form(&question.session, &question.form) {
-            handle.update(move |s, _| s.error = Some(e));
+            ask_again(&client, &handle, index, question, e);
         }
     });
 }
@@ -1519,9 +1542,41 @@ pub fn answer_question(s: &mut State, form: &str) {
             client.reply_form(&question.session, &question.form, Value::Object(answer)),
             handle,
         ) {
-            handle.update(move |s, _| s.error = Some(e));
+            ask_again(&client, &handle, index, question, e);
         }
     });
+}
+
+/// After an answer or a skip that did not reach the assistant: the question shows again, as the
+/// person left it, while the assistant still waits for it.
+fn ask_again(
+    client: &Client,
+    handle: &AppHandle<State>,
+    at: usize,
+    question: Question,
+    problem: String,
+) {
+    let waiting = match client.pending_forms() {
+        Ok(forms) => forms.iter().any(|f| f["id"] == question.form.as_str()),
+        // When the engine cannot say, it shows again: a task is never left waiting unseen.
+        Err(_) => true,
+    };
+    handle.update(move |s, _| {
+        s.error = Some(problem);
+        if waiting {
+            s.put_back(at, question);
+        }
+    });
+}
+
+impl State {
+    /// A question taken off the screen, back where it was, unless it is there again already.
+    fn put_back(&mut self, at: usize, question: Question) {
+        if !self.questions.iter().any(|q| q.form == question.form) {
+            self.questions
+                .insert(at.min(self.questions.len()), question);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1689,6 +1744,7 @@ mod tests {
             cv: "Amara Okafor".into(),
             profile,
             filled,
+            note: None,
         }));
         assert_eq!(s.saved.cv, "Amara Okafor");
         assert_eq!(s.roles.text, "Data Analyst");
@@ -1703,6 +1759,22 @@ mod tests {
             ("Stripe", "")
         );
         assert!(s.profile_changed());
+    }
+
+    #[test]
+    fn an_import_the_assistant_could_not_read_says_why() {
+        let mut s = temp_state();
+        s.finish_import(Ok(import::Imported {
+            cv: "Amara Okafor".into(),
+            profile: Profile::default(),
+            filled: import::Filled::default(),
+            note: Some("Your AI account needs connecting again.".into()),
+        }));
+        assert_eq!(s.saved.cv, "Amara Okafor", "the CV is kept all the same");
+        assert_eq!(
+            s.import_note.as_deref(),
+            Some("Your AI account needs connecting again.")
+        );
     }
 
     #[test]
@@ -1795,6 +1867,29 @@ mod tests {
         );
         s.on_event(&json!({ "type": "form.cancelled", "data": { "id": "f1" } }));
         assert_eq!(s.status_of(s.run_for("j1").unwrap()), "Writing your CV");
+    }
+
+    #[test]
+    fn a_question_whose_answer_did_not_arrive_shows_again() {
+        let mut s = temp_state();
+        for id in ["f1", "f2", "f3"] {
+            s.on_event(&json!({ "type": "form.created", "data": { "form": { "id": id, "sessionID": "ses1", "fields": [{ "key": "k", "title": "Visa?" }] } } }));
+        }
+        s.questions[1].fields[0].own = TextEdit::new("No");
+        let question = s.questions.remove(1);
+        s.put_back(1, question);
+        let forms: Vec<&str> = s.questions.iter().map(|q| q.form.as_str()).collect();
+        assert_eq!(forms, ["f1", "f2", "f3"], "back where it was");
+        assert_eq!(
+            s.questions[1].fields[0].own.text, "No",
+            "with what was typed"
+        );
+
+        // Shown again meanwhile: not twice.
+        let question = s.questions.remove(0);
+        s.on_event(&json!({ "type": "form.created", "data": { "form": { "id": "f1", "sessionID": "ses1", "fields": [] } } }));
+        s.put_back(0, question);
+        assert_eq!(s.questions.len(), 3);
     }
 }
 
@@ -2092,6 +2187,8 @@ impl State {
                     );
                 }
                 self.profile_note = None;
+                // Saved, but the assistant could not read it: why nothing was filled in.
+                self.import_note = done.note;
             }
             Err(e) => self.import_note = Some(e),
         }
@@ -2135,12 +2232,12 @@ pub fn add_employer(s: &mut State, name: &str) {
     if !companies.iter().any(|c| c.eq_ignore_ascii_case(name)) {
         companies.push(name.to_owned());
     }
-    let saved = s.paths.profile_to_change().and_then(|mut profile| {
+    let saved = s.paths.update_profile(|profile| {
         profile.companies = companies.clone();
-        s.paths.save_profile(&profile)
+        true
     });
     match saved {
-        Ok(()) => {
+        Ok(_) => {
             set_saved(
                 &mut s.companies,
                 &mut s.saved.companies,
@@ -2160,12 +2257,12 @@ pub fn toggle_site(s: &mut State, site: &str) {
         Some(at) => drop(sites.remove(at)),
         None => sites.push(site.to_owned()),
     }
-    let saved = s.paths.profile_to_change().and_then(|mut profile| {
+    let saved = s.paths.update_profile(|profile| {
         profile.sites = sites.clone();
-        s.paths.save_profile(&profile)
+        true
     });
     match saved {
-        Ok(()) => s.sites = sites,
+        Ok(_) => s.sites = sites,
         Err(e) => s.profile_note = Some(format!("Your changes could not be saved: {e}")),
     }
 }
@@ -2339,7 +2436,7 @@ pub fn toggle_pin(s: &mut State, job_id: &str) {
 
 /// The person says where an application stands. Kept in the job's history.
 pub fn set_status(s: &mut State, job_id: &str, status: Status) {
-    s.status_menu = None;
+    s.apps_menu = None;
     let words = Status::HAND
         .iter()
         .find(|(st, _)| *st == status)
@@ -2515,7 +2612,7 @@ mod real_find {
             };
             let address = find::application_address(&client, &model, &paths, &job).unwrap();
             println!("apply at {address}");
-            assert!(!find::only_when_asked(&address));
+            assert!(find::never_opened(&address).is_none());
         }
     }
 }

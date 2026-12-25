@@ -1,8 +1,8 @@
 name: Build
 
-# A version tag (v1.2.3) builds all three installers and publishes them as a GitHub release.
-# Runs on version tags and by hand only: a Windows run takes about 20 minutes, and the repository
-# is private, so Windows minutes count double and macOS minutes ten times.
+# A version tag (v1.2.3) builds all three installers and publishes them as a GitHub release, with a
+# SHA256SUMS.txt of their checksums. Runs on version tags and by hand only, since a Windows run takes
+# about 20 minutes. The repository is public, so GitHub's standard runners cost nothing.
 on:
   push:
     tags: ['v*']
@@ -13,6 +13,9 @@ on:
         type: choice
         options: [all, windows, macos, macos-intel, macos-intel-monterey, both]
         default: windows
+
+permissions:
+  contents: read
 
 # A newer run replaces an older one of the same kind; manual runs for different platforms go side by side.
 concurrency:
@@ -25,11 +28,11 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
       - name: Use stable Rust
         run: rustup toolchain install stable --profile minimal && rustup default stable
-      - uses: Swatinem/rust-cache@v2.9.3
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with: { cache-on-failure: true }
       - name: Check the tag matches the app's version
         if: startsWith(github.ref, 'refs/tags/')
@@ -37,8 +40,10 @@ jobs:
         run: |
           version="$(cargo pkgid -p job-search-assistant | sed 's/.*[@#]//')"
           [ "$GITHUB_REF_NAME" = "v$version" ] || { echo "Tag $GITHUB_REF_NAME does not match the app's version $version" >&2; exit 1; }
+      # The app crate has been left out here since Windows builds began (93815c4), with no reason recorded. The
+      # installer test below runs the built app's --self-test instead.
       - name: Test the library crates
-        run: cargo test --workspace --exclude job-search-assistant
+        run: cargo test --workspace --exclude job-search-assistant --locked
       - name: Build the installer
         shell: pwsh
         run: packaging/windows/build-installer.ps1
@@ -54,12 +59,12 @@ jobs:
         run: |
           $installer = Get-ChildItem 'dist/Jb Assist Setup *.exe' | Select-Object -First 1
           packaging/windows/test-installer.ps1 -Installer $installer.FullName -Screenshot "$PWD/dist/windows-screenshot.png"
-      - uses: actions/upload-artifact@v7.0.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-installer
           path: dist/Jb Assist Setup *.exe
           if-no-files-found: error
-      - uses: actions/upload-artifact@v7.0.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: windows-screenshot
@@ -71,11 +76,11 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
       - name: Use stable Rust
         run: rustup toolchain install stable --profile minimal && rustup default stable
-      - uses: Swatinem/rust-cache@v2.9.3
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with: { cache-on-failure: true }
       - name: Check the tag matches the app's version
         if: startsWith(github.ref, 'refs/tags/')
@@ -83,15 +88,15 @@ jobs:
         run: |
           version="$(cargo pkgid -p job-search-assistant | sed 's/.*[@#]//')"
           [ "$GITHUB_REF_NAME" = "v$version" ] || { echo "Tag $GITHUB_REF_NAME does not match the app's version $version" >&2; exit 1; }
-      - name: Test the app
-        run: cargo test -p job-search-assistant
+      - name: Test the app and the library crates
+        run: cargo test --workspace --locked
       - name: Build the app and disk image
         run: packaging/macos/build-app.sh
       - name: Self-test the bundled app
         run: |
           JSA_DATA_DIR="$RUNNER_TEMP/jsa" "dist/Jb Assist.app/Contents/MacOS/job-search-assistant" --self-test
           grep -qx ok "$RUNNER_TEMP/jsa/logs/selftest.txt"
-      - uses: actions/upload-artifact@v7.0.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: macos-dmg
           path: dist/*.dmg
@@ -104,19 +109,19 @@ jobs:
     env:
       MACOS_MIN: ${{ (startsWith(github.ref, 'refs/tags/') || inputs.platform == 'macos-intel-monterey' || inputs.platform == 'all') && '12.0' || '13.0' }}
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
       - name: Use stable Rust
         run: rustup toolchain install stable --profile minimal && rustup default stable
-      - uses: Swatinem/rust-cache@v2.9.3
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with: { cache-on-failure: true }
       - name: Check the tag matches the app's version
         if: startsWith(github.ref, 'refs/tags/')
         run: |
           version="$(cargo pkgid -p job-search-assistant | sed 's/.*[@#]//')"
           [ "$GITHUB_REF_NAME" = "v$version" ] || { echo "Tag $GITHUB_REF_NAME does not match the app's version $version" >&2; exit 1; }
-      - name: Test the app
-        run: cargo test -p job-search-assistant
+      - name: Test the app and the library crates
+        run: cargo test --workspace --locked
       - name: Build the app and disk image
         run: packaging/macos/build-app.sh
       - name: Self-test the bundled app
@@ -124,7 +129,7 @@ jobs:
           xcrun vtool -show-build "dist/Jb Assist.app/Contents/MacOS/job-search-assistant" | grep -q "minos $MACOS_MIN"
           JSA_DATA_DIR="$RUNNER_TEMP/jsa" "dist/Jb Assist.app/Contents/MacOS/job-search-assistant" --self-test
           grep -qx ok "$RUNNER_TEMP/jsa/logs/selftest.txt"
-      - uses: actions/upload-artifact@v7.0.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: macos-intel-dmg
           path: dist/*macos-x64.dmg
@@ -138,12 +143,15 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v8.0.2
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: { name: windows-installer, path: dist }
-      - uses: actions/download-artifact@v8.0.2
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: { name: macos-dmg, path: dist }
-      - uses: actions/download-artifact@v8.0.2
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: { name: macos-intel-dmg, path: dist }
+      - name: Write the checksums
+        working-directory: dist
+        run: sha256sum -- * > SHA256SUMS.txt && cat SHA256SUMS.txt
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}

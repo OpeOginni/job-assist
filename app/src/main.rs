@@ -21,6 +21,7 @@ mod selftest;
 mod state;
 mod store;
 mod ui;
+mod updates;
 
 use std::time::Duration;
 
@@ -63,6 +64,9 @@ fn main() {
         .on_ready(move |_| {
             // `on_ready` can fire again when the window is recreated; start the engine once.
             if !std::mem::replace(&mut started, true) {
+                if !cfg!(debug_assertions) {
+                    handle.update(|s, _| updates::check(s, false));
+                }
                 state::boot(handle.clone());
             }
         })

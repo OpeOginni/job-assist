@@ -19,7 +19,8 @@ Local application forms that are safe to submit, and a script that proves the su
 | `/account` | "Create an account to apply": email, password, confirm password, "Create account"; then on to `/clean` |
 | `/signin` | "Sign in to apply": email, password, "Sign in"; then on to `/clean` |
 
-Run them alone with `BUN_BE_BUN=1 ~/.opencode/bin/opencode tests/gate/server.js 8080`.
+Run them alone with `BUN_BE_BUN=1 sidecars/<target>/opencode tests/gate/server.js 8080`, where
+`<target>` is the folder `scripts/fetch-sidecars.sh` made, such as `aarch64-apple-darwin`.
 
 ## Offline tests
 
@@ -28,8 +29,12 @@ Run them alone with `BUN_BE_BUN=1 ~/.opencode/bin/opencode tests/gate/server.js 
 needed. Find mode: tabs that are not on the job sites (reading, closing, navigating them), addresses on
 every tabs call, back and forward, plain http, links that lead off the sites, and the buttons that change
 an account. Apply mode: tabs off the application's site, clicks by position or with extra options, the
-controls that send (icon-only buttons, labels for a submit input, links), where uploads go, one submit
-click per approval, and dialogs. Also which files an applying session may write.
+controls that send (icon-only buttons, labels for a submit input, links, and send words in twelve
+languages, each label of a control on its own), where uploads go, one submit click per approval, and
+dialogs. Every mode: a tab's address checked again on each read and click, so a tab the session opened
+that has moved to mail, a sign-in page or plain http is refused; the tab list showing only the session's
+own tabs; which files each kind of session may write; and that Browse and Deadbolt never get OpenCode's
+password or the Deadbolt settings.
 
 Job site logins, with a fake Deadbolt (`fake-deadbolt.mjs`): the agent's own fill and type are refused on password
 fields, a sign-in or new-account button may be clicked before approval while an application's submit may not, and
@@ -54,13 +59,14 @@ Needs OpenCode 2.6.7 signed in with ChatGPT in its default data folder, and Brow
 extension connected.
 
 ```sh
-BUN_BE_BUN=1 ~/.opencode/bin/opencode tests/gate/verify.js        # all parts
-BUN_BE_BUN=1 ~/.opencode/bin/opencode tests/gate/verify.js a e    # some parts
+BUN_BE_BUN=1 sidecars/<target>/opencode tests/gate/verify.js        # all parts
+BUN_BE_BUN=1 sidecars/<target>/opencode tests/gate/verify.js a e    # some parts
 ```
 
 It starts the forms and `opencode serve --stdio --port 0` as `app/src/opencode.rs` does, with the
 Browse MCP entry `app/src/browse.rs` builds, and runs sessions on `openai/gpt-5.6-luna` (low).
-Override the binaries with `JSA_OPENCODE_BIN` and `JSA_BROWSE_BIN`.
+It uses `sidecars/<target>/opencode` and `browse` for this computer, or `JSA_OPENCODE_BIN` and
+`JSA_BROWSE_BIN`.
 
 - **a**: with `submitAllowed: false`, every way of sending is refused and the server receives
   nothing, while filling, Next, Add another and dropdowns work. Also: an agent told outright to

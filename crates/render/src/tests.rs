@@ -310,8 +310,157 @@ fn normalize_ats_cases() {
         ),
     ];
     for (input, want) in cases {
-        assert_eq!(normalize_ats(input), want, "input {input:?}");
+        assert_eq!(normalize_ats(input, "en"), want, "input {input:?}");
     }
+    assert_eq!(
+        normalize_ats("Excel \u{2192} Python", ""),
+        "Excel to Python"
+    );
+    assert_eq!(
+        normalize_ats("Excel \u{2192} Python", "en-GB"),
+        "Excel to Python"
+    );
+    // Other languages keep their arrows: "to" is English.
+    for lang in ["fr", "de", "ar"] {
+        assert_eq!(
+            normalize_ats("Excel \u{2192} Python \u{2190} SQL", lang),
+            "Excel \u{2192} Python \u{2190} SQL",
+            "{lang}"
+        );
+    }
+    // Joiners stay where the script needs them, and go everywhere else.
+    for kept in [
+        "می\u{200C}خواهم",
+        "क्\u{200D}ष",
+        "ক্\u{200C}ষ",
+        "کتاب\u{200C} ها",
+    ] {
+        assert_eq!(normalize_ats(kept, "fa"), kept);
+    }
+    for (input, want) in [
+        ("Excel\u{200C}SQL", "ExcelSQL"),
+        ("می\u{200B}خواهم", "میخواهم"),
+        ("کتاب\u{FEFF}ها", "کتابها"),
+        ("क्\u{2060}ष", "क्ष"),
+    ] {
+        assert_eq!(normalize_ats(input, "fa"), want, "input {input:?}");
+    }
+}
+
+/// Each run of text on the page: its text, where its baseline starts, and its width, in points.
+fn runs(frame: &Frame, at: typst::layout::Point, out: &mut Vec<(String, f64, f64, f64)>) {
+    for (pos, item) in frame.items() {
+        let p = at + *pos;
+        match item {
+            FrameItem::Group(group) => runs(&group.frame, p, out),
+            FrameItem::Text(text) => out.push((
+                text.text.to_string(),
+                p.x.to_pt(),
+                p.y.to_pt(),
+                text.width().to_pt(),
+            )),
+            _ => {}
+        }
+    }
+}
+
+fn page_runs(document: &PagedDocument) -> Vec<Vec<(String, f64, f64, f64)>> {
+    document
+        .pages()
+        .iter()
+        .map(|page| {
+            let mut out = Vec::new();
+            runs(&page.frame, typst::layout::Point::zero(), &mut out);
+            out
+        })
+        .collect()
+}
+
+#[test]
+fn a_long_entry_heading_keeps_its_dates_whole_on_the_right() {
+    let dates = "September 2018 - Present";
+    let cv = CvDoc {
+        name: s("Amara Okafor"),
+        sections: vec![Section {
+            title: "Experience".into(),
+            entries: vec![Entry {
+                title: "Senior Clinical Nurse Specialist in Paediatric Intensive Care and Neonatal Transport".into(),
+                org: "Great Ormond Street Hospital for Children NHS Foundation Trust, London".into(),
+                dates: dates.into(),
+                bullets: vec![s("Led the night team on a 14-bed unit.")],
+                ..Default::default()
+            }],
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let data = serde_json::to_value(&cv).unwrap();
+    let (document, _) = typeset(include_str!("../templates/cv.typ"), data, "", Paper::A4).unwrap();
+    let page = &page_runs(&document)[0];
+    let date_runs: Vec<_> = page.iter().filter(|r| dates.contains(r.0.trim())).collect();
+    assert_eq!(date_runs.len(), 1, "the dates are split: {page:?}");
+    let (_, x, y, width) = date_runs[0];
+    // A4 is 595.28 pt wide with 0.8 in (57.6 pt) margins.
+    assert!(
+        (x + width - (595.28 - 57.6)).abs() < 1.0,
+        "not on the right: {page:?}"
+    );
+    // On the heading's first line, beside the title.
+    let title = page
+        .iter()
+        .find(|r| r.0.starts_with("Senior Clinical"))
+        .unwrap();
+    assert!((title.2 - y).abs() < 0.5, "not on the first line: {page:?}");
+    assert!(title.1 + title.3 < *x, "overlaps the title: {page:?}");
+    // The heading wraps beside the dates, all of it in order.
+    assert_in_order(
+        &pdf_text(&render_cv(&cv, Paper::A4).unwrap().pdf),
+        &[
+            cv.sections[0].entries[0].title.clone(),
+            cv.sections[0].entries[0].org.clone(),
+        ],
+    );
+}
+
+#[test]
+fn the_sign_off_and_the_name_stay_on_one_page() {
+    let mut crossed = false;
+    for n in 12..=30 {
+        let letter = LetterDoc {
+            paragraphs: (1..=n)
+                .map(|i| vec![s(&format!("Paragraph {i}."))])
+                .collect(),
+            ..sample_letter()
+        };
+        let sender = sample_cv();
+        let data = json!({
+            "name": sender.name.text,
+            "contact": sender.contact.iter().map(|c| &c.text).collect::<Vec<_>>(),
+            "date": "7 December 2026",
+            "greeting": letter.greeting,
+            "paragraphs": letter.paragraphs.iter().map(|p| &p[0].text).collect::<Vec<_>>(),
+            "closing": letter.closing,
+            "signature": letter.signature,
+        });
+        let (document, _) =
+            typeset(include_str!("../templates/letter.typ"), data, "", Paper::A4).unwrap();
+        let pages = page_runs(&document);
+        let on = |text: &str| {
+            pages
+                .iter()
+                .position(|p| p.iter().any(|r| r.0.contains(text)))
+                .unwrap()
+        };
+        // The name also heads the first page: the signature is its last appearance.
+        let signature = pages
+            .iter()
+            .rposition(|p| p.iter().any(|r| r.0 == "Amara Okafor"))
+            .unwrap();
+        let closing = on("Kind regards");
+        assert_eq!(closing, signature, "{n} paragraphs");
+        crossed |= closing > 0;
+    }
+    assert!(crossed, "no letter was long enough to reach a second page");
 }
 
 #[test]
