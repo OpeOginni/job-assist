@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>J*b Assist | Trail</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=DM+Serif+Display:ital@0;1&display=swap">
+<style>
+*{box-sizing:border-box}
+body{margin:0;color:#163f32;background:#faf9ef;font:16px/1.5 "DM Sans",system-ui,sans-serif}
+.sky{background:linear-gradient(#c9e6e9,#eef1d9 61%,#ffe8b7);position:relative;isolation:isolate;overflow:hidden}
+header,.hero,footer,.tour{width:min(86%,1160px);margin:auto}
+header,footer,.brand,.links,.actions{display:flex;align-items:center}
+header,footer{justify-content:space-between;padding:27px 0}
+.brand{font-weight:700;font-size:23px;letter-spacing:-1px;gap:10px}
+.brand svg{width:34px}
+.links{gap:26px;font-size:15px;font-weight:600}
+a{color:inherit;text-underline-offset:4px}
+.links a{text-decoration:none}
+a:hover,.links a:hover{text-decoration:underline}
+.hero{padding:clamp(50px,6vw,104px) 0 clamp(235px,21vw,350px)}
+h1,h2{font:400 clamp(68px,7.8vw,123px)/.95 "DM Serif Display",Georgia,serif;letter-spacing:-.05em;margin:0}
+h1 em{color:#26755a}
+.hero p{font-size:clamp(18px,1.52vw,22px);max-width:38ch;text-wrap:pretty;letter-spacing:-.02em;margin:24px 0}
+.actions{gap:18px;font-size:14px;font-weight:600;flex-wrap:wrap}
+.actions .main{display:inline-flex;gap:10px;align-items:center;padding:13px 20px;background:#163f32;color:#fffef3;border-radius:32px;text-decoration:none}
+.actions .main:hover{background:#246449}
+.actions svg{width:17px}
+.scene{position:absolute;bottom:-1px;left:0;width:100%;height:auto;z-index:-1}
+.tour{padding:90px 0;display:grid;grid-template-columns:1fr 1.6fr;gap:6%;align-items:center}
+h2{font-size:clamp(40px,4.6vw,68px);margin-bottom:28px}
+button{display:block;width:100%;font:600 19px "DM Sans",sans-serif;text-align:left;border:0;border-top:1px solid #163f3233;background:none;color:inherit;padding:18px 0;cursor:pointer}
+button::after{content:"+";float:right}
+button[aria-expanded=true]::after{content:"−"}
+.tour p{margin:-6px 0 20px;max-width:35ch;color:#496452}
+.tour img{display:block;width:100%;height:auto;border-radius:12px;box-shadow:0 12px 40px #19322520;border:1px solid #163f3225}
+footer{border-top:1px solid #163f3233;font-size:14px;gap:18px;flex-wrap:wrap}
+@media(max-width:900px){
+  .scene{width:122%;left:-22%}
+  .hero{padding-bottom:32vw}
+  .hero p{max-width:31ch}
+  .tour{display:block;padding:54px 0}
+  .tour img{margin-top:20px}
+}
+@media(max-width:640px){
+  header,.hero,footer,.tour{width:89%}
+  header{padding:20px 0}
+  .links{gap:14px;font-size:13px}
+  .brand{font-size:18px;gap:5px}
+  .brand svg{width:27px}
+  .hero{padding:44px 0 77vw}
+  h1{font-size:clamp(52px,13vw,74px)}
+  .hero p{font-size:17px;margin:20px 0}
+  .scene{width:158%;left:-46%}
+  .actions{gap:14px;font-size:13px}
+  .actions .main{padding:12px 15px}
+}
+</style>
+</head>
+<body>
+<div class="sky">
+  <header>
+    <div class="brand"><svg viewBox="0 0 40 40" aria-hidden="true"><path d="M20 3v34M5 11l30 18M5 29l30-18" fill="none" stroke="#237354" stroke-width="7" stroke-linecap="round"/></svg>J*b Assist</div>
+    <div class="links"><a href="#inside">How it works</a><a href="https://github.com/OpeOginni/job-search-assistant" target="_top">GitHub ↗</a></div>
+  </header>
+  <main class="hero">
+    <h1>Find your<br><em>next role.</em></h1>
+    <p>Discover openings that fit your experience. Get a tailored CV and cover letter for each one.</p>
+    <div class="actions">
+      <a class="main" href="https://github.com/OpeOginni/job-search-assistant/releases/latest" data-file="macos-arm64.dmg"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M10 1v12m-5-5 5 5 5-5M2 13v5h16v-5"/></svg>Mac (Apple silicon)</a>
+      <a href="https://github.com/OpeOginni/job-search-assistant/releases/latest" data-file="macos-x64.dmg">Intel Mac</a>
+      <a href="https://github.com/OpeOginni/job-search-assistant/releases/latest" data-file="windows-x64.exe">Windows</a>
+    </div>
+  </main>
+  <svg class="scene" viewBox="0 0 1440 820" aria-hidden="true">
+    <defs>
+      <g id="tree"><path fill="#134637" d="M0 0l-28 1 11-27-6 2 12-29-6 3L0-108l16 57-5-2 12 30-7-2L28 1Z"/><path stroke="#134637" stroke-width="5" d="M0 0v12"/></g>
+      <path id="flower" d="M0-10v20M-9-5 9 5M-9 5 9-5" stroke="#fff9cd" stroke-width="5" stroke-linecap="round"/>
+    </defs>
+    <circle cx="1095" cy="339" r="151" fill="#ffbc60"/>
+    <path d="M766 306q32-34 74-23 27-51 93-15 42-7 76 25l79 13Zm438-125q44-3 72-26 35-27 90 8l74 18Z" fill="#fffbed" opacity=".8"/>
+    <path fill="none" stroke="#21534a" stroke-width="4" stroke-linecap="round" d="M990 165q17 1 24 13 3-12 21-19m-114 57q12 0 18 10 5-12 17-13m111 26q12 0 18 10 5-12 17-13"/>
+    <path fill="#95bba2" d="M540 632 838 401l60 36 83-74 67 37 140-141 149 108 103-45v498H540Z"/>
+    <path fill="#fff4cc" d="m1084 364 104-105 85 62-55-18 17 26-61-32-37 47 7-25Z"/>
+    <path fill="#639d83" d="m655 651 255-190 51 24 104-61 61 24 199-132 115 56v448H655Z"/>
+    <path fill="#438465" d="M1440 410Q1194 434 959 541T423 730v90h1017Z"/>
+    <path fill="#a2c462" d="M0 623Q233 548 526 625T1159 639L1440 750v70H0Z"/>
+    <path fill="#6ba454" d="M1440 511Q1246 501 925 622T337 820h1103Z"/>
+    <path fill="#ffdc8d" d="M1119 560Q905 618 1027 633C1334 675 774 711 684 820h313C949 751 1345 672 1052 627Q952 614 1119 560"/>
+    <g><use href="#tree" transform="translate(1348 592) scale(2.4)"/><use href="#tree" transform="translate(1240 571) scale(1.5)"/><use href="#tree" transform="translate(1415 606) scale(1.6)"/><use href="#tree" transform="translate(470 692) scale(.8)"/><use href="#tree" transform="translate(530 705) scale(1.2)"/></g>
+    <path fill="#216449" d="M0 655Q301 596 715 820H0ZM1440 549Q1226 562 1110 820h330Z"/>
+    <path fill="#153f32" d="M0 740Q209 694 499 820H0ZM1440 684Q1237 718 1196 820h244Z"/>
+    <use href="#flower" x="146" y="769"/><use href="#flower" x="190" y="732"/><use href="#flower" x="354" y="795"/><use href="#flower" x="1310" y="730"/><use href="#flower" x="1280" y="775"/><use href="#flower" x="1371" y="759"/>
+  </svg>
+</div>
+<section class="tour" id="inside">
+  <div>
+    <h2>Along the way</h2>
+    <button aria-expanded="true" data-view="scored-good">Find a match</button>
+    <p>Search careers pages and specialist boards. See how your CV compares with each listing.</p>
+    <button aria-expanded="false" data-view="documents">Tailor your documents</button>
+    <p hidden>J*b Assist checks claims against your CV and your answers.</p>
+    <button aria-expanded="false" data-view="apply-review">Review and send</button>
+    <p hidden>Check the form in Chrome. Nothing goes out without your approval.</p>
+  </div>
+  <img src="../img/scored-good-light.webp" width="1400" height="910" alt="Find a match">
+</section>
+<footer>Free and open source. Bring Chrome and your own AI account.<a target="_top" href="https://github.com/OpeOginni/job-search-assistant/blob/main/docs/INSTALL.md">Install guide ↗</a></footer>
+<script>
+const buttons = document.querySelectorAll('.tour button')
+const screenImage = document.querySelector('.tour img')
+for (const choice of buttons) choice.onclick = () => {
+  for (const button of buttons) {
+    button.nextElementSibling.hidden = button !== choice
+    button.setAttribute('aria-expanded', button === choice)
+  }
+  screenImage.src = `../img/${choice.dataset.view}-light.webp`
+  screenImage.alt = choice.textContent
+}
+if (navigator.userAgent.includes('Windows')) {
+  const actions = document.querySelector('.actions')
+  actions.lastElementChild.prepend(actions.querySelector('svg'))
+  actions.firstElementChild.classList.remove('main')
+  actions.lastElementChild.classList.add('main')
+  actions.prepend(actions.lastElementChild)
+}
+</script>
+<script src="downloads.js"></script>
+</body>
+</html>

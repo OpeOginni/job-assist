@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>J*b Assist: a desktop app that helps you look for work</title>
+<meta name="description" content="Give it your CV once. It finds jobs, tells you how well each one fits, writes your CV and cover letter, and fills in the form.">
+<meta name="theme-color" content="#f23c13">
+<link rel="icon" href="../img/icon.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400..800&display=swap" rel="stylesheet">
+<style>
+:root{--red:#f23c13;--black:#110f0e;--white:#fff;--pad:clamp(18px,3.2vw,48px);--gap:clamp(16px,2vw,32px)}
+*{box-sizing:border-box}
+html{color-scheme:light;-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--white);color:var(--black);font:400 17px/1.45 Archivo,"Helvetica Neue",Helvetica,Arial,sans-serif;overflow-x:hidden}
+h1,h2,h3,p,dl,dd,ul{margin:0;padding:0}
+ul{list-style:none}
+a{color:inherit;text-underline-offset:.2em;text-decoration-thickness:1px}
+a:hover{text-decoration-thickness:3px}
+a:focus-visible{outline:3px solid currentColor;outline-offset:3px}
+h1,h2,h3{font-weight:800;letter-spacing:-.04em;line-height:.94;text-wrap:balance}
+.grid{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));column-gap:var(--gap);padding-inline:var(--pad);max-width:1600px;margin-inline:auto}
+
+/* Poster */
+.poster{background:var(--red);overflow:hidden}
+.top{grid-column:1/-1;display:flex;justify-content:space-between;gap:20px;padding-block:18px;font-size:16px;font-weight:600}
+.top nav{display:flex;gap:20px}
+.mark{grid-column:1/10;display:block;width:100%;max-height:56vh;overflow:visible;margin-top:clamp(14px,2vw,28px)}
+.mark .letter{fill:none;stroke:var(--black);stroke-width:112}
+.mark .star{fill:var(--white);transform-origin:560px 214px}
+.note{grid-column:10/-1;align-self:start;margin-top:clamp(14px,2vw,28px);font-size:16px;font-weight:600;line-height:1.25}
+h1{grid-column:1/8;align-self:end;font-size:clamp(42px,6.3vw,104px);padding-block:clamp(34px,4.5vw,68px) clamp(28px,3.4vw,52px);margin-left:-.04em}
+.get{grid-column:8/-1;align-self:end;padding-block:clamp(34px,4.5vw,68px) clamp(28px,3.4vw,52px)}
+.get p{max-width:44ch}
+.files{margin-block:18px 14px;background:var(--black);color:var(--white)}
+.files li+li{border-top:1px solid #4a4542}
+.files a{display:flex;justify-content:space-between;gap:16px;padding:12px 16px;font-weight:700;text-decoration:none}
+.files a span{font-weight:400}
+.files a:hover{background:var(--white);color:var(--black)}
+.files a:focus-visible{outline-color:var(--white);outline-offset:-5px}
+.get .small{font-size:15px}
+
+/* What it does */
+.does{padding-block:clamp(44px,6vw,92px);align-items:end}
+.verbs{grid-column:1/8}
+.verbs li{display:grid;grid-template-columns:minmax(0,4fr) minmax(0,3fr);column-gap:var(--gap);align-items:end;border-top:3px solid var(--black);padding-block:12px clamp(20px,2.4vw,36px)}
+.verbs li:last-child{padding-bottom:0}
+.verbs h2{font-size:clamp(54px,7.6vw,124px);letter-spacing:-.055em;line-height:.84;margin-left:-.04em}
+.verbs p{padding-bottom:.1em}
+.shot{display:block;width:100%;height:auto;aspect-ratio:780/910;object-fit:cover;object-position:right}
+.does .shot{grid-column:8/-1;border:3px solid var(--black)}
+
+/* Your say */
+.say{background:var(--black);color:var(--white);overflow:hidden}
+.say .grid{align-items:start}
+.say .grid>*{grid-row:1}
+.say .shot{grid-column:1/6;align-self:end;margin-top:clamp(36px,5vw,76px);aspect-ratio:780/720;object-position:right top}
+.say div div{grid-column:6/-1;padding-block:clamp(36px,5vw,76px);padding-left:var(--gap)}
+.say h2{font-size:clamp(42px,6.3vw,104px);margin-bottom:clamp(24px,3vw,44px)}
+.say p{max-width:46ch}
+.say p+p{margin-top:12px}
+
+/* Small print */
+.need{padding-block:clamp(40px,5vw,76px);row-gap:36px}
+.need h2{grid-column:1/6;font-size:clamp(36px,4.4vw,72px)}
+.need dl{grid-column:6/-1;padding-left:var(--gap)}
+.need dl>div{display:grid;grid-template-columns:8.5em minmax(0,1fr);gap:var(--gap);padding-block:12px;border-top:1px solid var(--black)}
+.need dt{font-weight:700}
+.need dd{max-width:52ch}
+footer{background:var(--red);font-weight:600;font-size:16px}
+footer .grid{display:flex;flex-wrap:wrap;justify-content:space-between;gap:10px 24px;padding-block:20px}
+footer nav{display:flex;flex-wrap:wrap;gap:8px 20px}
+
+@media (prefers-reduced-motion:no-preference){
+  .mark .star{animation:turn .9s cubic-bezier(.16,1,.3,1)}
+  @keyframes turn{from{transform:rotate(-120deg)}}
+}
+@media (max-width:860px){
+  .mark,.note,h1,.get,.verbs,.does .shot,.say .shot,.say div div,.need h2,.need dl{grid-column:1/-1}
+  .mark{max-height:none}
+  .note{justify-self:end;margin-top:18px}
+  h1{font-size:clamp(42px,12.5vw,88px);padding-block:28px 0}
+  .get{padding-block:22px 32px}
+  .does{row-gap:40px}
+  .verbs h2{font-size:clamp(50px,13vw,96px)}
+  .say div div{padding:44px 0 0}
+  .say .grid>*{grid-row:auto}
+  .say .shot{order:2;margin-top:36px}
+  .say h2{font-size:clamp(40px,11.5vw,84px)}
+  .need dl{padding-left:0}
+}
+@media (max-width:520px){
+  .verbs li{grid-template-columns:1fr;row-gap:12px}
+  .need dl>div{grid-template-columns:1fr;gap:2px}
+  .top,.top nav{gap:14px}
+}
+</style>
+</head>
+<body>
+<header class="poster">
+  <div class="grid">
+    <div class="top">
+      <span>J*b Assist</span>
+      <nav aria-label="Main">
+        <a href="https://github.com/OpeOginni/job-search-assistant/blob/main/docs/INSTALL.md">Install guide</a>
+        <a href="https://github.com/OpeOginni/job-search-assistant">GitHub</a>
+      </nav>
+    </div>
+    <svg class="mark" viewBox="4 0 1172 540" preserveAspectRatio="xMinYMid meet" role="img" aria-label="J*b">
+      <path class="letter" d="M260 0V384A100 100 0 0 1 60 384V340"/>
+      <path class="letter" d="M860 0V540"/>
+      <circle class="letter" cx="990" cy="354" r="130"/>
+      <g class="star">
+        <rect x="517" y="0" width="86" height="428"/>
+        <rect x="517" y="0" width="86" height="428" transform="rotate(60 560 214)"/>
+        <rect x="517" y="0" width="86" height="428" transform="rotate(120 560 214)"/>
+      </g>
+    </svg>
+    <p class="note">* Job. Pardon the language.</p>
+    <h1>Help with looking for work.</h1>
+    <div class="get">
+      <p>J*b Assist is a desktop app. Give it your CV once, and it helps you from finding a job to sending the application.</p>
+      <ul class="files" aria-label="Download J*b Assist">
+        <li><a data-file="macos-arm64.dmg" href="https://github.com/OpeOginni/job-search-assistant/releases/latest">Download for Mac <span>Apple silicon</span></a></li>
+        <li><a data-file="macos-x64.dmg" href="https://github.com/OpeOginni/job-search-assistant/releases/latest">Download for Mac <span>Intel</span></a></li>
+        <li><a data-file="windows-x64.exe" href="https://github.com/OpeOginni/job-search-assistant/releases/latest">Download for Windows <span>10 or 11</span></a></li>
+      </ul>
+      <p class="small">The app is not signed yet, so your computer will warn you. The <a href="https://github.com/OpeOginni/job-search-assistant/blob/main/docs/INSTALL.md">install guide</a> shows what to click.</p>
+    </div>
+  </div>
+</header>
+
+<main>
+  <section class="does grid" aria-label="What it does">
+    <ul class="verbs">
+      <li><h2>Find</h2><p>It looks for jobs at the employers and on the job sites you choose. You can also paste a link.</p></li>
+      <li><h2>Match</h2><p>It tells you how well each job fits your CV, and why.</p></li>
+      <li><h2>Write</h2><p>It writes a CV and cover letter for the job, and checks every line against your CV and your own answers.</p></li>
+      <li><h2>Apply</h2><p>It fills in the application form in your own Chrome.</p></li>
+    </ul>
+    <img class="shot" src="../img/scored-good-light.webp" width="1400" height="910" alt="A job in the app marked Strong match. It lists the 4 of 5 requirements the CV meets, and one thing to know before applying.">
+  </section>
+
+  <section class="say">
+    <div class="grid">
+      <div>
+        <h2>Nothing is sent until you say so.</h2>
+        <p>You see what went into the form before it goes to the employer. Then send it yourself, or let the app send it.</p>
+        <p>Legal tick-boxes and CAPTCHAs are always left for you.</p>
+      </div>
+      <img class="shot" src="../img/apply-review-light.webp" width="1400" height="910" loading="lazy" alt="The Review before sending screen, showing each answer in the form and whether it came from the CV, the profile or your answers.">
+    </div>
+  </section>
+
+  <section class="need grid">
+    <h2>What you need</h2>
+    <dl>
+      <div><dt>A computer</dt><dd>A Mac with macOS 13 or later (macOS 12 on Intel), or a PC with Windows 10 or 11.</dd></div>
+      <div><dt>Google Chrome</dt><dd>The app uses it to search job sites and fill in forms.</dd></div>
+      <div><dt>An AI account</dt><dd>A paid ChatGPT plan, a paid Claude plan with Claude Code on the same computer, or an OpenCode or OpenRouter key.</dd></div>
+      <div><dt>Your privacy</dt><dd>Your files stay in a folder on your computer. The AI account you connect sees what it works on, such as your CV and the job posting.</dd></div>
+    </dl>
+  </section>
+</main>
+
+<footer>
+  <div class="grid">
+    <span>J*b Assist is open source, under the MIT licence.</span>
+    <nav aria-label="Footer">
+      <a href="https://github.com/OpeOginni/job-search-assistant">Source code</a>
+      <a href="https://github.com/OpeOginni/job-search-assistant/releases/latest">All downloads</a>
+    </nav>
+  </div>
+</footer>
+<script src="downloads.js"></script>
+</body>
+</html>

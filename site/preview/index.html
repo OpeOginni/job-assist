@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>J*b Assist | Choose a design</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;height:100vh;height:100dvh;display:flex;flex-direction:column;background:#202126;color:white;font:14px system-ui,sans-serif}
+nav{display:flex;justify-content:center;align-items:center;gap:4px;padding:7px 4px;box-shadow:0 1px 5px #0002;z-index:1}
+a{display:flex;align-items:center;justify-content:center;gap:8px;color:#dedee5;text-decoration:none;padding:0 15px;height:40px;border-radius:8px;font-weight:550}
+a:hover{background:#393a42}
+a[aria-current]{background:white;color:#1c1c23}
+a:focus-visible{outline:2px solid #90b8ff}
+iframe{background:white;border:0;width:100%;flex:1;min-height:0}
+@media(max-width:680px){nav{gap:0}a{flex-direction:column;gap:1px;padding:0 2px;width:20%;font-size:11px;height:44px}b{font-size:14px}}
+</style>
+<nav aria-label="Compare designs">
+  <a href="#1"><b>1</b>Trail</a>
+  <a href="#2"><b>2</b>Classifieds</a>
+  <a href="#3"><b>3</b>Studio</a>
+  <a href="#4"><b>4</b>Desk</a>
+  <a href="#5"><b>5</b>Poster</a>
+</nav>
+<iframe title="Website preview"></iframe>
+<script>
+const links = [...document.querySelectorAll('nav a')]
+const frame = document.querySelector('iframe')
+function show() {
+  const active = links.find(link => link.hash === location.hash) || links[0]
+  for (const link of links) link.removeAttribute('aria-current')
+  active.setAttribute('aria-current', 'page')
+  document.title = `J*b Assist | ${active.textContent.slice(1)}`
+  frame.contentWindow.location.replace(active.hash.slice(1) + '.html')
+}
+window.addEventListener('hashchange', show)
+show()
+</script>
+</html>
