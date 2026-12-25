@@ -2610,7 +2610,7 @@ mod real_find {
             };
             let address = find::application_address(&client, &model, &paths, &job).unwrap();
             println!("apply at {address}");
-            assert!(!find::only_when_asked(&address));
+            assert!(find::never_opened(&address).is_none());
         }
     }
 }

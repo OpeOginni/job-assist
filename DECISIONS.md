@@ -36,11 +36,14 @@ The app is named **J*b Assist** (filesystem paths, folders and installer filenam
   of any google.<tld>, and refuses any agent's web fetch of them (`neverOpened` in
   `submit-gate.js`). A mission that names one of them gets no site to open. Google searches use the
   web search tool instead.
-- **Research first, and jobs at their source (2026-12-23).** A search with no site named, and the
-  daily run, are two research missions that start from the engine's web search: who hires for this
-  work there, read on their own careers pages, and which jobs are open now, each read on the
-  employer's site. Saved results pages are read as well. The app also checks the public boards of
-  every employer a mission comes across.
+- **Research first (2026-12-25).** Default and daily searches start two missions before saved
+  pages. One finds organisations and teams doing the work and checks their vacancies. The other
+  searches for openings by duties, specialist terms and local titles. Automatic feed support
+  does not limit either search. Chat can pass general terms derived from the person's studies
+  and experience. The finder has no access to the CV or answers.
+- **Supplementary sources (2026-12-25).** The finder can use web search for LinkedIn and Indeed
+  leads without a specific request, subject to the person's source restrictions. The browser
+  rules above still apply.
 - **Job board links (2026-12-23).** For a LinkedIn or Indeed lead, the assistant uses web search and
   looks for the same vacancy at the employer. A link found only on a job board stays in Jobs as
   "Needs checking". The person can paste its text, prepare documents and apply themselves, on any

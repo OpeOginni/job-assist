@@ -126,10 +126,6 @@ pub fn never_opened(site: &str) -> Option<&'static str> {
         .map(|(_, name, _)| *name)
 }
 
-pub fn only_when_asked(site: &str) -> bool {
-    known_site(site).is_some()
-}
-
 fn public_page(link: &str) -> bool {
     url::Url::parse(link).is_ok_and(|u| {
         u.scheme() == "https"
@@ -148,7 +144,7 @@ fn public_page(link: &str) -> bool {
 }
 
 pub fn watchable(link: &str) -> bool {
-    public_page(link) && !only_when_asked(link)
+    public_page(link) && never_opened(link).is_none()
 }
 
 pub fn needs_source(site: &str) -> bool {
@@ -228,10 +224,10 @@ fn saved_pages(profile: &Profile) -> Vec<String> {
         .collect()
 }
 
-/// How every search looks unless the person names a site: the pages they saved, then research.
+/// Give research the first slots even when the person has saved several results pages.
 pub fn usual_missions(profile: &Profile, roles: &[String], places: &[String]) -> Vec<Mission> {
-    let mut missions = site_missions(&saved_pages(profile));
-    missions.extend(research_missions(roles, places));
+    let mut missions = research_missions(roles, places);
+    missions.extend(site_missions(&saved_pages(profile)));
     missions
 }
 
@@ -263,13 +259,12 @@ fn research_missions(roles: &[String], places: &[String]) -> Vec<Mission> {
     };
     [
         format!(
-            "Research the employers{places} that hire {roles}, beyond the ones the person follows: \
-             who works in this field there, large and small. Then open their own careers pages and \
-             read the jobs that fit."
+            "Find who hires for {roles}{places}. Identify organisations and teams doing this work \
+             beyond the employers already followed. Check their own vacancies and careers pages."
         ),
         format!(
-            "Find {roles} jobs open now{places} through web search and job boards for this kind of \
-             work, and read each on the employer's own site."
+            "Find open vacancies for {roles}{places}. Search by duties, specialist terms and local \
+             job titles on hiring sites and in field-specific sources. Follow leads to the original posting."
         ),
     ]
     .into_iter()
@@ -888,7 +883,7 @@ pub fn read_pasted(
                 };
                 let from = p.url.clone();
                 (p, Some(from))
-            } else if !only_when_asked(url) {
+            } else if never_opened(url).is_none() {
                 let Some(host) = page_host(url) else {
                     return Ok(());
                 };
@@ -1123,7 +1118,7 @@ impl Mission {
     /// The hosts the mission may open by address. None means web search, and what it finds.
     fn hosts(&self) -> Vec<String> {
         let mut hosts: Vec<String> = Vec::new();
-        for site in self.sites.iter().filter(|s| !only_when_asked(s)) {
+        for site in self.sites.iter().filter(|s| never_opened(s).is_none()) {
             let host = page_host(site).unwrap_or_else(|| site.clone());
             if !hosts.contains(&host) {
                 hosts.push(host);
@@ -2296,14 +2291,14 @@ mod tests {
             let missions = missions_for(&q, &profile);
             missions.iter().map(Mission::hosts).collect::<Vec<_>>()
         };
-        assert_eq!(ask(&[]), [vec!["reed.co.uk"], vec![], vec![]]);
+        assert_eq!(ask(&[]), [vec![], vec![], vec!["reed.co.uk"]]);
         assert_eq!(ask(&["indeed"]), [[""; 0]]);
         assert_eq!(ask(&["linkedin"]), [[""; 0]], "never opened");
         assert!(missions_for(&SearchQuery::default(), &profile).is_empty());
     }
 
     #[test]
-    fn sites_that_forbid_searching() {
+    fn web_search_sources_stay_out_of_browser_navigation() {
         for site in [
             "linkedin",
             "LinkedIn.com",
@@ -2316,7 +2311,7 @@ mod tests {
             "indeed.de",
             "https://www.indeed.com.au/jobs",
         ] {
-            assert!(only_when_asked(site) && needs_source(site), "{site}");
+            assert!(never_opened(site).is_some() && needs_source(site), "{site}");
             let link = match site.contains("://") {
                 true => site.to_owned(),
                 false => format!("https://{site}"),
@@ -2329,7 +2324,7 @@ mod tests {
             "https://www.google.com.ng/search?q=y",
         ] {
             assert!(
-                only_when_asked(site) && !needs_source(site) && !watchable(site),
+                never_opened(site).is_some() && !needs_source(site) && !watchable(site),
                 "{site}"
             );
         }
@@ -2341,10 +2336,11 @@ mod tests {
             "notindeed.com",
             "https://indeedjobs.example/x",
         ] {
-            assert!(!only_when_asked(site), "{site}");
+            assert!(never_opened(site).is_none(), "{site}");
         }
         assert!(
-            only_when_asked("https://www.google.com/search?q=x") && !needs_source("google.com")
+            never_opened("https://www.google.com/search?q=x").is_some()
+                && !needs_source("google.com")
         );
         for site in [
             "https://127.0.0.1/jobs",
