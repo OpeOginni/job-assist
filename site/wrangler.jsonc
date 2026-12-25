@@ -1,0 +1,7 @@
+// Serves the built site (npm run build) as a Cloudflare Worker with static assets only.
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "job-assist",
+  "compatibility_date": "2026-12-01",
+  "assets": { "directory": "./dist" }
+}
