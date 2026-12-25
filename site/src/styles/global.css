@@ -1,0 +1,96 @@
+@import "tailwindcss";
+
+@theme {
+  --breakpoint-lg: 60rem;
+  --font-sans: "DM Sans", system-ui, sans-serif;
+  --font-display: Inter, system-ui, sans-serif;
+  --color-canvas: #f7f5f1;
+  --color-ink: #1b1a17;
+  --color-muted: #5e5b54;
+  --color-line: #dcd8d0;
+  --color-accent: #087b8c;
+  --color-sheet: #fff;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --color-canvas: #131210;
+    --color-ink: #edeae3;
+    --color-muted: #b3afa6;
+    --color-line: #403d36;
+    --color-accent: #6cf0ff;
+    --color-sheet: #24221e;
+  }
+}
+
+@layer base {
+  :root {
+    color-scheme: light dark;
+  }
+  a {
+    text-underline-offset: 4px;
+  }
+  a:hover {
+    color: var(--color-accent);
+  }
+  :focus-visible {
+    outline: 3px solid var(--color-accent);
+    outline-offset: 4px;
+  }
+  summary {
+    list-style: none;
+    cursor: pointer;
+  }
+  summary::-webkit-details-marker {
+    display: none;
+  }
+  summary::after {
+    content: "+";
+    font-size: 20px;
+    font-weight: 400;
+  }
+  details[open] > summary::after {
+    content: "−";
+  }
+}
+
+/* The page's column: header, hero, questions and footer. */
+@utility page {
+  width: 89%;
+  margin-inline: auto;
+  @variant sm {
+    width: min(86%, 1240px);
+  }
+}
+
+/* A download link's arrow, or its system's logo once the script knows it (data-os). */
+.primary:not([data-os])::before {
+  content: "↓";
+  font-size: 18px;
+  line-height: 1;
+}
+[data-os]::before {
+  content: "";
+  flex: none;
+  width: 17px;
+  height: 17px;
+  background: currentColor;
+  mask: var(--logo) center / contain no-repeat;
+}
+[data-os="mac"] {
+  --logo: url(/img/apple.svg);
+}
+[data-os="win"] {
+  --logo: url(/img/windows.svg);
+}
+
+/* The Mac's window buttons, where the app pins them in the sidebar (ui::TRAFFIC_LIGHTS in a 1000 by 650 shot). */
+.mac-window::before {
+  content: "";
+  position: absolute;
+  left: 1.7%;
+  top: 2.4%;
+  width: 5.2%;
+  aspect-ratio: 52 / 12;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 52 12'%3E%3Ccircle cx='6' cy='6' r='6' fill='%23ed6a5e'/%3E%3Ccircle cx='26' cy='6' r='6' fill='%23f4bf4f'/%3E%3Ccircle cx='46' cy='6' r='6' fill='%2361c554'/%3E%3C/svg%3E") center / contain no-repeat;
+}

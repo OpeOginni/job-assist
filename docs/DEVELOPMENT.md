@@ -40,6 +40,7 @@ sudo apt-get install pkg-config libxkbcommon-dev libwayland-dev libudev-dev libx
 | `opencode-config/` | The assistant's skills and agents, and the plugin that stops it sending a form without approval. They are built into the app, so rebuild after a change. |
 | `tests/gate` | Tests for that plugin, with local application forms that are safe to submit. |
 | `packaging/` | Scripts that make the installers. |
+| `site/` | The website, in Astro and Tailwind: `npm install`, then `npm run dev` in it. `npm run build` writes the static site to `site/dist`. `shots.sh` redraws its screenshots into `site/public/img`. |
 
 [DECISIONS.md](../DECISIONS.md) explains why it is built this way.
 
