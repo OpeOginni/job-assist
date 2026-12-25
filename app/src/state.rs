@@ -157,6 +157,7 @@ pub struct State {
     /// "New chat" was pressed and waits for the person to confirm.
     pub confirm_new_chat: bool,
     pub handle: Option<AppHandle<State>>,
+    pub update: crate::updates::Status,
     pub paths: Paths,
     pub server: Option<Server>,
     pub phase: Phase,
@@ -349,6 +350,7 @@ impl State {
         let cv = paths.load_cv();
         let mut s = State {
             handle,
+            update: crate::updates::Status::Idle,
             theme: chat::saved_theme(&paths),
             profile_tab: ProfileTab::default(),
             tag_adding: None,

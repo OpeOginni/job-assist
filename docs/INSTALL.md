@@ -41,7 +41,7 @@ Works on Windows 10 and 11 (64-bit, not ARM). You do not need an administrator a
 **If Windows says it blocked the app and there is no "Run anyway":** your PC has
 **Smart App Control** turned on. It refuses every app that is not signed, and this one cannot be
 installed there until it is signed. Please let us know on the app's issues page,
-https://github.com/OpeOginni/job-search-assistant/issues. (Turning Smart
+https://github.com/OpeOginni/job-assist/issues. (Turning Smart
 App Control off is possible, but Windows does not let you turn it back on without resetting the PC,
 so we do not ask you to.)
 

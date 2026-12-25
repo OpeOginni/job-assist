@@ -6,7 +6,7 @@
 
 A desktop app that helps you look for work, whatever the job.
 
-[Download](https://github.com/OpeOginni/job-search-assistant/releases/latest) · [Install guide](docs/INSTALL.md) · [For developers](docs/DEVELOPMENT.md)
+[Download](https://github.com/OpeOginni/job-assist/releases/latest) · [Install guide](docs/INSTALL.md) · [For developers](docs/DEVELOPMENT.md)
 
 </div>
 
@@ -31,7 +31,7 @@ Give it your CV once. It then:
 
 ## Get started
 
-1. **Install the app.** [Download it](https://github.com/OpeOginni/job-search-assistant/releases/latest)
+1. **Install the app.** [Download it](https://github.com/OpeOginni/job-assist/releases/latest)
    and follow the [install guide](docs/INSTALL.md). Your computer will warn you that the app is not
    signed yet. The guide shows what to click.
 2. **Connect your AI account.** Your browser opens so you can sign in.
@@ -45,6 +45,8 @@ Give it your CV once. It then:
 
 ## Your files and privacy
 
+- **Updates.** The installed app checks GitHub for a new release at startup. You can also check
+  from the sidebar or Profile > Settings. Open the release to download and install it yourself.
 - **Your files stay on your computer**, in a folder called **Jb Assist** in your home folder. J*b Assist
   has no account or server of its own.
 - **The AI account you connect sees what it works on:** your CV, profile, answers, the job posting and

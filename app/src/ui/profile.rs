@@ -12,6 +12,7 @@ use crate::find;
 use crate::opencode;
 use crate::state::{self, ProfileTab, State};
 use crate::store;
+use crate::updates::{self, Status as Update};
 
 /// The level choices and what each keeps in `profile.json` for the title filter.
 const LEVELS: [(&str, &str); 4] = [
@@ -398,6 +399,28 @@ fn keep_tag(s: &mut State, get: Field, tx: &mut Tx) {
 
 /// How the app looks, and the person's own folder.
 fn settings(s: &State, t: &Look) -> El {
+    let available = matches!(s.update, Update::Available(_));
+    let action = if available {
+        s.update.label()
+    } else {
+        "Check for updates".into()
+    };
+    let update = look::secondary(action, On::Sheet)
+        .icon(if available {
+            &icons::EXTERNAL_LINK
+        } else {
+            &icons::REFRESH_CW
+        })
+        .small()
+        .busy(s.update == Update::Checking)
+        .build(t)
+        .key("settings-update")
+        .on_press(super::update_action);
+    let about = match s.update {
+        Update::Idle | Update::Available(_) => updates::INSTALLED.to_owned(),
+        Update::Current => format!("{} · Up to date", updates::INSTALLED),
+        _ => format!("{} · {}", updates::INSTALLED, s.update.label()),
+    };
     let look_like = look::segmented("Appearance", t).children(
         [
             (chat::Theme::System, "Automatic"),
@@ -422,6 +445,8 @@ fn settings(s: &State, t: &Look) -> El {
         .py(space::XS)
         .gap(0.0)
         .child(line("Appearance", "", row().child(look_like), t))
+        .child(look::rule(t))
+        .child(line("App updates", &about, row().child(update), t))
         .child(look::rule(t))
         .child(line(
             "Your files",

@@ -20,8 +20,8 @@ mod setup;
 use rune::{Cx, El, HelpLook, Icon, Key, KeyEvent, Side, Tx, col, el, row};
 
 use crate::browse::BrowseStatus;
-use crate::paths::APP_NAME;
 use crate::state::{self, Phase, ProfileTab, Question, Screen, State};
+use crate::updates::{self, Status as Update};
 use look::{Look, On, Tone, space, ty};
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
@@ -298,12 +298,12 @@ pub(crate) fn job_questions(s: &State, job_id: &str, t: &Look) -> Vec<El> {
 const SIDEBAR_W: f32 = 212.0;
 /// On a Mac the window's own buttons sit at the rail's top left, at this spot on every macOS
 /// version (AppKit's own spot moves between versions), in a band above the screens' names.
-pub const TRAFFIC_LIGHTS: (f32, f32) = (16.0, 18.0);
+pub const TRAFFIC_LIGHTS: (f32, f32) = (16.0, 15.0);
 const MAC: bool = cfg!(target_os = "macos");
 /// Collapsed, the rail is as wide as the Mac's three buttons with their margin either side.
 const SIDEBAR_W_COLLAPSED: f32 = if MAC { 88.0 } else { 64.0 };
 /// The band at the rail's top: the Mac's buttons, and the one that collapses the rail.
-const RAIL_BAND: f32 = 50.0;
+const RAIL_BAND: f32 = if MAC { 44.0 } else { 50.0 };
 /// Narrower than this, the rail folds to its icons while a job is open.
 const FOLD_RAIL_BELOW: f32 = 1000.0;
 
@@ -395,23 +395,6 @@ fn sidebar(s: &State, fold: bool, t: &Look) -> El {
         Some(toggle) => vec![band.justify_end().child(toggle)],
     };
 
-    // The app's mark and name, in line with the screens' icons and names under them.
-    let mark = look::app_mark(22.0);
-    let brand = if collapsed {
-        row()
-            .w_full()
-            .justify_center()
-            .child(mark.help(APP_NAME).help_side(Side::Right))
-    } else {
-        row()
-            .w_full()
-            .px(7.0)
-            .gap(7.0)
-            .center_y()
-            .child(mark)
-            .child(look::line(APP_NAME, ty::BODY_STRONG, t.c.ink))
-    };
-
     look::rail(t)
         .key("sidebar")
         .role("navigation")
@@ -423,11 +406,73 @@ fn sidebar(s: &State, fold: bool, t: &Look) -> El {
         .px(if collapsed { space::S } else { 10.0 })
         .pb(space::M)
         .gap(space::S)
-        .children(header)
-        .child(brand.key("brand").pb(space::XS))
-        .child(nav)
+        .child(
+            col()
+                .gap(if MAC && !collapsed { 0.0 } else { space::S })
+                .children(header)
+                .child(nav),
+        )
         .child(el().grow(1.0))
         .children(engine_status(s, collapsed, t))
+        .child(look::rule(t))
+        .child(version_footer(s, collapsed, t))
+}
+
+fn update_action(s: &mut State, tx: &mut Tx) {
+    if let Update::Available(version) = &s.update {
+        let link = format!("https://github.com/OpeOginni/job-assist/releases/tag/v{version}");
+        if let Err(e) = tx.open_url(&link) {
+            s.error = Some(format!("Couldn't open the release: {e}"));
+        }
+    } else {
+        updates::check(s, true);
+    }
+}
+
+fn version_footer(s: &State, collapsed: bool, t: &Look) -> El {
+    let available = matches!(s.update, Update::Available(_));
+    let label = s.update.label();
+    let tip = if available || s.update == Update::Checking {
+        label.clone()
+    } else {
+        "Check for updates".into()
+    };
+    let icon = if available {
+        &icons::EXTERNAL_LINK
+    } else {
+        &icons::REFRESH_CW
+    };
+    let button = look::rail_icon_button(icon, &tip, t)
+        .key("update-action")
+        .help(format!("{} · {tip}", updates::INSTALLED))
+        .help_side(Side::Right)
+        .on_press(update_action);
+    if collapsed {
+        return row().w_full().justify_center().child(button);
+    }
+    let mut footer = col().w_full().px(space::S).gap(space::XS);
+    if s.update != Update::Idle {
+        let status = look::line(
+            label,
+            ty::META,
+            if available { t.c.accent } else { t.c.ink_2 },
+        );
+        footer = footer.child(if available {
+            status
+                .role("button")
+                .focusable(true)
+                .on_press(update_action)
+        } else {
+            status.role("status")
+        });
+    }
+    footer.child(
+        row()
+            .w_full()
+            .center_y()
+            .child(look::line(updates::INSTALLED, ty::META, t.c.ink_2).grow(1.0))
+            .child(button),
+    )
 }
 
 fn nav_item(

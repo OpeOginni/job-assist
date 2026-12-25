@@ -52,6 +52,7 @@ pub const SCENES: &[Scene] = &[
     }),
     ("profile-accounts", |s| {
         base(s);
+        s.update = crate::updates::Status::Current;
         s.screen = Screen::Profile;
         s.profile_tab = ProfileTab::Accounts;
         s.connected = vec!["openai".into(), "openrouter".into()];
