@@ -20,6 +20,48 @@ const downloads = [
   { os: "win", file: "windows-x64.exe", label: "Windows" },
 ]
 
+// Each answer is one or two short paragraphs. Keep them true to README.md and docs/INSTALL.md.
+const questions = [
+  {
+    ask: "Is it really free?",
+    answer: ["Yes, the app is free and open source. It runs on your own AI account, so your AI provider's usual charges apply."],
+  },
+  {
+    ask: "What do I need to get started?",
+    answer: [
+      "A Mac or Windows PC, Google Chrome and one AI account: ChatGPT Plus or Pro, Claude Pro or Max with Claude Code, or an OpenCode or OpenRouter key.",
+      "It runs on Windows 10 or 11 (64-bit), macOS 13 or later on Apple silicon, and macOS 12 or later on Intel.",
+    ],
+  },
+  {
+    ask: "Where does it look for jobs?",
+    answer: [
+      "On employers' careers pages, specialist listings and job sites you add, for any kind of work. For research roles, that can include university departments and labs. You can also paste a link to a job.",
+      "It finds LinkedIn and Indeed leads through web search, then looks for the same job on the employer's own site.",
+    ],
+  },
+  {
+    ask: "Can it make things up in my CV?",
+    answer: ["It's told to reword, never invent. The app then checks each line against your CV and your own answers, and you can correct any line yourself."],
+  },
+  {
+    ask: "Will it apply without asking me?",
+    answer: ["Not unless you choose that. It fills in the form in your own Chrome, then waits for you to review it. If a form asks something new, it asks you and remembers the answer. You can turn on automatic submitting in Settings."],
+  },
+  {
+    ask: "Who can see my CV?",
+    answer: ["Your files stay on your computer, and J*b Assist has no server or account of its own. Your AI provider sees the CV, postings and answers it works on, under its own terms. A job site gets what goes into its form, and may save it before you send."],
+  },
+  {
+    ask: "Does the assistant see my job site passwords?",
+    answer: ["No. On a Mac, the app makes a password when a job site needs one and keeps it on your computer. On Windows, you sign in yourself."],
+  },
+  {
+    ask: "Why does Windows show a warning?",
+    answer: [`The Windows installer isn't signed. Click "More info", then "Run anyway". The <a class="underline" href="${repo}/blob/main/docs/INSTALL.md#on-windows">install guide</a> shows each step.`],
+  },
+]
+
 const title = "J*b Assist | Job search for Mac and Windows"
 const description = "Find openings that fit your experience, tailor your CV and review applications before sending. Free and open source for Mac and Windows."
 
@@ -121,19 +163,12 @@ const nav = "flex items-center gap-3.5 text-[13px] font-semibold sm:gap-[26px] s
 </div>
 
 <section class="page my-9 max-w-[780px] sm:mt-16 sm:mb-[72px]" aria-label="Common questions">
-  <details class="border-b border-line">
-    <summary class="flex items-center justify-between py-[18px] font-semibold">Where does it look for jobs?</summary>
-    <p class="mb-5 max-w-[68ch] text-muted">It checks employers' careers pages and specialist listings. For research roles, that can include university departments and labs. It can also follow leads from LinkedIn and Indeed through web search.</p>
-  </details>
-  <details class="border-b border-line">
-    <summary class="flex items-center justify-between py-[18px] font-semibold">What do I need to get started?</summary>
-    <p class="mb-5 max-w-[68ch] text-muted">Windows 10 or 11 (64-bit), macOS 13 or later on Apple silicon, or macOS 12 or later on Intel. Windows may show a <a class="underline" href={`${repo}/blob/main/docs/INSTALL.md`}>security warning</a> because its installer is unsigned.</p>
-    <p class="mb-5 max-w-[68ch] text-muted">Connect ChatGPT Plus or Pro, Claude Pro or Max with Claude Code, or an OpenCode or OpenRouter key. Your provider's usual charges apply.</p>
-  </details>
-  <details class="border-b border-line">
-    <summary class="flex items-center justify-between py-[18px] font-semibold">Who can see my CV?</summary>
-    <p class="mb-5 max-w-[68ch] text-muted">Your files stay on your computer. Your AI provider processes the CV, postings and answers it needs under its own terms. J*b Assist has no server or account of its own.</p>
-  </details>
+  {questions.map(q => (
+    <details class="border-b border-line">
+      <summary class="flex items-center justify-between gap-4 py-[18px] font-semibold">{q.ask}</summary>
+      {q.answer.map(text => <p class="mb-5 max-w-[68ch] text-muted" set:html={text} />)}
+    </details>
+  ))}
 </section>
 </main>
 
