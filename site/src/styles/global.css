@@ -71,6 +71,52 @@
   }
 }
 
+/* The headline's second line turns to the logo's metal under the pointer: the same words again over the flat ones, with
+   a streak of light and a reflection that both follow it (--x), and thin lit edges (the page's #bevel filter). */
+@property --x {
+  syntax: "<percentage>";
+  inherits: true;
+  initial-value: 0%;
+}
+#shine {
+  --deep: #0b4a55;
+  --lo: #0d4d58;
+  --mid: #1f7583;
+  --hi: #74c2cd;
+  position: relative;
+  display: inline-block;
+  transition: color 0.35s, --x 0.3s ease-out;
+  @media (prefers-color-scheme: dark) {
+    --deep: #2b7f8c;
+    --lo: #2a8593;
+    --mid: #5bbcc9;
+    --hi: #d3f7fb;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    transition: none;
+  }
+}
+#shine::after {
+  content: attr(data-text) / "";
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  transition: opacity 0.35s;
+  color: transparent;
+  background:
+    linear-gradient(112deg, #fff0 48%, #ffffffb8 49.6%, #ffffffb8 50.2%, #fff0 52%) calc(77.5% - var(--x) * 0.625) 0 / 260% 100% no-repeat,
+    linear-gradient(112deg, var(--lo) 4%, var(--mid) 22%, var(--hi) 44%, var(--mid) 56%, var(--lo) 70%, var(--mid) 86%, var(--hi)) calc(100% - var(--x)) 0 / 200% 100%;
+  background-clip: text;
+  filter: url(#bevel);
+  pointer-events: none;
+}
+#shine:hover {
+  color: var(--deep);
+}
+#shine:hover::after {
+  opacity: 1;
+}
+
 /* A download link's arrow, or its system's logo once the script knows it (data-os). */
 .primary:not([data-os])::before {
   content: "↓";

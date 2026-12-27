@@ -130,7 +130,20 @@ const nav = "flex items-center gap-3.5 text-[13px] font-semibold sm:gap-[26px] s
 
   <div class="page pt-[clamp(54px,15vw,94px)] pb-[18vw] sm:pt-11 sm:pb-[11vw] lg:grid lg:grid-cols-[40%_56%] lg:items-center lg:gap-[4%] lg:pt-[clamp(56px,8vw,130px)] lg:pb-[clamp(98px,11vw,175px)]">
     <div>
-      <h1 class="font-display text-[clamp(60px,13vw,94px)] leading-none font-bold tracking-[-.045em] lg:text-[min(6.6vw,96px)]">Find your<br><em class="text-accent not-italic">next role.</em></h1>
+      <h1 class="font-display text-[clamp(60px,13vw,94px)] leading-none font-bold tracking-[-.045em] lg:text-[min(6.6vw,96px)]">Find your<br><em id="shine" class="text-accent not-italic" data-text="next role.">next role.</em></h1>
+      <svg class="absolute size-0" aria-hidden="true">
+        <filter id="bevel" x="-3%" y="-10%" width="106%" height="120%" color-interpolation-filters="sRGB">
+          <feGaussianBlur in="SourceAlpha" stdDeviation=".75" result="soft"/>
+          <feSpecularLighting in="soft" surfaceScale="1.7" specularConstant=".9" specularExponent="40" lighting-color="#f2feff" result="light"><feDistantLight azimuth="238" elevation="40"/></feSpecularLighting>
+          <feComposite in="light" in2="SourceAlpha" operator="in" result="edge"/>
+          <feOffset in="soft" dx="-1" dy="-1.1" result="moved"/>
+          <feComposite in="SourceAlpha" in2="moved" operator="out" result="under"/>
+          <feFlood flood-color="#03262e" flood-opacity=".55"/>
+          <feComposite in2="under" operator="in" result="shade"/>
+          <feComposite in="SourceGraphic" in2="edge" operator="arithmetic" k2="1" k3="1" result="face"/>
+          <feMerge><feMergeNode in="face"/><feMergeNode in="shade"/></feMerge>
+        </filter>
+      </svg>
       <p class="my-5 max-w-[32ch] text-[17px] tracking-[-.02em] text-pretty text-muted sm:my-6 sm:text-[clamp(18px,1.52vw,22px)] lg:max-w-[38ch]">Discover openings that fit your experience. Get a tailored CV and cover letter for each one.</p>
       <div id="download" class="relative flex w-fit items-center gap-2.5 text-[13px] font-semibold sm:gap-4 sm:text-[14px]">
         <a class="primary inline-flex items-center gap-1.5 rounded-[32px] bg-ink px-3.5 py-3 text-canvas hover:bg-accent hover:text-canvas sm:gap-[9px] sm:px-5 sm:py-[13px]" href={latest}>Download</a>
@@ -252,6 +265,13 @@ async function linkInstallers() {
   }
 }
 linkInstallers().catch(() => {}).then(recommend).catch(() => {})
+
+// The light on the headline's metal follows the pointer.
+const shine = document.querySelector<HTMLElement>("#shine")!
+shine.onpointermove = event => {
+  const { left, width } = shine.getBoundingClientRect()
+  shine.style.setProperty("--x", `${((event.clientX - left) / width) * 100}%`)
+}
 
 // The logo in metal: it turns once when the page opens, and spins while the pointer is on the name.
 // The flat one stays until the metal has loaded, and for people who turned animations off.
