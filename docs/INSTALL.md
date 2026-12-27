@@ -1,6 +1,7 @@
 # Installing J*b Assist
 
-You need one file: the installer for your computer. Nothing else has to be installed first.
+Choose your computer under [All downloads](https://assist.opeoginni.dev/#download).
+The installer comes directly from [GitHub Releases](https://github.com/OpeOginni/job-assist/releases/latest).
 
 This app is new and not yet "signed" (registered with Apple or Microsoft, which costs money).
 Because of that, your computer will warn you when you install it, and again for each new version.
@@ -11,8 +12,8 @@ The steps below show exactly what to click.
 Works on Macs with Apple chips (M1 or newer) running macOS 13 Ventura or later, and on Intel Macs
 running macOS 12 Monterey or later.
 
-1. Double-click the installer: `Jb Assist ... macos-arm64.dmg` for Apple chips, or
-   `Jb Assist ... macos-x64.dmg` for Intel. A window opens.
+1. Double-click the installer ending in `macos-arm64.dmg` for Apple chips, or
+   `macos-x64.dmg` for Intel. A window opens.
 2. Drag **J*b Assist** onto the **Applications** folder in that window.
 3. Open your **Applications** folder and double-click **J*b Assist**.
 4. A message says Apple could not check the app. Click **Done** (on macOS 13 and 14: **Cancel**),
@@ -30,7 +31,7 @@ and delete the `.dmg` file.
 
 Works on Windows 10 and 11 (64-bit, not ARM). You do not need an administrator account.
 
-1. Download `Jb Assist Setup ... windows-x64.exe`. If your browser says the file
+1. Download the file ending in `windows-x64.exe`. If your browser says the file
    "isn't commonly downloaded", choose **Keep** (in Edge: click **...** then **Keep**, then
    **Show more** and **Keep anyway**).
 2. Double-click the file.

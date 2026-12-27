@@ -6,7 +6,7 @@
 
 A desktop app that helps you look for work, whatever the job.
 
-[Download](https://github.com/OpeOginni/job-assist/releases/latest) · [Install guide](docs/INSTALL.md) · [For developers](docs/DEVELOPMENT.md)
+[Download](https://assist.opeoginni.dev/#download) · [GitHub releases](https://github.com/OpeOginni/job-assist/releases/latest) · [Install guide](docs/INSTALL.md) · [For developers](docs/DEVELOPMENT.md)
 
 </div>
 
