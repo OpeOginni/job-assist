@@ -299,8 +299,11 @@ fn account_names(s: &State) -> String {
 }
 
 /// What a browser sign-in needs, said under the buttons.
-fn plan_note(provider: &str) -> Option<&'static str> {
+fn plan_note(provider: &str, claude_ready: bool) -> Option<&'static str> {
     match provider {
+        "claude-agent" if claude_ready => {
+            Some("You are signed in to Claude on this computer already.")
+        }
         "openai" => Some("ChatGPT needs a paid plan, such as Plus or Pro."),
         "claude-agent" => Some("Claude needs a Pro or Max plan and the Claude Code app."),
         _ => None,
@@ -308,7 +311,8 @@ fn plan_note(provider: &str) -> Option<&'static str> {
 }
 
 /// Connect an AI account: a big button for each account signed in to in the browser, and the
-/// accounts that take a pasted key behind "Use something else". An account signed in to already
+/// accounts that take a pasted key behind "Use something else". Claude comes first when this
+/// computer is signed in to it, as it then takes one press. An account connected already
 /// is offered again as another account, after the ones not connected yet; Claude, which runs on
 /// the one Claude Code app, is not. Another key adds another account.
 fn connect(s: &State, t: &Look) -> El {
@@ -333,12 +337,15 @@ fn connect(s: &State, t: &Look) -> El {
             Connect::Key => false,
         })
         .collect();
-    offered.sort_by_key(|p| connected(p.id));
+    let ready = |id: &str| id == "claude-agent" && s.claude_ready;
+    offered.sort_by_key(|p| (connected(p.id), !ready(p.id)));
     let has_oauth = !offered.is_empty();
     let oauth = has_oauth.then(|| {
         let buttons = offered.iter().enumerate().map(|(i, p)| {
             let label = if connected(p.id) {
                 format!("Add another {} account", p.name)
+            } else if ready(p.id) {
+                format!("Use {}", p.name)
             } else {
                 format!("Continue with {}", p.name)
             };
@@ -360,7 +367,10 @@ fn connect(s: &State, t: &Look) -> El {
                 None => button.on_press(move |s: &mut State| state::connect_oauth(s, id)),
             }
         });
-        let plans: Vec<&str> = offered.iter().filter_map(|p| plan_note(p.id)).collect();
+        let plans: Vec<&str> = offered
+            .iter()
+            .filter_map(|p| plan_note(p.id, s.claude_ready))
+            .collect();
         col()
             .w_full()
             .gap(space::S + 2.0)
@@ -376,7 +386,9 @@ fn connect(s: &State, t: &Look) -> El {
             .w_full()
             .gap(space::XS)
             .child(look::hint(
-                if p == "claude-agent" {
+                if ready(p) {
+                    "Connecting to Claude. This takes a few seconds."
+                } else if p == "claude-agent" {
                     "Connecting to Claude Code. If your browser opens, sign in to Claude there, then come back."
                 } else if connected(p) {
                     "In the browser, sign in with the other account (sign out of the first one there if it skips straight through), then come back."
@@ -386,15 +398,15 @@ fn connect(s: &State, t: &Look) -> El {
                 t,
             )
             .align(Align::Center))
-            .children(code.map(|code| {
-                let code = code.strip_prefix("Enter code:").map_or(code, str::trim);
+            // The engine also uses this for remarks, such as that the page closes by itself.
+            .children(code.and_then(|c| c.strip_prefix("Enter code:")).map(|code| {
                 row()
                     .gap(space::S)
                     .center_y()
                     .self_center()
                     .child(look::meta("If the page asks for a code:", t).w_fit())
                     .child(
-                        text(code.to_owned())
+                        text(code.trim().to_owned())
                             .font(ty::BODY_STRONG)
                             .color(t.c.ink)
                             .key("device-code"),
@@ -489,10 +501,8 @@ fn key_accounts(s: &State, idle: bool, saving: bool, t: &Look) -> El {
         .key("key-accounts")
         .w_full()
         .gap(space::M)
-        .child(look::meta("Paste a key from one of these accounts. You pay them for what the assistant uses. One OpenCode key works for both OpenCode Zen and OpenCode Go.", t))
         .child(pills)
         .child(key_row)
-        .child(look::meta("The key stays on this computer and is never shown again.", t))
 }
 
 /// One line on top of a screen that wants the extension: what it is for, and the button.

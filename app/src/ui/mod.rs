@@ -1532,6 +1532,33 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    /// Only a code shows as one, not what else the engine says about its sign-in page. Claude
+    /// comes first when this computer is signed in to it.
+    #[test]
+    fn setup_shows_codes_and_a_ready_claude() {
+        let (mut rt, root) = open("first-run-chatgpt");
+        assert!(rect(&rt, "device-code").is_none());
+        rt.update(|s, _| {
+            s.sign_in = state::SignIn::Waiting {
+                provider: "openai",
+                code: Some("Enter code: ABCD-1234".into()),
+            }
+        });
+        rt.frame(0.016);
+        assert!(rect(&rt, "device-code").is_some());
+        let _ = std::fs::remove_dir_all(root);
+
+        let claude_first = |scene: &str| {
+            let (rt, root) = open(scene);
+            let top = |key: &str| rect(&rt, key).unwrap()[1];
+            let first = top("connect-claude-agent") < top("connect-openai");
+            let _ = std::fs::remove_dir_all(root);
+            first
+        };
+        assert!(!claude_first("first-run"));
+        assert!(claude_first("first-run-claude-ready"));
+    }
+
     /// "New chat" keeps the old one in the sidebar, and deleting one asks first.
     #[test]
     fn chats_are_switched_and_deleted_from_the_sidebar() {

@@ -320,7 +320,9 @@ The app is named **J*b Assist** (filesystem paths, folders and installer filenam
     Code with its sign-in (method `claude-login`, `connect/external`). "Continue with Claude" finds
     Claude Code (PATH plus its installers' folders, since an app opened from the Finder or Start
     menu has a short PATH), opens its install page when it is missing, runs `claude auth login
-    --claudeai` when `claude auth status` says it is signed out, then connects. OpenCode gets the
+    --claudeai` when `claude auth status` says it is signed out, then connects. The app checks that
+    status when it opens (2026-12-27): on a computer signed in to Claude, setup offers "Use Claude" first,
+    which takes one press and no browser. It is not connected unasked, as it uses the person's plan. OpenCode gets the
     same folders on its PATH. Claude's models appear seconds after connecting or starting, so the
     app waits for them before showing the list, and offers only `opus`, `sonnet`, `haiku` and
     `fable`, which always mean the newest of each.
@@ -362,7 +364,8 @@ The app is named **J*b Assist** (filesystem paths, folders and installer filenam
   The app reads only each account's provider and whether it is active, never its secret. The
   app's OpenCode keeps its own sign-ins, apart from any OpenCode the person uses: since OpenCode
   2.4.5 those live in its database, not `auth.json`, and ChatGPT's token sharing gives each app its
-  own tokens, so copying another install's sign-in would sign one of them out.
+  own tokens, so copying another install's sign-in would sign one of them out. The engine offers no way to
+  reuse one either (checked again 2026-12-27), so ChatGPT always takes one browser sign-in.
 - **The model menu (changed 2026-12-18):** each provider's mark and name head its group, a search
   field and a "Recent" group (the last three picked, kept in `settings.json`) show from 8 models.
 - **Not built:** removing the account in use (the person signs out of a provider entirely).

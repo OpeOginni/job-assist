@@ -24,7 +24,8 @@ pub enum Phase {
 #[derive(PartialEq)]
 pub enum SignIn {
     Idle,
-    /// Connecting a provider: in the browser (with the code its page may ask for), or saving a key.
+    /// Connecting a provider: in the browser (with what the engine says about its page, which may
+    /// be a code), or saving a key.
     Waiting {
         provider: &'static str,
         code: Option<String>,
@@ -313,6 +314,8 @@ pub struct State {
     /// The reply the assistant is writing right now, as it comes in.
     pub chat_stream: String,
     // ---- Screens ----
+    /// Claude Code is on this computer and signed in, so connecting Claude takes no sign-in.
+    pub claude_ready: bool,
     /// Setup shows the API-key accounts, not only "Sign in with ChatGPT".
     pub other_accounts: bool,
     /// How the Jobs list is sorted, and whether jobs marked not for me show in it.
@@ -471,6 +474,7 @@ impl State {
             recent_models: Vec::new(),
             accounts: Vec::new(),
             chat_stream: String::new(),
+            claude_ready: false,
             other_accounts: false,
             job_sort: JobSort::default(),
             show_not_for_me: false,
@@ -716,6 +720,12 @@ pub fn retry_start(s: &mut State) {
 
 pub fn boot(handle: AppHandle<State>) {
     let paths = Paths::new();
+    let claude = handle.clone();
+    std::thread::spawn(move || {
+        if claude_code::find().is_some_and(|bin| claude_code::signed_in(&bin)) {
+            claude.update(|s, _| s.claude_ready = true);
+        }
+    });
     std::thread::spawn(move || match opencode::start(&paths) {
         Err(e) => handle.update(move |s, _| s.phase = Phase::Failed(e)),
         Ok(server) => {

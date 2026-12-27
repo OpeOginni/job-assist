@@ -44,6 +44,22 @@ pub const SCENES: &[Scene] = &[
         set_cv(s, "", true);
         s.setup_open = true;
     }),
+    ("first-run-claude-ready", |s| {
+        let scene = SCENES.iter().find(|(n, _)| *n == "first-run");
+        scene.unwrap().1(s);
+        s.claude_ready = true;
+    }),
+    ("first-run-chatgpt", |s| {
+        let scene = SCENES.iter().find(|(n, _)| *n == "first-run");
+        scene.unwrap().1(s);
+        s.sign_in = SignIn::Waiting {
+            provider: "openai",
+            code: Some(
+                "Complete authorization in your browser. This window will close automatically."
+                    .into(),
+            ),
+        };
+    }),
     ("first-run-connected", |s| {
         base(s);
         s.connected = vec!["openai".into(), "openrouter".into()];
@@ -1467,6 +1483,7 @@ fn base(s: &mut State) {
     s.questions.clear();
     s.error = None;
     s.application = None;
+    s.claude_ready = false;
     s.submit_for_me = false;
     s.auto_submit = false;
     s.apply_queue.clear();
