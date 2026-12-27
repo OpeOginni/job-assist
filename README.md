@@ -40,6 +40,7 @@ Give it your CV once. It then:
 4. **Find jobs.** Click "Find jobs for me", paste a job link, or ask the Assistant in plain words, such
    as "Find jobs near where I live".
    The plus beside Assistant in the sidebar starts another conversation. Your saved chats are under it.
+   Point at one to pin or delete it.
 5. **Prepare an application.** Open a job and click "Prepare my application". It may ask you a few
    questions first. You can correct any line yourself.
 6. **Apply.** Start from a job or ask the Assistant to apply to up to 10 prepared jobs.

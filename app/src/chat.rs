@@ -69,10 +69,14 @@ impl ChatMessage {
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(default)]
 pub struct ChatFile {
+    /// The short name the assistant gave it.
+    pub title: Option<String>,
     pub session_id: Option<String>,
     pub messages: Vec<ChatMessage>,
     /// When the last message was added, in milliseconds since 1970.
     pub updated: u64,
+    /// The person keeps it at the top of the list.
+    pub pinned: bool,
 }
 
 /// A saved chat, as the sidebar lists it.
@@ -82,42 +86,66 @@ pub struct ChatEntry {
     pub title: String,
     pub updated: u64,
     pub session: Option<String>,
+    pub pinned: bool,
 }
 
 impl ChatEntry {
     fn new(id: &str, chat: &ChatFile) -> Self {
         ChatEntry {
             id: id.to_owned(),
-            title: title(&chat.messages),
+            title: title(chat.title.as_deref(), &chat.messages),
             updated: chat.updated,
             session: chat.session_id.clone(),
+            pinned: chat.pinned,
         }
     }
 }
 
-/// What a chat is called: how the person's first message starts, or the document they sent.
-pub fn title(messages: &[ChatMessage]) -> String {
-    messages
+/// What a chat is called: the short name the assistant gave it. Until there is one, how the person's
+/// first message starts, or the document they sent.
+pub fn title(given: Option<&str>, messages: &[ChatMessage]) -> String {
+    const MOST: usize = 160;
+    if let Some(given) = given {
+        return given.to_owned();
+    }
+    let name = messages
         .iter()
         .filter(|m| m.role == "user")
         .find_map(|m| {
             let line = m.text.lines().map(str::trim).find(|l| !l.is_empty());
             line.or(m.files.first().map(String::as_str))
         })
-        .map_or_else(|| "New chat".into(), |t| t.chars().take(80).collect())
+        .unwrap_or("New chat");
+    if name.chars().count() <= MOST {
+        return name.to_owned();
+    }
+    let cut: String = name.chars().take(MOST - 1).collect();
+    format!("{}…", cut.trim_end())
 }
 
 fn new_id() -> String {
     uuid::Uuid::new_v4().simple().to_string()
 }
 
-fn now() -> u64 {
+pub(crate) fn now() -> u64 {
     millis(std::time::SystemTime::now())
 }
 
 fn millis(at: std::time::SystemTime) -> u64 {
     at.duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64)
+}
+
+/// How long ago a chat was last added to, short: "2m", "5h", "3d", then the day.
+pub fn ago(updated: u64, now: u64) -> String {
+    let minutes = now.saturating_sub(updated) / 60_000;
+    match minutes {
+        0 => "now".into(),
+        1..60 => format!("{minutes}m"),
+        60..1_440 => format!("{}h", minutes / 60),
+        1_440..43_200 => format!("{}d", minutes / 1_440),
+        _ => day(updated),
+    }
 }
 
 /// The day a chat was last added to, as the app's other dates read.
@@ -685,9 +713,9 @@ fn write_context(paths: &Paths, chat: &str) -> Result<(), String> {
         .collect();
     // Without Deadbolt (Windows, for now) there are no saved job site logins to sign in with.
     let site_accounts = crate::logins::Logins::new(paths).is_some();
+    let chat = load(paths, chat).unwrap_or_default();
     // Suggestions they turned down, so the assistant does not bring them up again.
-    let declined: Vec<Value> = load(paths, chat)
-        .unwrap_or_default()
+    let declined: Vec<Value> = chat
         .messages
         .iter()
         .filter_map(|m| m.profile.as_ref())
@@ -704,6 +732,7 @@ fn write_context(paths: &Paths, chat: &str) -> Result<(), String> {
             "documents": documents,
             "site_accounts": site_accounts,
             "declined": declined,
+            "chat_title": chat.title,
         }),
     )
 }
@@ -738,10 +767,13 @@ impl State {
 
     /// Writes the open chat and lists it. `updated` is when its last message came.
     fn store_chat(&mut self, updated: u64) -> Result<(), String> {
+        let entry = self.chats.iter().find(|c| c.id == self.chat_id);
         let chat = ChatFile {
+            title: self.chat_title.clone(),
             session_id: self.chat_session.clone(),
             messages: self.chat_messages.clone(),
             updated,
+            pinned: entry.is_some_and(|c| c.pinned),
         };
         self.chats.retain(|c| c.id != self.chat_id);
         self.chats.insert(0, ChatEntry::new(&self.chat_id, &chat));
@@ -803,13 +835,14 @@ pub fn can_switch(s: &State) -> bool {
 fn show(s: &mut State, id: String, chat: ChatFile) {
     (s.chat_input, s.chat_files) = s.chat_drafts.remove(&id).unwrap_or_default();
     s.chat_id = id;
+    s.chat_title = chat.title;
     s.chat_messages = chat.messages;
     s.chat_session = chat.session_id;
     s.chat_apply = None;
     s.chat_copied = None;
     s.files_note = None;
     s.doc_preview = None;
-    s.confirm_delete_chat = false;
+    s.deleting_chat = None;
 }
 
 /// Saves the open chat and puts its draft aside. False, with the chat still open, when it could
@@ -940,6 +973,10 @@ pub fn send(s: &mut State, text: String) {
                 let made = files::changed(&paths, &before);
                 tell(&handle, &client, move |s| {
                     s.chat_session = Some(turn.session);
+                    // Named once: a name that kept changing would be hard to find again.
+                    if s.chat_title.is_none() {
+                        s.chat_title = turn.title;
+                    }
                     // The reply replaces what streamed in while it was written.
                     s.chat_stream.clear();
                     let mut remembered = Vec::new();
@@ -1103,6 +1140,8 @@ fn finish(s: &mut State) {
 /// What a turn with `ja-chat` came to.
 struct Answered {
     session: String,
+    /// A short name for the chat.
+    title: Option<String>,
     reply: String,
     action: Action,
     /// Facts to keep with the person's answers: (what it is about, the fact).
@@ -1152,6 +1191,7 @@ fn converse(
     let (reply, action) = parse_action(file.as_deref(), &said);
     Ok(Answered {
         session,
+        title: short_title(file.as_deref()),
         reply,
         action,
         remember: to_remember(file.as_deref()),
@@ -1163,6 +1203,24 @@ fn converse(
 /// all, the session may well still be there.
 fn gone(client: &Client, session: &str) -> bool {
     matches!(client.get(&format!("/api/session/{session}")), Err(e) if e != crate::opencode::ENGINE_GONE)
+}
+
+/// The short name `chat-action.json` gives the chat: one line, as many whole words as fit.
+fn short_title(file: Option<&str>) -> Option<String> {
+    const MOST: usize = 40;
+    let v: Value = serde_json::from_str(file?).ok()?;
+    let mut name = String::new();
+    for word in v["title"].as_str()?.split_whitespace() {
+        if !name.is_empty() && name.chars().count() + 1 + word.chars().count() > MOST {
+            break;
+        }
+        if !name.is_empty() {
+            name.push(' ');
+        }
+        name.extend(word.chars().take(MOST));
+    }
+    let name = name.trim_matches(|c: char| c.is_whitespace() || "\"'“”‘’.,:;".contains(c));
+    (!name.is_empty()).then(|| name.to_owned())
 }
 
 /// The facts `chat-action.json` asks to keep.
@@ -1624,27 +1682,59 @@ fn settle(s: &mut State, message: usize, change: &Change, state: CardState) -> b
     }
 }
 
-/// Deletes the open chat with its session, and opens the latest one left.
-pub fn delete_chat(s: &mut State) {
-    s.confirm_delete_chat = false;
+/// Keeps a chat at the top of the list, or lets it go back to its place.
+pub fn pin_chat(s: &mut State, id: &str) {
+    let saved = load(&s.paths, id).and_then(|mut chat| {
+        chat.pinned = !chat.pinned;
+        save(&s.paths, id, &chat).map(|()| chat.pinned)
+    });
+    match saved {
+        Ok(pinned) => {
+            for c in s.chats.iter_mut().filter(|c| c.id == id) {
+                c.pinned = pinned;
+            }
+        }
+        Err(e) => s.error = Some(format!("That chat could not be pinned. {e}")),
+    }
+}
+
+/// Deletes a chat with its session. When it was the open one, the latest one left opens.
+pub fn delete_chat(s: &mut State, id: &str) {
+    s.deleting_chat = None;
     if !can_switch(s) {
         return;
     }
-    let path = chat_path(&s.paths, &s.chat_id);
+    let open = id == s.chat_id;
+    let path = chat_path(&s.paths, id);
     if let Err(e) = std::fs::remove_file(&path)
         && path.exists()
     {
         s.error = Some(format!("The chat could not be deleted. {e}"));
         return;
     }
-    if let (Some(session), Some(client)) = (s.chat_session.take(), s.client()) {
-        std::thread::spawn(move || {
-            let _ = client.interrupt(&session);
-            let _ = client.delete_session(&session);
-        });
+    let session = match open {
+        true => s.chat_session.take(),
+        false => {
+            let entry = s.chats.iter().find(|c| c.id == id);
+            entry.and_then(|c| c.session.clone())
+        }
+    };
+    if let Some(session) = session {
+        // One it asked late would show in the open chat.
+        s.questions.retain(|q| q.session != session);
+        if let Some(client) = s.client() {
+            std::thread::spawn(move || {
+                let _ = client.interrupt(&session);
+                let _ = client.delete_session(&session);
+            });
+        }
+    }
+    s.chats.retain(|c| c.id != id);
+    s.chat_drafts.remove(id);
+    if !open {
+        return;
     }
     let _ = std::fs::remove_file(s.paths.app_file("chat-action.json"));
-    s.chats.retain(|c| c.id != s.chat_id);
     while let Some(id) = s.chats.first().map(|c| c.id.clone()) {
         match load(&s.paths, &id) {
             Ok(chat) => return show(s, id, chat),
@@ -1964,7 +2054,9 @@ mod tests {
     fn chat_file_round_trip() {
         let paths = temp_paths();
         let chat = ChatFile {
+            title: Some("Data analyst roles".into()),
             updated: 5,
+            pinned: true,
             session_id: Some("ses_1".into()),
             messages: vec![
                 ChatMessage::user("Find jobs"),
@@ -1984,7 +2076,8 @@ mod tests {
             (&chat.session_id, &chat.messages)
         );
         std::fs::write(paths.app_file("chat-action.json"), "{}").unwrap();
-        delete_chat(&mut s);
+        let open = s.chat_id.clone();
+        delete_chat(&mut s, &open);
         assert!(s.chat_messages.is_empty() && s.chat_session.is_none() && s.chats.is_empty());
         assert!(!chat_path(&paths, "a").exists() && !paths.app_file("chat-action.json").exists());
     }
@@ -2012,6 +2105,49 @@ mod tests {
         assert!(kept == "{half" && !old.exists());
         std::fs::write(&old, text.replace("Find jobs", "Different chat")).unwrap();
         assert_eq!(State::open(paths, None).chats.len(), 2);
+    }
+
+    /// A chat goes by its first message, with "…" where a very long one is cut.
+    #[test]
+    fn a_chat_is_called_by_its_first_message() {
+        let named = |text: &str| title(None, &[ChatMessage::user(text)]);
+        assert_eq!(title(None, &[]), "New chat");
+        assert_eq!(named("\n Find care work \nin Leeds"), "Find care work");
+        assert_eq!(named(&"é".repeat(160)), "é".repeat(160));
+        assert_eq!(named(&"é".repeat(161)), format!("{}…", "é".repeat(159)));
+    }
+
+    /// The assistant's short name for a chat takes its place, is kept, and is told to the next turn.
+    #[test]
+    fn the_assistant_names_a_chat() {
+        let given = |title: &str| short_title(Some(&json!({ "title": title }).to_string()));
+        assert_eq!(
+            given(" \"Data analyst\n roles.\" ").unwrap(),
+            "Data analyst roles"
+        );
+        let long = "Remote data analyst and reporting analyst jobs in Lagos";
+        assert_eq!(given(long).unwrap(), "Remote data analyst and reporting");
+        assert_eq!(given(&"é".repeat(90)).unwrap(), "é".repeat(40));
+        assert_eq!(given(" . "), None);
+        assert_eq!(short_title(Some(r#"{"reply":"Hi","title":null}"#)), None);
+        assert_eq!(short_title(Some("{half")), None);
+
+        let mut s = State::open(temp_paths(), None);
+        s.chat_say(ChatMessage::user("Find me data analyst jobs near Lagos"));
+        let context = |s: &State| {
+            write_context(&s.paths, &s.chat_id).unwrap();
+            read_json::<Value>(&s.paths.app_file("chat-context.json")).unwrap()["chat_title"]
+                .clone()
+        };
+        assert_eq!(context(&s), Value::Null);
+        s.chat_title = given("Data analyst roles");
+        s.chat_say(ChatMessage::assistant("Looking."));
+        assert_eq!(s.chats[0].title, "Data analyst roles");
+        assert_eq!(context(&s), "Data analyst roles");
+        new_chat(&mut s);
+        assert_eq!(s.chat_title, None);
+        let s = State::open(s.paths.clone(), None);
+        assert_eq!(s.chat_title.as_deref(), Some("Data analyst roles"));
     }
 
     /// Each chat keeps its own messages, session, draft and documents, also after a restart.
@@ -2058,9 +2194,58 @@ mod tests {
 
         let mut s = State::open(paths.clone(), None);
         assert_eq!((&s.chat_id, s.chats.len()), (&b, 2), "the latest is open");
-        delete_chat(&mut s);
+        let open = s.chat_id.clone();
+        delete_chat(&mut s, &open);
         assert_eq!((&s.chat_id, s.chats.len()), (&a, 1));
         assert!(chat_path(&paths, &a).exists() && !chat_path(&paths, &b).exists());
+    }
+
+    /// A pinned chat stays pinned as its messages come, also after a restart, and the latest chat
+    /// still opens first. Deleting one that is not open leaves the open one alone.
+    #[test]
+    fn chats_are_pinned_and_deleted_while_closed() {
+        let paths = temp_paths();
+        let mut s = State::open(paths.clone(), None);
+        s.chat_session = Some("ses_a".into());
+        s.chat_say(ChatMessage::user("First"));
+        let a = s.chat_id.clone();
+        pin_chat(&mut s, &a);
+        s.chat_say(ChatMessage::assistant("Hello"));
+        s.chat_input = TextEdit::new("draft a");
+        new_chat(&mut s);
+        s.chat_say(ChatMessage::user("Second"));
+        let b = s.chat_id.clone();
+
+        let mut s = State::open(paths.clone(), None);
+        assert_eq!(s.chat_id, b, "the latest, not the pinned one");
+        let pinned = |s: &State| s.chats.iter().map(|c| c.pinned).collect::<Vec<_>>();
+        assert_eq!(pinned(&s), [false, true]);
+        let before = s.chats[1].updated;
+        pin_chat(&mut s, &a);
+        assert_eq!((pinned(&s), s.chats[1].updated), (vec![false; 2], before));
+
+        s.questions = vec![state::Question {
+            session: "ses_a".into(),
+            form: "f".into(),
+            fields: Vec::new(),
+            at: 0,
+        }];
+        delete_chat(&mut s, &a);
+        assert_eq!((&s.chat_id, s.chats.len()), (&b, 1));
+        assert_eq!(s.chat_messages, [ChatMessage::user("Second")]);
+        assert!(s.questions.is_empty() && !chat_path(&paths, &a).exists());
+    }
+
+    #[test]
+    fn times_are_short() {
+        let now = 1_797_800_000_000;
+        let ago = |minutes: u64| ago(now - minutes * 60_000, now);
+        assert_eq!([ago(0), ago(2), ago(59)], ["now", "2m", "59m"]);
+        assert_eq!([ago(60), ago(1_439)], ["1h", "23h"]);
+        assert_eq!([ago(1_440), ago(43_199)], ["1d", "29d"]);
+        assert_eq!(ago(43_200), day(now - 43_200 * 60_000));
+        // The clock went back.
+        assert_eq!(super::ago(now + 5_000, now), "now");
     }
 
     /// Opening another chat waits for this one's turn and documents, not for applications.
@@ -2081,7 +2266,8 @@ mod tests {
         s.chat_busy = true;
         open_chat(&mut s, &a);
         new_chat(&mut s);
-        delete_chat(&mut s);
+        let open = s.chat_id.clone();
+        delete_chat(&mut s, &open);
         s.chat_busy = false;
         s.files_reading = vec!["CV.pdf".into()];
         open_chat(&mut s, &a);
@@ -2721,6 +2907,49 @@ mod real_chat {
         let _ = client.delete_session(&session);
     }
 
+    /// The assistant names a chat, for real, and leaves a name it has alone.
+    /// `JSA_DATA_DIR=<scratch> JSA_MODEL=<cheap model> JSA_VARIANT=low JSA_SHARED_LOGIN=1
+    /// cargo test -p job-search-assistant real_name -- --ignored --nocapture`
+    #[test]
+    #[ignore = "starts the engine and spends model tokens"]
+    fn real_name() {
+        assert!(
+            std::env::var_os("JSA_DATA_DIR").is_some(),
+            "set JSA_DATA_DIR to a scratch folder"
+        );
+        let paths = Paths::new();
+        paths.ensure().unwrap();
+        let cv = include_str!("../../tests/fixtures/cv.md")
+            .lines()
+            .map(|l| l.split_once("] ").map_or("", |(_, t)| t))
+            .collect::<Vec<_>>();
+        paths.save_cv(&cv.join("\n")).unwrap();
+        let server = crate::opencode::start(&paths).unwrap();
+        let client = server.client.clone();
+        let model = client.model().unwrap();
+        let mut s = State::open(paths.clone(), None);
+        for (text, named) in [
+            (
+                "Find me remote data analyst or reporting analyst jobs at charities or fintech companies that hire in Lagos and don't ask for more than two years of experience",
+                true,
+            ),
+            ("Only the ones posted this week", false),
+        ] {
+            s.chat_say(ChatMessage::user(text));
+            write_context(&paths, &s.chat_id).unwrap();
+            let session = s.chat_session.clone();
+            let a = converse(&client, &model, &paths, session, text, |_| {}).unwrap();
+            println!("\n> {text}\n{}\ntitle {:?}", a.reply, a.title);
+            assert_eq!(a.title.is_some(), named);
+            s.chat_session = Some(a.session);
+            s.chat_title = s.chat_title.or(a.title);
+        }
+        assert!(s.chat_title.unwrap().chars().count() <= 30);
+        if let Some(session) = s.chat_session {
+            let _ = client.delete_session(&session);
+        }
+    }
+
     /// The Assistant and the profile, for real: it suggests without changing anything, makes a
     /// change that was asked for, takes it out again, and keeps a fact from a document.
     /// `JSA_DATA_DIR=<scratch> JSA_MODEL=<cheap model> JSA_VARIANT=low JSA_SHARED_LOGIN=1
@@ -2761,8 +2990,8 @@ mod real_chat {
             write_context(&paths, "").unwrap();
             let a = converse(&client, &model, &paths, session.clone(), text, |_| {}).unwrap();
             println!(
-                "\n> {text}\n{}\naction {:?}\nsuggest {:?}\nremember {:?}",
-                a.reply, a.action, a.suggest, a.remember
+                "\n> {text}\n{}\ntitle {:?}\naction {:?}\nsuggest {:?}\nremember {:?}",
+                a.reply, a.title, a.action, a.suggest, a.remember
             );
             session = Some(a.session.clone());
             a

@@ -611,19 +611,26 @@ pub const SCENES: &[Scene] = &[
             &["Only near Lagos", "Anywhere in Nigeria", "Abroad too"],
         )]));
     }),
+    ("assistant-chats-long-name", |s| {
+        with_chats(s);
+        s.chat_messages[0].text = "Find me remote data analyst or reporting analyst jobs at charities, health organisations or fintech companies that hire in Lagos and don't ask for more than two years of experience".into();
+        s.chat_title = None;
+        s.chats[0].title = crate::chat::title(None, &s.chat_messages);
+    }),
     ("assistant-chats-many", |s| {
         with_chats(s);
-        let last = s.chats[2].clone();
+        let last = s.chats.last().unwrap().clone();
         s.chats.extend((1..=20).map(|n| crate::chat::ChatEntry {
             id: format!("older-{n}"),
             title: format!("Older search {n}"),
             updated: last.updated - n * 86_400_000,
             session: None,
+            pinned: false,
         }));
     }),
     ("assistant-delete-chat", |s| {
         with_chats(s);
-        s.confirm_delete_chat = true;
+        s.deleting_chat = Some(s.chats[1].id.clone());
     }),
     ("applications-need-you", |s| {
         base(s);
@@ -1252,28 +1259,27 @@ fn with_chat(s: &mut State) {
     with_models(s);
 }
 
-/// The search chat, idle, with two older chats in the list.
+/// The search chat, idle, with older chats in the list, one of them pinned.
 fn with_chats(s: &mut State) {
     with_chat(s);
     s.chat_busy = false;
-    let entry = |id: &str, title: &str, updated| crate::chat::ChatEntry {
+    s.chat_title = Some("Data analyst roles".into());
+    const HOUR: u64 = 3_600_000;
+    let now = crate::chat::now();
+    let entry = |id: &str, title: &str, ago: u64| crate::chat::ChatEntry {
         id: id.into(),
         title: title.into(),
-        updated,
+        updated: now - ago,
         session: None,
+        pinned: id == "practice",
     };
     s.chats = vec![
-        entry(
-            &s.chat_id,
-            &crate::chat::title(&s.chat_messages),
-            1_797_800_000_000,
-        ),
-        entry(
-            "practice",
-            "Practise an interview with me",
-            1_797_500_000_000,
-        ),
-        entry("care", "Find care work in Leeds", 1_796_900_000_000),
+        entry(&s.chat_id, "Data analyst roles", HOUR / 30),
+        entry("practice", "Moniepoint interview", HOUR),
+        entry("letter", "Oxfam cover letter", 26 * HOUR),
+        entry("sql", "Remote SQL in London", 30 * HOUR),
+        entry("apply", "Apply to Wise and Monzo", 97 * HOUR),
+        entry("care", "Care work in Leeds", 125 * HOUR),
     ];
 }
 

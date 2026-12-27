@@ -79,6 +79,8 @@ pub mod ty {
     /// Hints, meta lines, captions, eyebrows.
     pub const META: TextStyle = TextStyle::new(12.5, 400.0).lh(18.0);
     pub const META_STRONG: TextStyle = TextStyle::new(12.5, 560.0).lh(18.0);
+    /// How long ago, at the end of a row in the sidebar.
+    pub const AGO: TextStyle = TextStyle::new(11.5, 400.0).lh(18.0).features("'tnum' 1");
     /// A count beside a title.
     pub const FIGURE: TextStyle = TextStyle::new(13.5, 600.0).lh(18.0).features("'tnum' 1");
 }
@@ -1490,6 +1492,72 @@ pub fn rail_item_button(i: &'static Icon, label: &str, raised: bool, t: &Look) -
         (true, true) => b.fill(c.well_hover).hover_fill(c.well_press),
         (true, false) => b.fill(c.well).hover_fill(c.well_hover),
         (false, _) => b,
+    }
+}
+
+/// The arrow after a [`rail_item`]'s name that folds what is under it. Quiet until the pointer or
+/// the keyboard is on the item, which is a `hover_group`.
+pub fn rail_fold(open: bool, label: &str, raised: bool, t: &Look) -> El {
+    let c = &t.c;
+    let i = match open {
+        true => &icons::CHEVRON_DOWN,
+        false => &icons::CHEVRON_RIGHT,
+    };
+    let lit = match (raised, t.dark) {
+        (true, true) => c.well_hover,
+        (false, false) => c.sheet,
+        _ => c.well,
+    };
+    rail_item_button(i, label, raised, t)
+        .size(22.0, 22.0)
+        .fill(lit.alpha(0.0))
+        .border(1.0, c.line.alpha(0.0))
+        .group_fill(lit)
+        .group_border(c.line)
+}
+
+/// What can be done with a row of the rail, over its end while the pointer or the keyboard is on
+/// it (or while `shown`). Nothing moves: it lies there in the row's own fill, and the words under
+/// it fade out. The row is a `hover_group`.
+pub fn rail_row_actions(actions: Vec<El>, raised: bool, shown: bool, t: &Look) -> El {
+    let c = &t.c;
+    let under = match (raised, t.dark) {
+        (true, true) => c.well,
+        (true, false) => c.sheet,
+        (false, _) => c.rail_hover,
+    };
+    let side = std::f32::consts::FRAC_PI_2;
+    row()
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h_full()
+        .pr(space::XS)
+        .justify_end()
+        .center_y()
+        .group_opacity(if shown { 1.0 } else { 0.0 }, 1.0)
+        .child(
+            el().size(14.0, 22.0)
+                .linear_gradient(side, [(0.0, under.alpha(0.0)), (1.0, under)]),
+        )
+        .child(
+            row()
+                .h(22.0)
+                .pl(2.0)
+                .gap(2.0)
+                .center_y()
+                .fill(under)
+                .children(actions),
+        )
+}
+
+/// One of [`rail_row_actions`]. `danger` removes something.
+pub fn rail_row_button(i: &'static Icon, label: &str, raised: bool, danger: bool, t: &Look) -> El {
+    let b = rail_item_button(i, label, raised, t)
+        .size(20.0, 20.0)
+        .radius(radius::CONTROL - 3.0);
+    match danger {
+        true => b.hover_fill(t.c.bad.bg).hover_border(t.c.bad.fg.alpha(0.5)),
+        false => b,
     }
 }
 

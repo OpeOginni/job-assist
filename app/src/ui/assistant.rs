@@ -52,7 +52,7 @@ pub fn page(s: &State, t: &Look) -> El {
         .w_full()
         .h_full()
         .min_h(0.0)
-        .child(header(t))
+        .child(header(s, t))
         .child(
             // Its own key, so another chat does not open where this one was scrolled to.
             column(col().key(format!("open-chat-{}", s.chat_id)))
@@ -86,12 +86,17 @@ pub fn page(s: &State, t: &Look) -> El {
 /// The Assistant screen's name as a place to drop files.
 const DROP: &str = "assistant";
 
-/// The bar over the conversation. It stays put, so a message that scrolls up fades out under it
-/// instead of meeting the window's edge. The chats are in the sidebar.
-fn header(t: &Look) -> El {
+/// The bar over the conversation, with the open chat's name. It stays put, so a message that scrolls up fades out under it instead of meeting the
+/// window's edge.
+fn header(s: &State, t: &Look) -> El {
+    let name = match s.chat_messages.is_empty() {
+        true => "Assistant".to_owned(),
+        false => chat::title(s.chat_title.as_deref(), &s.chat_messages),
+    };
     look::top_bar("assistant-header", t).child(
         look::bar_column().child(
-            look::line("Assistant", ty::SECTION, t.c.ink)
+            look::line(name, ty::SECTION, t.c.ink)
+                .key("chat-title")
                 .role("heading")
                 .level(1)
                 .grow(1.0),
@@ -99,16 +104,22 @@ fn header(t: &Look) -> El {
     )
 }
 
-/// Asks before the open chat is deleted.
-fn confirm_delete_chat(t: &Look) -> El {
+/// Asks before a chat is deleted, beside its row in the sidebar.
+pub fn confirm_delete_chat(id: &str, t: &Look) -> El {
+    let chat = id.to_owned();
     look::menu(280.0, t)
         .key("confirm-delete-chat")
         .role("dialog")
         .label("Delete this chat?")
         .padding(space::L - space::XS)
         .gap(space::XS)
-        .anchored("delete-chat", rune::Side::Right, rune::Align::Start, 10.0)
-        .modal(true, |s: &mut State| s.confirm_delete_chat = false)
+        .anchored(
+            format!("chat-{id}"),
+            rune::Side::Right,
+            rune::Align::Start,
+            16.0,
+        )
+        .modal(true, |s: &mut State| s.deleting_chat = None)
         .child(look::words("Delete this chat?", ty::BODY_STRONG, t.c.ink))
         .child(look::meta("Your jobs and documents stay.", t))
         .child(
@@ -122,16 +133,16 @@ fn confirm_delete_chat(t: &Look) -> El {
                         .small()
                         .build(t)
                         .autofocus()
-                        .on_press(|s: &mut State| s.confirm_delete_chat = false),
+                        .on_press(|s: &mut State| s.deleting_chat = None),
                 )
                 .child(
                     look::primary("Delete")
                         .small()
                         .build(t)
                         .key("confirm-delete-chat-go")
-                        .on_press(|s: &mut State, tx: &mut Tx| {
+                        .on_press(move |s: &mut State, tx: &mut Tx| {
                             tx.instant();
-                            chat::delete_chat(s);
+                            chat::delete_chat(s, &chat);
                         }),
                 ),
         )
@@ -994,13 +1005,9 @@ fn composer(s: &State, t: &Look) -> El {
     col().key("composer").w_full().child(field)
 }
 
-/// What floats above the screen: the menu of models, the question before a chat is deleted, and a
-/// document's preview.
+/// What floats above the screen: the menu of models and a document's preview.
 pub fn overlays(s: &State, t: &Look) -> Vec<El> {
     let mut layer: Vec<El> = s.model_menu.then(|| model_menu(s, t)).into_iter().collect();
-    if s.confirm_delete_chat {
-        layer.push(confirm_delete_chat(t));
-    }
     if let Some(p) = &s.doc_preview {
         preview(s, p, t, &mut layer);
     }

@@ -288,9 +288,15 @@ The app is named **J*b Assist** (filesystem paths, folders and installer filenam
   "Needs you" first in Applications. The conversation scrolls under a fixed header. The person can
   pick light or dark. A posting that cannot be opened can be pasted as text, and a failed start
   can be tried again from the app. `app/src/ui/STYLE.md` has the rules.
-- **Chats are listed in the sidebar, under Assistant (2026-12-27).** The plus at the end of its row starts
-  a new one, and the list folds away. The latest ten show until all are asked for. The open chat can be
-  deleted from its row, which asks first. The bar over the conversation holds only the screen's name.
+- **Chats are listed in the sidebar, under Assistant (2026-12-27),** one tight line each: the name and how
+  long ago, as in T3 Code. Picked from five designs: a timeline by day, two lines with what came of each chat,
+  an icon for each kind, and a section of its own with a search were the others. The plus at the end of
+  Assistant's row starts a new one, and the list folds away. The latest ten show until all are asked for, with
+  pinned ones first. Pin and delete show on a row while the pointer or the keyboard is on it; delete asks
+  first. The open chat's name is in the bar over the conversation too.
+- **The assistant names each chat (2026-12-27),** in two to four words, in the same file as its first answer
+  (`title` in `chat-action.json`), so it costs no extra call. Until then, and for chats from before this,
+  the first message is the name. A chat is named once, so it stays where the person remembers it.
 - **Checks before a document shows as ready:** the claim check (every line cites a CV line, profile
   field or saved answer, and its numbers, names and dates appear in what it cites), then a second
   reading by the model in a fresh session, then the claim check again before the PDFs. The writer

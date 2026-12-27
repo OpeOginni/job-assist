@@ -161,8 +161,8 @@ pub struct State {
     pub open_asks: Vec<usize>,
     /// The text of a posting the assistant could not open, pasted by the person.
     pub posting_text: TextEdit,
-    /// "Delete this chat" was pressed and waits for the person to confirm.
-    pub confirm_delete_chat: bool,
+    /// The chat whose "Delete" was pressed, until the person confirms or cancels.
+    pub deleting_chat: Option<String>,
     pub handle: Option<AppHandle<State>>,
     pub update: crate::updates::Status,
     pub paths: Paths,
@@ -265,6 +265,8 @@ pub struct State {
     pub chat_drafts: HashMap<String, (TextEdit, Vec<String>)>,
     /// The open chat: its id, the conversation, and the assistant's session behind it.
     pub chat_id: String,
+    /// The short name the assistant gave it.
+    pub chat_title: Option<String>,
     pub chat_messages: Vec<chat::ChatMessage>,
     pub chat_session: Option<String>,
     /// What the person is typing to the assistant.
@@ -383,7 +385,7 @@ impl State {
             job_menu: false,
             open_asks: Vec::new(),
             posting_text: TextEdit::default(),
-            confirm_delete_chat: false,
+            deleting_chat: None,
             server: None,
             phase: Phase::Starting,
             connected: Vec::new(),
@@ -444,6 +446,7 @@ impl State {
             chats_all: false,
             chat_drafts: HashMap::new(),
             chat_id: String::new(),
+            chat_title: None,
             chat_messages: Vec::new(),
             chat_session: None,
             chat_input: TextEdit::default(),
