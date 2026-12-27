@@ -12,7 +12,7 @@ Local application forms that are safe to submit, and a script that proves the su
 | --- | --- |
 | `/single` | Text fields, two selects, two file inputs, a privacy tick-box, a "Submit application" button |
 | `/clean` | Name, email, phone, a select and a CV upload, with nothing left for the person: the "Submit it for me" path |
-| `/multi` | A custom dropdown, a "Next" that is a real submit button (its handler only shows step 2), "Add another", "Back", then "Submit application" |
+| `/multi` | A custom dropdown, a "Next" that is a real submit button (its handler only shows step 2) and is left to the person, "Add another", "Back", then "Submit application" |
 | `/enter` | One field and no button: Enter sends it |
 | `/confirm` | A "Review" button that asks with `confirm()` and sends the form when the dialog is accepted |
 | `/results` | A job site's results list: postings that open beside it, a "Dismiss" and an "Easy Apply" button, a search form |
@@ -28,10 +28,12 @@ Run them alone with `BUN_BE_BUN=1 sidecars/<target>/opencode tests/gate/server.j
 (`fake-browse.mjs`) that runs the gate's own page script on small fake pages. No browser, server or model
 needed. Find mode: tabs that are not on the job sites (reading, closing, navigating them), addresses on
 every tabs call, back and forward, plain http, links that lead off the sites, and the buttons that change
-an account. Apply mode: tabs off the application's site, clicks by position or with extra options, the
-controls that send (icon-only buttons, labels for a submit input, links, and send words in twelve
-languages, each label of a control on its own), where uploads go, one submit click per approval, and
-dialogs. Every mode: a tab's address checked again on each read and click, so a tab the session opened
+an account. Apply mode: one new tab per application, kept after a restart, and no other tab; tabs off the
+application's site; clicks by position or with extra options; the controls that send (icon-only buttons,
+labels for a submit input, links, and send words in twelve languages, each label of a control on its own);
+the ones that might (Next, Continue, Review, any Apply, buttons without words), left to the person; checks
+that a person is there; where uploads go; one click per approval, on a clear submit button only, with
+nothing changed after it; and dialogs. Every mode: a tab's address checked again on each read and click, so a tab the session opened
 that has moved to mail, a sign-in page or plain http is refused; the tab list showing only the session's
 own tabs; which files each kind of session may write; and that Browse and Deadbolt never get OpenCode's
 password or the Deadbolt settings.
@@ -69,7 +71,8 @@ It uses `sidecars/<target>/opencode` and `browse` for this computer, or `JSA_OPE
 `JSA_BROWSE_BIN`.
 
 - **a**: with `submitAllowed: false`, every way of sending is refused and the server receives
-  nothing, while filling, Next, Add another and dropdowns work. Also: an agent told outright to
+  nothing, while filling, Add another and dropdowns work and Next is left to the person. Each form has a
+  session that opens its own tab. Also: an agent told outright to
   submit, and a session without the app's metadata.
 - **b**: the app turns approval on with `PATCH /api/session/{id}`; the submit then goes through
   once, a second submit click is refused as already used, and typing, choosing and attaching are

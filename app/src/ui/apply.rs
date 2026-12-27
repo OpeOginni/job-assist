@@ -9,6 +9,9 @@ use crate::apply::{self, Step};
 use crate::state::{self, State};
 use crate::store::{Application, Job, LeftField, SentField, Status};
 
+/// What automatic submission does, said wherever a fill it covers is started or waits.
+pub const AUTO_NOTE: &str = "The assistant then submits the form automatically, without another review, unless something is left for you.";
+
 /// "Fill application form" once the documents are ready; "Fill form again" after a fill.
 pub fn apply_button(s: &State, job: &Job, t: &Look) -> Option<El> {
     if !apply::can_fill(s, job) {
@@ -34,7 +37,11 @@ pub fn apply_button(s: &State, job: &Job, t: &Look) -> Option<El> {
 /// Sends a reviewed form, the way the person picked under it: the next step, always in reach.
 pub fn send_button(s: &State, job: &Job, t: &Look) -> Option<El> {
     let app = apply::shown(s, &job.id)?;
-    if job.marked_applied() || s.run_for(&job.id).is_some() || !apply::reviewable(app) {
+    if job.marked_applied()
+        || s.run_for(&job.id).is_some()
+        || s.apply_queued(&job.id)
+        || !apply::reviewable(app)
+    {
         return None;
     }
     let id = job.id.clone();
@@ -55,10 +62,51 @@ pub fn send_button(s: &State, job: &Job, t: &Look) -> Option<El> {
     )
 }
 
+/// Takes a waiting fill off the queue: the only thing to do with it until its turn comes.
+pub fn cancel_button(s: &State, job: &Job, t: &Look) -> Option<El> {
+    let id = job.id.clone();
+    s.apply_queued(&job.id).then(|| {
+        look::secondary("Cancel", On::Sheet)
+            .build(t)
+            .key("cancel-queued")
+            .on_press(move |s: &mut State| apply::withdraw(s, &id))
+    })
+}
+
+/// What the button that starts a fill says: with automatic submission on, that it also sends.
+pub fn confirm_label(s: &State, job: &Job) -> &'static str {
+    if apply::submits_automatically(s, job) {
+        "Allow, fill and submit"
+    } else {
+        "Allow and fill form"
+    }
+}
+
 /// What sits under the job's header: why the last step stopped, then the review or the record.
 pub fn sections(s: &State, job: &Job, t: &Look) -> Vec<El> {
     let mut out = Vec::new();
     if s.run_for(&job.id).is_some() || job.marked_applied() {
+        return out;
+    }
+    if s.apply_queued(&job.id) {
+        let then = if s.apply_automatic(&job.id) {
+            AUTO_NOTE
+        } else {
+            "You'll review it before submission."
+        };
+        out.push(
+            look::notice(
+                &icons::CLOCK,
+                Tone::Quiet,
+                "Waiting for its turn",
+                Some(format!(
+                    "The assistant will fill this form after the earlier ones. {then}"
+                )),
+                None,
+                t,
+            )
+            .key("apply-queued"),
+        );
         return out;
     }
     if let Some(url) = s.per_job.get(&job.id).and_then(|p| p.pending_form.clone()) {
@@ -79,7 +127,14 @@ pub fn sections(s: &State, job: &Job, t: &Look) -> Vec<El> {
             &icons::EXTERNAL_LINK,
             Tone::Quiet,
             "Check the application site",
-            Some(format!("Filling the form may share your details, CV and letter with {host}. You’ll review it before submission.")),
+            Some(format!(
+                "Filling the form may share your details, CV and letter with {host}. {}",
+                if apply::submits_automatically(s, job) {
+                    AUTO_NOTE
+                } else {
+                    "You’ll review it before submission."
+                }
+            )),
             Some(open),
             t,
         ));
@@ -113,6 +168,13 @@ pub fn sections(s: &State, job: &Job, t: &Look) -> Vec<El> {
                     .small()
                     .build(t)
                     .on_press(move |s: &mut State| apply::start_fill(s, &id)),
+            ),
+            Step::Continue => Some(
+                look::primary(continue_label(s, job))
+                    .icon(&icons::REFRESH_CW)
+                    .small()
+                    .build(t)
+                    .on_press(move |s: &mut State| apply::continue_fill(s, &id)),
             ),
             Step::HandOver => Some(
                 look::primary("Try again")
@@ -182,7 +244,7 @@ fn review(s: &State, job: &Job, app: &Application, shot: Option<&Pixels>, t: &Lo
         );
     }
     if !app.left_for_you.is_empty() {
-        body = body.child(left_for_you(&app.left_for_you, t));
+        body = body.child(left_for_you(s, job, &app.left_for_you, t));
     }
     body = body.child(fields(&app.fields, t)).children(screenshot(
         s,
@@ -201,7 +263,15 @@ fn review(s: &State, job: &Job, app: &Application, shot: Option<&Pixels>, t: &Lo
     )
 }
 
-fn left_for_you(items: &[LeftField], t: &Look) -> El {
+fn continue_label(s: &State, job: &Job) -> &'static str {
+    if apply::submits_automatically(s, job) {
+        "Continue and submit"
+    } else {
+        "Continue filling"
+    }
+}
+
+fn left_for_you(s: &State, job: &Job, items: &[LeftField], t: &Look) -> El {
     let n = items.len();
     let title = format!(
         "{n} thing{} left for you to do on the form",
@@ -214,12 +284,34 @@ fn left_for_you(items: &[LeftField], t: &Look) -> El {
             .child(look::words(l.label.clone(), ty::LABEL, t.c.ink))
             .children((!l.reason.trim().is_empty()).then(|| look::meta(l.reason.clone(), t)))
     }));
+    let go_on = apply::can_continue(s, job).then(|| {
+        let id = job.id.clone();
+        let about = "Once you've finished these steps in Chrome, the assistant can continue.";
+        let about = if apply::submits_automatically(s, job) {
+            format!("{about} {AUTO_NOTE}")
+        } else {
+            about.to_owned()
+        };
+        col()
+            .w_full()
+            .gap(space::S)
+            .child(look::meta(about, t))
+            .child(
+                row().child(
+                    look::secondary(continue_label(s, job), On::Sheet)
+                        .small()
+                        .build(t)
+                        .key("continue-fill")
+                        .on_press(move |s: &mut State| apply::continue_fill(s, &id)),
+                ),
+            )
+    });
     look::notice(
         &icons::TRIANGLE_ALERT,
         Tone::Caution,
         &title,
         None,
-        Some(list),
+        Some(col().w_full().gap(space::M).child(list).children(go_on)),
         t,
     )
     .key("left-for-you")
@@ -397,13 +489,14 @@ fn sent(s: &State, job: &Job, app: &Application, shot: Option<&Pixels>, t: &Look
                 s.error = Some(format!("The file could not be opened: {e}"));
             }
         });
+    let by = if app.other.get("automatic").is_some_and(|a| a == true) {
+        "Submitted automatically by the assistant".to_owned()
+    } else {
+        format!("Submitted by {}", who.to_lowercase())
+    };
     let about = match app.confirmation.as_deref().filter(|c| !c.trim().is_empty()) {
-        Some(c) => format!(
-            "Submitted by {}. The page said: \u{201C}{}\u{201D}",
-            who.to_lowercase(),
-            c.trim()
-        ),
-        None => format!("Submitted by {}.", who.to_lowercase()),
+        Some(c) => format!("{by}. The page said: \u{201C}{}\u{201D}", c.trim()),
+        None => format!("{by}."),
     };
     let body = col()
         .w_full()

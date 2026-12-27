@@ -7,6 +7,7 @@ use super::icons;
 use super::jobs::{busy, employer, job_name, standing};
 use super::look::{self, Look, On, READ_W, Tone, space, ty};
 use super::notices;
+use crate::apply;
 use crate::chat::{self, ChatMessage};
 use crate::files;
 use crate::opencode;
@@ -41,6 +42,7 @@ pub fn page(s: &State, t: &Look) -> El {
                 .enumerate()
                 .map(|(i, m)| message(s, i, m, t)),
         )
+        .children(apply_card(s, t))
         .children(if started { notices(s, t) } else { Vec::new() })
         .children(s.chat_busy.then(|| progress(s, t)));
     let column = |e: El| e.w_full().max_w(READ_W).self_center().px(space::XL);
@@ -50,9 +52,10 @@ pub fn page(s: &State, t: &Look) -> El {
         .w_full()
         .h_full()
         .min_h(0.0)
-        .child(header(s, t))
+        .child(header(t))
         .child(
-            column(col())
+            // Its own key, so another chat does not open where this one was scrolled to.
+            column(col().key(format!("open-chat-{}", s.chat_id)))
                 .grow(1.0)
                 .shrink()
                 .min_h(0.0)
@@ -84,44 +87,30 @@ pub fn page(s: &State, t: &Look) -> El {
 const DROP: &str = "assistant";
 
 /// The bar over the conversation. It stays put, so a message that scrolls up fades out under it
-/// instead of meeting the window's edge.
-fn header(s: &State, t: &Look) -> El {
-    let new_chat = (!s.chat_messages.is_empty()).then(|| {
-        look::secondary("New chat", On::Canvas)
-            .icon(&icons::PLUS)
-            .small()
-            .build(t)
-            .key("new-chat")
-            .self_center()
-            .on_press(|s: &mut State| s.confirm_new_chat = true)
-    });
+/// instead of meeting the window's edge. The chats are in the sidebar.
+fn header(t: &Look) -> El {
     look::top_bar("assistant-header", t).child(
-        look::bar_column()
-            .child(
-                look::line("Assistant", ty::SECTION, t.c.ink)
-                    .role("heading")
-                    .level(1)
-                    .grow(1.0),
-            )
-            .children(new_chat),
+        look::bar_column().child(
+            look::line("Assistant", ty::SECTION, t.c.ink)
+                .role("heading")
+                .level(1)
+                .grow(1.0),
+        ),
     )
 }
 
-/// Asks before "New chat", because the conversation on screen is deleted.
-fn confirm_new_chat(t: &Look) -> El {
+/// Asks before the open chat is deleted.
+fn confirm_delete_chat(t: &Look) -> El {
     look::menu(280.0, t)
-        .key("confirm-new-chat")
+        .key("confirm-delete-chat")
         .role("dialog")
-        .label("Start a new chat?")
+        .label("Delete this chat?")
         .padding(space::L - space::XS)
         .gap(space::XS)
-        .anchored("new-chat", rune::Side::Bottom, rune::Align::End, 6.0)
-        .modal(true, |s: &mut State| s.confirm_new_chat = false)
-        .child(look::words("Start a new chat?", ty::BODY_STRONG, t.c.ink))
-        .child(look::meta(
-            "This conversation will be deleted. Your jobs and documents stay.",
-            t,
-        ))
+        .anchored("delete-chat", rune::Side::Right, rune::Align::Start, 10.0)
+        .modal(true, |s: &mut State| s.confirm_delete_chat = false)
+        .child(look::words("Delete this chat?", ty::BODY_STRONG, t.c.ink))
+        .child(look::meta("Your jobs and documents stay.", t))
         .child(
             row()
                 .w_full()
@@ -133,14 +122,17 @@ fn confirm_new_chat(t: &Look) -> El {
                         .small()
                         .build(t)
                         .autofocus()
-                        .on_press(|s: &mut State| s.confirm_new_chat = false),
+                        .on_press(|s: &mut State| s.confirm_delete_chat = false),
                 )
                 .child(
-                    look::primary("New chat")
+                    look::primary("Delete")
                         .small()
                         .build(t)
-                        .key("confirm-new-chat-go")
-                        .on_press(chat::clear),
+                        .key("confirm-delete-chat-go")
+                        .on_press(|s: &mut State, tx: &mut Tx| {
+                            tx.instant();
+                            chat::delete_chat(s);
+                        }),
                 ),
         )
 }
@@ -752,6 +744,93 @@ fn job_row(
         .on_press(move |s: &mut State| s.open_job(&id))
 }
 
+/// The jobs the assistant offers to apply to: which, for whom and where each goes, and the button
+/// that starts them. Once pressed, where each one stands; a click opens the job, where its site is
+/// confirmed and its form reviewed.
+fn apply_card(s: &State, t: &Look) -> Option<El> {
+    let offer = s.chat_apply.as_ref()?;
+    let find = |id: &String| s.jobs.iter().find(|(job, _)| job.id == *id);
+    let jobs: Vec<_> = offer.job_ids.iter().filter_map(find).collect();
+    // One deleted since: the list is no longer the one offered.
+    if jobs.is_empty() || (!offer.started && jobs.len() != offer.job_ids.len()) {
+        return None;
+    }
+    let n = jobs.len();
+    let automatic = jobs.iter().any(|(j, _)| apply::submits_automatically(s, j));
+    let mut rows = col().w_full();
+    for (i, (job, score)) in jobs.into_iter().enumerate() {
+        if i > 0 {
+            rows = rows.child(look::rule(t));
+        }
+        rows = rows.child(if offer.started {
+            job_row(s, job, score.as_ref(), t)
+        } else {
+            col()
+                .key(format!("apply-job-{}", job.id))
+                .role("listitem")
+                .w_full()
+                .py(space::S)
+                .gap(2.0)
+                .child(look::words(job_name(job), ty::BODY_STRONG, t.c.ink))
+                .child(look::meta(employer(job), t))
+                .child(look::meta(
+                    format!("Goes to: {}", chat::destination(job)),
+                    t,
+                ))
+                // Its form may already have gone once.
+                .children(
+                    (s.auto_submit && !apply::submits_automatically(s, job))
+                        .then(|| look::meta("You review this one before it is sent.", t)),
+                )
+        });
+    }
+    let (title, about) = match (offer.started, automatic) {
+        (false, true) => (
+            "Automatic submission is on",
+            "Check each site before you approve it. The assistant can then fill and send the form without another review.",
+        ),
+        (false, false) => (
+            "Review before sending",
+            "You'll confirm each site before the assistant fills the form, then review it before sending.",
+        ),
+        (true, _) => (
+            "Applications",
+            "Open each job that says \"Confirm site\" to check where it goes and carry on.",
+        ),
+    };
+    let go = (!offer.started).then(|| {
+        let (ids, setting) = (offer.job_ids.clone(), s.auto_submit);
+        let label = if n == 1 {
+            "Find application form".into()
+        } else {
+            format!("Find {n} application forms")
+        };
+        let b = look::primary(label)
+            .small()
+            .build(t)
+            .key("apply-listed")
+            .on_press(move |s: &mut State| chat::apply_to_listed(s, &ids, setting));
+        let no = look::secondary("Not now", On::Sheet)
+            .small()
+            .build(t)
+            .key("apply-not-now")
+            .on_press(|s: &mut State| s.chat_apply = None);
+        row().gap(space::S).flex_wrap().child(b).child(no)
+    });
+    Some(
+        look::sheet(t)
+            .key("chat-apply")
+            .role("group")
+            .label(title)
+            .padding(space::L - space::XS)
+            .gap(space::S)
+            .child(look::words(title, ty::BODY_STRONG, t.c.ink))
+            .child(look::meta(about, t))
+            .child(rows)
+            .children(go),
+    )
+}
+
 /// While a turn runs: the reply as it is written, and what the assistant is doing.
 fn progress(s: &State, t: &Look) -> El {
     let words = if s.chat_progress.is_empty() {
@@ -915,12 +994,12 @@ fn composer(s: &State, t: &Look) -> El {
     col().key("composer").w_full().child(field)
 }
 
-/// What floats above the screen: the model menu, the question before a new chat, and a
+/// What floats above the screen: the menu of models, the question before a chat is deleted, and a
 /// document's preview.
 pub fn overlays(s: &State, t: &Look) -> Vec<El> {
     let mut layer: Vec<El> = s.model_menu.then(|| model_menu(s, t)).into_iter().collect();
-    if s.confirm_new_chat && !s.chat_messages.is_empty() {
-        layer.push(confirm_new_chat(t));
+    if s.confirm_delete_chat {
+        layer.push(confirm_delete_chat(t));
     }
     if let Some(p) = &s.doc_preview {
         preview(s, p, t, &mut layer);

@@ -29,8 +29,10 @@ us too if the app needs to change because of one.
 ## How the app protects people
 
 The person's files stay on their computer. The AI account they connect sees what it works on. The
-assistant can fill in a form, but a plugin inside OpenCode refuses every action that could send it
-until the app, which alone holds the server password, marks that application as approved. No agent
+assistant can fill in a form. A plugin inside OpenCode checks browser actions and restricts submission
+to one approved click per application. The app grants that permission after review or when the person
+opts into automatic submission and starts an eligible application. Sites may save data during filling,
+and the plugin cannot predict every site's behaviour. No agent
 has a shell. The agent that fills forms cannot run page scripts or make web requests, and the one that
 searches for jobs only reads pages and opens only addresses it was given or found on a page or in
 its web search. Job site passwords are made and kept by Deadbolt, and are typed into the page by the

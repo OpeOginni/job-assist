@@ -388,6 +388,9 @@ pub fn remove(s: &mut State, name: &str) {
     } else {
         let _ = std::fs::remove_file(text_path(&s.paths, name));
         s.chat_files.retain(|n| n != name);
+        for (_, files) in s.chat_drafts.values_mut() {
+            files.retain(|n| n != name);
+        }
     }
     s.documents = list(&s.paths);
 }

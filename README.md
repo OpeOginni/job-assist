@@ -16,7 +16,8 @@ Give it your CV once. It then:
 - **Tells you how well each job fits** your CV, and why.
 - **Writes a CV and cover letter for the job.** Every line is checked against your CV and your own
   answers, so nothing is made up.
-- **Fills in the application form** in your own Chrome, and sends it only when you say so.
+- **Fills in the application form** in your own Chrome. Choose whether to review it first or let
+  the assistant submit it automatically.
 
 ## What you need
 
@@ -38,21 +39,26 @@ Give it your CV once. It then:
 3. **Add your CV.** Drop in a PDF or Word file, or paste the text.
 4. **Find jobs.** Click "Find jobs for me", paste a job link, or ask the Assistant in plain words, such
    as "Find jobs near where I live".
+   The plus beside Assistant in the sidebar starts another conversation. Your saved chats are under it.
 5. **Prepare an application.** Open a job and click "Prepare my application". It may ask you a few
    questions first. You can correct any line yourself.
-6. **Apply.** Click "Fill application form" and check what it filled in. Then send it yourself, or let
-   the app send it.
+6. **Apply.** Start from a job or ask the Assistant to apply to up to 10 prepared jobs.
+   Confirm the site for each application. The assistant starts the next form when the current one
+   finishes or pauses for you. Keep the app open while jobs are queued. By default, an in-app alert
+   tells you when to review the form.
+   In Profile > Settings > Applications, choose "Submit automatically" to let the assistant send
+   new applications you start without another review.
 
 ## Your files and privacy
 
 - **Updates.** The installed app checks GitHub for a new release at startup. You can also check
   from the sidebar or Profile > Settings. Open the release to download and install it yourself.
-- **Your files stay on your computer**, in a folder called **Jb Assist** in your home folder. J*b Assist
-  has no account or server of its own.
+- **Your CV, documents and jobs** are in **Jb Assist** in your home folder. Saved chats live in
+  the app's local storage. J*b Assist has no account or server of its own.
 - **The AI account you connect sees what it works on:** your CV, profile, answers, the job posting and
   any document you ask about, under that account's terms.
-- **Nothing goes to an employer until you approve it.** Legal tick-boxes and CAPTCHAs are always left
-  for you.
+- **Sites can save details as the assistant types or uploads your CV.** Check the destination before
+  you start. The assistant pauses for legal declarations and interactive human verification.
 - **Employer logos come from Google's favicon service.** To show a job's logo, the app sends it only
   the employer's website address, such as `stripe.com`. The logo is then kept in the job's folder.
 - **The assistant never sees your job site passwords.** When a site needs an account on a Mac, the app

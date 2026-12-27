@@ -83,6 +83,11 @@ fn groups(s: &State) -> Vec<(String, Vec<Entry<'_>>)> {
     for (job, score) in &s.jobs {
         let at = if s.needs_person(job) {
             Some(0)
+        } else if s.apply_running(&job.id)
+            || s.apply_queued(&job.id)
+            || (job.status == Status::Ready && s.run_for(&job.id).is_some())
+        {
+            Some(1)
         } else {
             GROUPS
                 .iter()
@@ -143,7 +148,7 @@ fn entry(job: &Job, score: Option<&Score>, s: &State, t: &Look) -> El {
     let id = job.id.clone();
     let (tone, i, words) = standing(s, job, score);
     let meta = look::dotted([job.company.clone(), job.location.clone()]);
-    let running = s.run_for(&job.id).is_some();
+    let running = s.run_for(&job.id).is_some() || s.apply_queued(&job.id);
     // The group already says where it stands: only what the group doesn't say goes on the right.
     let end = if s.needs_person(job) || running {
         look::status(tone, busy(s, job), i, &words, t)
@@ -405,6 +410,10 @@ mod tests {
         assert_eq!(titles(&s), [NEEDS_YOU]);
         s.per_job_mut("j1").run = Some(Run::new("Sending"));
         assert_eq!(titles(&s), ["In progress"]);
+        s.jobs[0].0.status = Status::Ready;
+        s.per_job_mut("j1").run = None;
+        s.per_job_mut("j1").pending_form = Some("https://example.org/apply".into());
+        assert_eq!(titles(&s), [NEEDS_YOU]);
     }
 
     /// Each row's date says what happened on it, and a sent one that waited two weeks says so.

@@ -20,6 +20,7 @@ mod setup;
 use rune::{Cx, El, HelpLook, Icon, Key, KeyEvent, Side, Tx, col, el, row};
 
 use crate::browse::BrowseStatus;
+use crate::chat;
 use crate::state::{self, Phase, ProfileTab, Question, Screen, State};
 use crate::updates::{self, Status as Update};
 use look::{Look, On, Tone, space, ty};
@@ -114,6 +115,52 @@ fn shell(s: &State, fold: bool, t: &Look) -> El {
 /// What sits above every screen's content: a start failure, an error, and questions.
 fn notices(s: &State, t: &Look) -> Vec<El> {
     let mut out = Vec::new();
+    if !s.setup_open
+        && let Some((id, message)) = s.application_alerts.first()
+        && let Some((job, _)) = s.jobs.iter().find(|(job, _)| &job.id == id)
+    {
+        let open = id.clone();
+        let dismiss = id.clone();
+        let about = look::dotted([jobs::employer(job), jobs::job_name(job)]);
+        out.push(
+            look::sheet(t)
+                .key(format!("application-alert-{id}"))
+                .py(space::M)
+                .child(
+                    row()
+                        .w_full()
+                        .gap(space::S)
+                        .center_y()
+                        .child(
+                            col()
+                                .grow(1.0)
+                                .shrink()
+                                .min_w(0.0)
+                                .child(look::line(message, ty::BODY_STRONG, t.c.ink))
+                                .child(look::line(about, ty::META, t.c.ink_2)),
+                        )
+                        .child(
+                            look::secondary("View application", On::Sheet)
+                                .small()
+                                .build(t)
+                                .key("view-application-alert")
+                                .on_press(move |s: &mut State| s.open_job(&open)),
+                        )
+                        .child(
+                            look::icon_button(
+                                &icons::X,
+                                "Dismiss notification",
+                                look::IconKind::Plain,
+                                t,
+                            )
+                            .key("dismiss-application-alert")
+                            .on_press(move |s: &mut State| {
+                                s.application_alerts.retain(|(job, _)| job != &dismiss)
+                            }),
+                        ),
+                ),
+        );
+    }
     if let Phase::Failed(e) = &s.phase {
         out.push(look::sheet(t).key("start-failed").child(start_failed(e, t)));
     }
@@ -316,40 +363,38 @@ fn sidebar(s: &State, fold: bool, t: &Look) -> El {
     let nav = col()
         .key("nav")
         .role("list")
-        .gap(2.0)
+        .gap(NAV_GAP)
+        // Many chats scroll among themselves, so every screen's name stays in reach.
+        .shrink()
+        .min_h(0.0)
         .child(nav_item(
-            s,
             Screen::Jobs,
             "Jobs",
             &icons::BRIEFCASE,
             0,
+            Vec::new(),
+            s.screen == Screen::Jobs,
             collapsed,
             t,
         ))
+        .children(assistant_nav(s, collapsed, t))
         .child(nav_item(
-            s,
-            Screen::Assistant,
-            "Assistant",
-            &icons::MESSAGE_SQUARE,
-            usize::from(s.chat_question().is_some()),
-            collapsed,
-            t,
-        ))
-        .child(nav_item(
-            s,
             Screen::Applications,
             "Applications",
             &icons::LIST_CHECKS,
             waiting,
+            Vec::new(),
+            s.screen == Screen::Applications,
             collapsed,
             t,
         ))
         .child(nav_item(
-            s,
             Screen::Profile,
             "Profile",
             &icons::USER_ROUND,
             0,
+            Vec::new(),
+            s.screen == Screen::Profile,
             collapsed,
             t,
         ));
@@ -408,6 +453,9 @@ fn sidebar(s: &State, fold: bool, t: &Look) -> El {
         .gap(space::S)
         .child(
             col()
+                .w_full()
+                .shrink()
+                .min_h(0.0)
                 .gap(if MAC && !collapsed { 0.0 } else { space::S })
                 .children(header)
                 .child(nav),
@@ -475,16 +523,175 @@ fn version_footer(s: &State, collapsed: bool, t: &Look) -> El {
     )
 }
 
+/// How many chats the sidebar lists until the person asks for all of them.
+const CHATS_SHOWN: usize = 10;
+const CHAT_ROW: f32 = 30.0;
+/// Between the sidebar's items.
+const NAV_GAP: f32 = 2.0;
+const CHAT_WAIT: &str = "Wait for the assistant to finish, or stop it first";
+
+/// The Assistant's item, with "New chat" at its end, and the latest chats under it. They fold
+/// away. The open chat's row is the raised one while it is in sight, else the Assistant's is.
+fn assistant_nav(s: &State, collapsed: bool, t: &Look) -> Vec<El> {
+    let shown = match s.chats_all {
+        true => s.chats.len(),
+        false => s.chats.len().min(CHATS_SHOWN),
+    };
+    let chats = &s.chats[..shown];
+    let open = !collapsed && !s.chats_folded && !chats.is_empty();
+    let raised =
+        s.screen == Screen::Assistant && !(open && chats.iter().any(|c| c.id == s.chat_id));
+    let item = |end: Vec<El>| {
+        nav_item(
+            Screen::Assistant,
+            "Assistant",
+            &icons::MESSAGE_SQUARE,
+            usize::from(s.chat_question().is_some()),
+            end,
+            raised,
+            collapsed,
+            t,
+        )
+    };
+    if collapsed {
+        // Only beside the conversation: on another screen a lone plus would not say what it adds.
+        let add = (s.screen == Screen::Assistant).then(|| {
+            row()
+                .w_full()
+                .justify_center()
+                .child(new_chat_button(s, false, t))
+        });
+        return [item(Vec::new())].into_iter().chain(add).collect();
+    }
+    let fold = (!s.chats.is_empty()).then(|| {
+        let (i, label) = match s.chats_folded {
+            true => (&icons::CHEVRON_DOWN, "Show chats"),
+            false => (&icons::CHEVRON_UP, "Hide chats"),
+        };
+        look::rail_item_button(i, label, raised, t)
+            .key("fold-chats")
+            // At once: rows fading out under the screens' names sliding up read as a mess.
+            .on_press(|s: &mut State, tx: &mut Tx| {
+                tx.instant();
+                s.chats_folded = !s.chats_folded;
+            })
+    });
+    let add = new_chat_button(s, raised, t);
+    let item = item(fold.into_iter().chain([add]).collect()).pr(RAIL_END);
+    if !open {
+        return vec![item];
+    }
+    let rows = col()
+        .w_full()
+        .gap(NAV_GAP)
+        .children(chats.iter().map(|c| chat_item(c, s, t)));
+    let list = col()
+        .key("chats")
+        .role("list")
+        .label("Your chats")
+        .w_full()
+        .h(shown as f32 * (CHAT_ROW + NAV_GAP) - NAV_GAP)
+        .shrink()
+        .min_h(0.0)
+        .child(look::scroll_area("chats-scroll", rows, t));
+    let more = (s.chats.len() > CHATS_SHOWN).then(|| {
+        let (i, label) = match s.chats_all {
+            true => (&icons::CHEVRON_UP, "Show fewer"),
+            false => (&icons::CHEVRON_DOWN, "Show all chats"),
+        };
+        look::rail_item(false, t)
+            .key("all-chats")
+            .role("button")
+            .label(label)
+            .h(CHAT_ROW)
+            .pl(CHAT_INDENT)
+            .gap(space::XS)
+            .center_y()
+            .child(look::line(label, ty::META, t.c.hint))
+            .child(look::glyph(i, look::ICON_SMALL, t.c.hint))
+            .on_press(|s: &mut State, tx: &mut Tx| {
+                tx.instant();
+                s.chats_all = !s.chats_all;
+            })
+    });
+    [item, list].into_iter().chain(more).collect()
+}
+
+fn new_chat_button(s: &State, raised: bool, t: &Look) -> El {
+    let b = look::rail_item_button(&icons::PLUS, "New chat", raised, t).key("new-chat");
+    if !chat::can_switch(s) {
+        return b
+            .help(CHAT_WAIT)
+            .focusable(false)
+            .opacity(0.4)
+            .aria_disabled(true);
+    }
+    b.on_press(|s: &mut State| {
+        s.screen = Screen::Assistant;
+        chat::new_chat(s);
+    })
+}
+
+/// Lines a chat's name up with the Assistant's own, and its button with the one above.
+const CHAT_INDENT: f32 = 36.0;
+const RAIL_END: f32 = 5.0;
+
+/// A saved chat: a click opens it, and the open one can be deleted.
+fn chat_item(c: &chat::ChatEntry, s: &State, t: &Look) -> El {
+    let open = c.id == s.chat_id;
+    let raised = open && s.screen == Screen::Assistant;
+    let free = chat::can_switch(s);
+    let delete = (raised && free).then(|| {
+        look::rail_item_button(&icons::TRASH_2, "Delete this chat", true, t)
+            .key("delete-chat")
+            .on_press(|s: &mut State| s.confirm_delete_chat = true)
+    });
+    let row = look::rail_item(raised, t)
+        .key(format!("chat-{}", c.id))
+        .role("listitem")
+        .label(c.title.clone())
+        .h(CHAT_ROW)
+        .pl(CHAT_INDENT)
+        .pr(if delete.is_some() { RAIL_END } else { space::S })
+        .gap(space::XS)
+        .center_y()
+        .child(
+            look::line(
+                c.title.clone(),
+                if raised { ty::META_STRONG } else { ty::META },
+                if raised { t.c.ink } else { t.c.ink_2 },
+            )
+            .grow(1.0),
+        )
+        .children(delete)
+        .help_side(Side::Right);
+    if !open && !free {
+        return row
+            .help(CHAT_WAIT)
+            .focusable(false)
+            .opacity(0.4)
+            .aria_disabled(true);
+    }
+    let id = c.id.clone();
+    row.help(look::dotted([c.title.clone(), chat::day(c.updated)]))
+        .on_press(move |s: &mut State| {
+            s.screen = Screen::Assistant;
+            chat::open_chat(s, &id);
+        })
+}
+
+/// One of the sidebar's screens. `end` holds the buttons after its name.
+#[allow(clippy::too_many_arguments)]
 fn nav_item(
-    s: &State,
     screen: Screen,
     label: &'static str,
     i: &'static Icon,
     needs: usize,
+    end: Vec<El>,
+    on: bool,
     collapsed: bool,
     t: &Look,
 ) -> El {
-    let on = s.screen == screen;
     let tip = match needs {
         0 => label.to_owned(),
         1 => format!("{label} (1 needs you)"),
@@ -521,7 +728,13 @@ fn nav_item(
                 )
                 .grow(1.0),
             )
-            .children((needs > 0).then(|| look::need_count(needs, t)))
+            .children((needs > 0 || !end.is_empty()).then(|| {
+                row()
+                    .gap(space::XS)
+                    .center_y()
+                    .children((needs > 0).then(|| look::need_count(needs, t)))
+                    .children(end)
+            }))
     };
     item.on_press(move |s: &mut State| s.screen = screen)
 }
@@ -871,6 +1084,13 @@ mod tests {
         }
     }
 
+    /// Lets what was taken away fade out.
+    fn settle(rt: &mut Runtime<State>) {
+        for _ in 0..60 {
+            rt.frame(0.016);
+        }
+    }
+
     #[test]
     fn application_destination_can_be_declined() {
         let (mut rt, root) = open_at("confirm-fill", (820.0, 540.0));
@@ -882,6 +1102,36 @@ mod tests {
         click(&mut rt, "cancel-fill");
         assert!(rt.state.per_job["g1"].pending_form.is_none());
         assert_eq!(rt.state.running(), 0);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// With automatic submission on, the button that starts a fill says it sends too, and a fill
+    /// waiting for its turn can be cancelled.
+    #[test]
+    fn automatic_submission_is_said_before_it_is_approved() {
+        let (mut rt, root) = open_at("confirm-fill", (820.0, 540.0));
+        let job = rt.state.selected_job().unwrap().0.clone();
+        assert_eq!(apply::confirm_label(&rt.state, &job), "Allow and fill form");
+        rt.state.auto_submit = true;
+        assert_eq!(
+            apply::confirm_label(&rt.state, &job),
+            "Allow, fill and submit"
+        );
+        rt.update(|s, _| {
+            s.per_job_mut("g1").pending_form = None;
+            s.apply_queue.push_back(crate::apply::Queued {
+                job_id: "g1".into(),
+                url: None,
+                approval: None,
+            });
+        });
+        for _ in 0..60 {
+            rt.frame(0.016);
+        }
+        assert!(rect(&rt, "apply-queued").is_some());
+        assert!(rect(&rt, "fill-form").is_none());
+        click(&mut rt, "cancel-queued");
+        assert!(!rt.state.apply_queued("g1"));
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -1194,15 +1444,87 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
-    /// "New chat" asks first: the conversation goes only once the person says so.
+    /// The list to apply to shows each job and where it goes, says when forms will be sent
+    /// automatically, and starts nothing by itself.
     #[test]
-    fn a_new_chat_asks_before_deleting_the_old_one() {
-        let (mut rt, root) = open("assistant-chat-draft");
-        let before = rt.state.chat_messages.len();
+    fn applying_from_the_chat_is_a_press_on_the_list() {
+        let (mut rt, root) = open_at("assistant-apply", (1000.0, 900.0));
+        assert!(rect(&rt, "apply-job-g1").is_some() && rect(&rt, "apply-job-m1").is_some());
+        assert_eq!(rt.state.running(), 0);
+        click(&mut rt, "apply-not-now");
+        for _ in 0..60 {
+            rt.frame(0.016);
+        }
+        assert!(rt.state.chat_apply.is_none() && rect(&rt, "chat-apply").is_none());
+        let _ = std::fs::remove_dir_all(root);
+
+        let (mut rt, root) = open_at("assistant-apply-started", (1000.0, 900.0));
+        assert!(rect(&rt, "apply-listed").is_none(), "pressed once");
+        // The job's own confirmation is where it goes on.
+        click(&mut rt, "chat-job-g1");
+        assert_eq!(rt.state.selected.as_deref(), Some("g1"));
+        assert!(rect(&rt, "confirm-fill").is_some());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// "New chat" keeps the old one in the sidebar, and deleting one asks first.
+    #[test]
+    fn chats_are_switched_and_deleted_from_the_sidebar() {
+        let (mut rt, root) = open_at("assistant-chat-draft", (820.0, 540.0));
+        let (first, said) = (rt.state.chat_id.clone(), rt.state.chat_messages.clone());
+        let draft = rt.state.chat_input.text.clone();
         click(&mut rt, "new-chat");
-        assert_eq!(rt.state.chat_messages.len(), before);
-        click(&mut rt, "confirm-new-chat-go");
-        assert!(rt.state.chat_messages.is_empty() && !rt.state.confirm_new_chat);
+        assert!(rt.state.chat_messages.is_empty() && rt.state.chat_input.text.is_empty());
+        settle(&mut rt);
+        // From another screen, a chat's row opens the Assistant on it.
+        click(&mut rt, "nav-Jobs");
+        click(&mut rt, &format!("chat-{first}"));
+        assert!(rt.state.screen == Screen::Assistant);
+        assert_eq!(rt.state.chat_messages, said);
+        assert_eq!(rt.state.chat_input.text, draft);
+
+        // While the assistant answers, the chat stays open.
+        rt.update(|s, _| s.chat_busy = true);
+        rt.frame(0.016);
+        click(&mut rt, "new-chat");
+        assert!(rt.state.chat_id == first);
+        settle(&mut rt);
+        assert!(rect(&rt, "delete-chat").is_none());
+        rt.update(|s, _| s.chat_busy = false);
+        rt.frame(0.016);
+
+        click(&mut rt, "delete-chat");
+        assert_eq!(rt.state.chat_messages, said, "not before they say so");
+        click(&mut rt, "confirm-delete-chat-go");
+        assert!(rt.state.chat_messages.is_empty() && rt.state.chats.is_empty());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// The latest ten chats show under the Assistant until all are asked for, and they fold away.
+    /// However many there are, the screens' names stay in the smallest window.
+    #[test]
+    fn the_sidebar_lists_the_latest_chats() {
+        let (mut rt, root) = open_at("assistant-chats-many", (820.0, 540.0));
+        let rows = |rt: &Runtime<State>| {
+            let s = &rt.state;
+            let shown = |id: &str| rect(rt, &format!("chat-{id}")).is_some();
+            s.chats.iter().filter(|c| shown(&c.id)).count()
+        };
+        let profile_shows = |rt: &Runtime<State>| {
+            let (item, foot) = (rect(rt, "nav-Profile"), rect(rt, "update-action"));
+            let (item, foot) = (item.unwrap(), foot.unwrap());
+            item[1] + item[3] <= foot[1] && foot[1] + foot[3] <= 540.0
+        };
+        assert_eq!(rows(&rt), CHATS_SHOWN);
+        assert!(profile_shows(&rt));
+        click(&mut rt, "all-chats");
+        assert_eq!(rows(&rt), rt.state.chats.len());
+        assert!(profile_shows(&rt));
+        click(&mut rt, "all-chats");
+        assert_eq!(rows(&rt), CHATS_SHOWN, "at once, not fading over the rest");
+        click(&mut rt, "fold-chats");
+        assert_eq!(rows(&rt), 0);
+        assert!(rect(&rt, "new-chat").is_some());
         let _ = std::fs::remove_dir_all(root);
     }
 

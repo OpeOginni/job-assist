@@ -75,15 +75,19 @@ try {
     session: { get: async ({ sessionID }) => sessions[sessionID] },
     tool: { hook: async (name, f) => (hooks[name] = f), transform: async (f) => f({ add: (t) => (tools[t.name] = t) }) },
   })
+  // Browse's answer to a session opening its tab, as the gate sees it.
+  const opens = (sessionID, answer) =>
+    hooks["execute.after"]({ tool: "browse_navigate", input: {}, sessionID, id: "open", status: "completed", result: { content: [{ type: "text", text: JSON.stringify(answer) }] } })
+  let sessionID = "live"
   const verdict = async (tool, input) => {
     try {
-      await hooks["execute.before"]({ tool: `browse_${tool}`, input: { ...input }, sessionID: "live", id: "call" })
+      await hooks["execute.before"]({ tool: `browse_${tool}`, input: { ...input }, sessionID, id: "call" })
       return true
     } catch (e) {
       return e.message
     }
   }
-  const sitePassword = async (input) => (await tools.site_password.execute(input, { sessionID: "live" })).content
+  const sitePassword = async (input) => (await tools.site_password.execute(input, { sessionID })).content
   const value = (selector) => browse("eval", { tab, selector, expression: "(el) => el.value" })
   const saved = (field = "password") => deadbolt(["read", `deadbolt://job-sites/${encodeURIComponent("Acme · 127.0.0.1")}/${field}`]).replace(/\n$/, "")
   const received = () => readFileSync(forms.log, "utf8").trim().split("\n").map((l) => JSON.parse(l))
@@ -110,6 +114,7 @@ try {
   const opened = browse("navigate", { url: `${forms.url}/account` })
   tab = opened.tab ?? opened.id
   assert.ok(tab !== undefined, `navigate gave no tab: ${JSON.stringify(opened)}`)
+  await opens(sessionID, { tab })
   await loaded("/account")
   assert.equal(await verdict("fill", { tab, selector: "#email", value: "amara.okafor@example.com" }), true)
   browse("fill", { tab, selector: "#email", value: "amara.okafor@example.com" })
@@ -145,6 +150,10 @@ try {
   browse("tabs", { action: "close", tab })
   const again = browse("navigate", { url: `${forms.url}/signin` })
   tab = again.tab ?? again.id
+  // Another fill: its own conversation and tab.
+  sessionID = "later"
+  sessions.later = sessions.live
+  await opens(sessionID, { tab })
   await loaded("/signin")
   browse("fill", { tab, selector: "#email", value: "amara.okafor@example.com" })
   deadbolt(["lock"])

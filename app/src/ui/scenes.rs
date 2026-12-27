@@ -575,10 +575,55 @@ pub const SCENES: &[Scene] = &[
             ),
         });
     }),
-    ("assistant-new-chat", |s| {
+    ("assistant-apply", |s| {
         with_chat(s);
         s.chat_busy = false;
-        s.confirm_new_chat = true;
+        s.chat_messages = vec![
+            ChatMessage::user("Apply to these two"),
+            ChatMessage::assistant("Check the list, then press the button to start."),
+        ];
+        s.chat_apply = Some(crate::chat::Proposal {
+            job_ids: vec!["g1".into(), "m1".into()],
+            started: false,
+        });
+    }),
+    ("assistant-apply-auto", |s| {
+        let scene = SCENES.iter().find(|(n, _)| *n == "assistant-apply");
+        scene.unwrap().1(s);
+        s.auto_submit = true;
+    }),
+    ("assistant-apply-started", |s| {
+        let scene = SCENES.iter().find(|(n, _)| *n == "assistant-apply");
+        scene.unwrap().1(s);
+        s.chat_apply.as_mut().unwrap().started = true;
+        s.per_job_mut("g1").pending_form = Some("https://acme.example/apply".into());
+    }),
+    ("assistant-chats", with_chats),
+    ("assistant-chats-folded", |s| {
+        with_chats(s);
+        s.chats_folded = true;
+    }),
+    ("assistant-chats-question", |s| {
+        with_chats(s);
+        s.chat_busy = true;
+        s.questions.push(chat_question(&[(
+            "Would you move for the right job, or only look near Lagos?",
+            &["Only near Lagos", "Anywhere in Nigeria", "Abroad too"],
+        )]));
+    }),
+    ("assistant-chats-many", |s| {
+        with_chats(s);
+        let last = s.chats[2].clone();
+        s.chats.extend((1..=20).map(|n| crate::chat::ChatEntry {
+            id: format!("older-{n}"),
+            title: format!("Older search {n}"),
+            updated: last.updated - n * 86_400_000,
+            session: None,
+        }));
+    }),
+    ("assistant-delete-chat", |s| {
+        with_chats(s);
+        s.confirm_delete_chat = true;
     }),
     ("applications-need-you", |s| {
         base(s);
@@ -586,6 +631,7 @@ pub const SCENES: &[Scene] = &[
         s.jobs[0].0.status = Status::Filled;
         s.jobs[1].0.status = Status::Ready;
         s.jobs[2].0.status = Status::Interview;
+        s.notify_application(&s.jobs[0].0.id.clone(), "Ready for review");
         s.screen = Screen::Applications;
     }),
     ("signed-out", |s| {
@@ -813,6 +859,20 @@ pub const SCENES: &[Scene] = &[
         with_documents(s, false);
         s.per_job_mut("g1").pending_form =
             Some("https://job-boards.greenhouse.io/example/jobs/123".into());
+    }),
+    ("confirm-fill-auto", |s| {
+        with_documents(s, false);
+        s.auto_submit = true;
+        s.per_job_mut("g1").pending_form =
+            Some("https://job-boards.greenhouse.io/example/jobs/123".into());
+    }),
+    ("apply-queued", |s| {
+        with_documents(s, false);
+        s.apply_queue.push_back(crate::apply::Queued {
+            job_id: "g1".into(),
+            url: None,
+            approval: None,
+        });
     }),
     ("apply-myself", |s| {
         with_documents(s, false);
@@ -1192,6 +1252,31 @@ fn with_chat(s: &mut State) {
     with_models(s);
 }
 
+/// The search chat, idle, with two older chats in the list.
+fn with_chats(s: &mut State) {
+    with_chat(s);
+    s.chat_busy = false;
+    let entry = |id: &str, title: &str, updated| crate::chat::ChatEntry {
+        id: id.into(),
+        title: title.into(),
+        updated,
+        session: None,
+    };
+    s.chats = vec![
+        entry(
+            &s.chat_id,
+            &crate::chat::title(&s.chat_messages),
+            1_797_800_000_000,
+        ),
+        entry(
+            "practice",
+            "Practise an interview with me",
+            1_797_500_000_000,
+        ),
+        entry("care", "Find care work in Leeds", 1_796_900_000_000),
+    ];
+}
+
 /// A chat where the person sent a certificate and the assistant made three documents, one of
 /// them already saved to Downloads.
 fn with_files(s: &mut State) {
@@ -1250,6 +1335,7 @@ fn with_application(s: &mut State, state: &str, left: bool) {
     } else {
         Status::Filled
     };
+    s.jobs[0].0.apply_session = "ses1".into();
     s.selected = Some("g1".into());
     let mut app: Application = serde_json::from_value(json!({
         "url": "https://moniepoint.com/careers/1/apply",
@@ -1376,6 +1462,8 @@ fn base(s: &mut State) {
     s.error = None;
     s.application = None;
     s.submit_for_me = false;
+    s.auto_submit = false;
+    s.apply_queue.clear();
     s.url = TextEdit::default();
     s.roles = TextEdit::new("Data Analyst, Reporting Analyst");
     s.locations = TextEdit::new("Remote, Lagos, London");

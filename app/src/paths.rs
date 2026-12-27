@@ -109,6 +109,12 @@ impl Paths {
         self.data.join(APP_FILES).join(name)
     }
 
+    /// The Assistant's saved chats, beside the logins: outside the data folder, because the agents
+    /// may read all of that one and a chat is for nobody but the person.
+    pub fn chats(&self) -> PathBuf {
+        self.logins.with_file_name("chats")
+    }
+
     pub fn job_dir(&self, id: &str) -> PathBuf {
         self.data.join("jobs").join(id)
     }

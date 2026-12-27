@@ -58,6 +58,11 @@ pub struct PerJob {
     /// Why filling or sending its form did not finish.
     pub apply_failed: Option<apply::Failed>,
     pub applying_manually: bool,
+    /// The step the assistant is on with its form, the hand-off call waiting for the person in
+    /// Chrome, and the approval to send the form that came with the fill.
+    pub applying: Option<apply::Step>,
+    pub handoff: Option<String>,
+    pub approval: Option<apply::Approval>,
     pub pending_form: Option<String>,
     /// Its cached logo, and the address last tried for one.
     pub logo: Option<Pixels>,
@@ -135,6 +140,8 @@ pub enum ProfileTab {
 pub struct State {
     /// Light, dark, or as the computer is set.
     pub theme: chat::Theme,
+    pub auto_submit: bool,
+    pub application_alerts: Vec<(String, String)>,
     /// The part of the Profile screen that is open.
     pub profile_tab: ProfileTab,
     /// The Profile list being added to, by its label, and what is typed for it.
@@ -154,8 +161,8 @@ pub struct State {
     pub open_asks: Vec<usize>,
     /// The text of a posting the assistant could not open, pasted by the person.
     pub posting_text: TextEdit,
-    /// "New chat" was pressed and waits for the person to confirm.
-    pub confirm_new_chat: bool,
+    /// "Delete this chat" was pressed and waits for the person to confirm.
+    pub confirm_delete_chat: bool,
     pub handle: Option<AppHandle<State>>,
     pub update: crate::updates::Status,
     pub paths: Paths,
@@ -240,6 +247,8 @@ pub struct State {
     /// The person's "Change something" text.
     pub direction: TextEdit,
     // ---- Applying (apply.rs) ----
+    /// Fills waiting for their turn, the next one first.
+    pub apply_queue: std::collections::VecDeque<apply::Queued>,
     /// The selected job's filled form as the agent recorded it, with its screenshot.
     pub application: Option<apply::Shown>,
     /// Counts every request to load it, so an older one finishing late is dropped.
@@ -247,7 +256,15 @@ pub struct State {
     /// The person picked "Submit it for me" on the review. Always starts false.
     pub submit_for_me: bool,
     // ---- Assistant chat (chat.rs) ----
-    /// The conversation, as `chat.json` holds it, and the assistant's session behind it.
+    /// The saved chats, the latest first. The sidebar lists them under the Assistant unless
+    /// `chats_folded`, the latest few unless `chats_all`.
+    pub chats: Vec<chat::ChatEntry>,
+    pub chats_folded: bool,
+    pub chats_all: bool,
+    /// What was being typed and attached in the chats that are not open, by chat id.
+    pub chat_drafts: HashMap<String, (TextEdit, Vec<String>)>,
+    /// The open chat: its id, the conversation, and the assistant's session behind it.
+    pub chat_id: String,
     pub chat_messages: Vec<chat::ChatMessage>,
     pub chat_session: Option<String>,
     /// What the person is typing to the assistant.
@@ -259,6 +276,8 @@ pub struct State {
     pub chat_steps: Vec<String>,
     /// The reply copied last.
     pub chat_copied: Option<usize>,
+    /// Jobs the assistant offers to apply to, until the next message.
+    pub chat_apply: Option<chat::Proposal>,
     /// The turn now running, or the last one.
     pub chat_turn: Option<chat::Turn>,
     /// Documents to send with the next message, by name.
@@ -352,6 +371,8 @@ impl State {
             handle,
             update: crate::updates::Status::Idle,
             theme: chat::saved_theme(&paths),
+            auto_submit: chat::saved_auto_submit(&paths),
+            application_alerts: Vec::new(),
             profile_tab: ProfileTab::default(),
             tag_adding: None,
             tag_text: TextEdit::default(),
@@ -362,7 +383,7 @@ impl State {
             job_menu: false,
             open_asks: Vec::new(),
             posting_text: TextEdit::default(),
-            confirm_new_chat: false,
+            confirm_delete_chat: false,
             server: None,
             phase: Phase::Starting,
             connected: Vec::new(),
@@ -414,9 +435,15 @@ impl State {
             preview_error: None,
             showing_letter: false,
             direction: TextEdit::default(),
+            apply_queue: Default::default(),
             application: None,
             application_gen: 0,
             submit_for_me: false,
+            chats: Vec::new(),
+            chats_folded: false,
+            chats_all: false,
+            chat_drafts: HashMap::new(),
+            chat_id: String::new(),
             chat_messages: Vec::new(),
             chat_session: None,
             chat_input: TextEdit::default(),
@@ -424,6 +451,7 @@ impl State {
             chat_progress: String::new(),
             chat_steps: Vec::new(),
             chat_copied: None,
+            chat_apply: None,
             chat_turn: None,
             chat_files: Vec::new(),
             documents: files::list(&paths),
@@ -459,9 +487,7 @@ impl State {
             login_note: None,
             paths,
         };
-        let chat = chat::load(&s.paths);
-        s.chat_messages = chat.messages;
-        s.chat_session = chat.session_id;
+        s.open_chats();
         s.saved = s.profile_texts();
         s.check_companies();
         logo::sync(&mut s);
@@ -515,6 +541,13 @@ impl State {
         self.screen = Screen::Jobs;
     }
 
+    pub fn notify_application(&mut self, id: &str, message: &str) {
+        self.application_alerts.retain(|(job, _)| job != id);
+        if self.jobs.iter().any(|(job, _)| job.id == id) {
+            self.application_alerts.push((id.into(), message.into()));
+        }
+    }
+
     pub fn open_job(&mut self, job_id: &str) {
         self.select(Some(job_id.to_owned()));
         self.screen = Screen::Jobs;
@@ -523,6 +556,8 @@ impl State {
     /// Every change of the selected job goes through here: what belonged to the job left behind
     /// is cleared, and the new job's documents are laid out when it has them.
     pub fn select(&mut self, id: Option<String>) {
+        self.application_alerts
+            .retain(|(job, _)| Some(job) != id.as_ref());
         if self.selected != id {
             self.showing_letter = false;
             self.direction = TextEdit::default();
@@ -546,28 +581,45 @@ impl State {
         }
     }
 
-    /// Whether a task is waiting for the person to answer one of its questions.
+    /// Whether a task is waiting for the person: to answer one of its questions, or in Chrome.
     pub fn waiting(&self, run: &Run) -> bool {
+        self.asking(run) || self.in_chrome(run)
+    }
+
+    fn asking(&self, run: &Run) -> bool {
         !run.session.is_empty() && self.questions.iter().any(|q| q.session == run.session)
+    }
+
+    /// Whether a task handed its browser tab to the person and waits for them.
+    pub fn in_chrome(&self, run: &Run) -> bool {
+        !run.session.is_empty()
+            && self.per_job.values().any(|p| {
+                p.handoff.is_some() && p.run.as_ref().is_some_and(|r| r.session == run.session)
+            })
     }
 
     /// What a task is doing, in words: waiting for an answer while one of its questions is open.
     pub fn status_of(&self, run: &Run) -> String {
-        if self.waiting(run) {
+        if self.asking(run) {
             WAITING.to_owned()
+        } else if self.in_chrome(run) && run.status != apply::HANDING_OVER {
+            apply::IN_CHROME.to_owned()
         } else {
             run.status.clone()
         }
     }
 
-    /// Whether an application is waiting for the person: a question to answer, or a filled form
-    /// to review.
+    /// Waiting for an answer, destination confirmation or review.
     pub fn needs_person(&self, job: &Job) -> bool {
-        job.status == Status::Filled && self.run_for(&job.id).is_none()
-            || self.questions.iter().any(|q| {
-                self.job_for_session(&q.session)
-                    .is_some_and(|j| j.id == job.id)
-            })
+        if let Some(run) = self.run_for(&job.id) {
+            return self.waiting(run);
+        }
+        !self.apply_queued(&job.id)
+            && (job.status == Status::Filled
+                || self
+                    .per_job
+                    .get(&job.id)
+                    .is_some_and(|p| p.pending_form.is_some() || p.apply_failed.is_some()))
     }
 
     pub fn selected_job(&self) -> Option<&(Job, Option<Score>)> {
@@ -625,17 +677,23 @@ impl State {
         }
     }
 
-    /// The question asked in the chat itself, not about one job.
+    /// The question asked in the open chat itself, not about one job or in another chat.
     pub fn chat_question(&self) -> Option<&Question> {
-        self.questions
-            .iter()
-            .find(|q| self.job_for_session(&q.session).is_none())
+        self.questions.iter().find(|q| {
+            self.job_for_session(&q.session).is_none()
+                && !self
+                    .chats
+                    .iter()
+                    .any(|c| c.id != self.chat_id && c.session.as_ref() == Some(&q.session))
+        })
     }
 
     /// The jobs as the folder holds them, and the search run again over them, so a renamed or
     /// deleted job never leaves a result behind.
     pub(crate) fn reload_jobs(&mut self) {
         self.jobs = self.paths.load_jobs();
+        self.application_alerts
+            .retain(|(id, _)| self.jobs.iter().any(|(job, _)| &job.id == id));
         self.answers = self.paths.load_answers();
         if !self.search_query.text.trim().is_empty() {
             self.search_hits = self.paths.search(&self.search_query.text);
@@ -763,6 +821,13 @@ impl State {
                     self.chat_progress = describe_tool(name).to_owned();
                     return true;
                 }
+                let (session, call) = (
+                    data["sessionID"].as_str().unwrap_or_default(),
+                    data["id"].as_str().unwrap_or_default(),
+                );
+                if apply::on_tool(self, session, call, Some(name)) && name == apply::HANDOFF_TOOL {
+                    return true;
+                }
                 let Some(job) = self.per_job.values_mut().find(|p| {
                     p.run
                         .as_ref()
@@ -777,6 +842,12 @@ impl State {
                 }
                 true
             }
+            "session.tool.success" | "session.tool.failed" => apply::on_tool(
+                self,
+                data["sessionID"].as_str().unwrap_or_default(),
+                data["id"].as_str().unwrap_or_default(),
+                None,
+            ),
             "form.created" => self.add_question(&data["form"]),
             "form.replied" | "form.cancelled" | "form.deleted" => {
                 let before = self.questions.len();
@@ -834,6 +905,12 @@ impl State {
             fields,
             at: 0,
         });
+        // An application that waits for an answer lets the next one start.
+        if let Some(job) = self.job_id_for_session(session).cloned()
+            && self.apply_running(&job)
+        {
+            apply::advance(self);
+        }
         true
     }
 }
@@ -1403,6 +1480,7 @@ pub fn delete_job(s: &mut State, job_id: &str) {
         .into_iter()
         .filter(|id| !id.is_empty())
         .collect();
+    apply::withdraw(s, job_id);
     if let Some(run) = s.per_job.remove(job_id).and_then(|job| job.run)
         && !run.session.is_empty()
         && !sessions.contains(&run.session)
@@ -1417,6 +1495,7 @@ pub fn delete_job(s: &mut State, job_id: &str) {
         let next = s.jobs.first().map(|(job, _)| job.id.clone());
         s.select(next);
     }
+    apply::advance(s);
     let (client, handle, paths, id) = (
         s.client(),
         s.handle.clone(),
@@ -1575,6 +1654,7 @@ impl State {
         if !self.questions.iter().any(|q| q.form == question.form) {
             self.questions
                 .insert(at.min(self.questions.len()), question);
+            apply::advance(self);
         }
     }
 }
@@ -2437,6 +2517,7 @@ pub fn toggle_pin(s: &mut State, job_id: &str) {
 /// The person says where an application stands. Kept in the job's history.
 pub fn set_status(s: &mut State, job_id: &str, status: Status) {
     s.apps_menu = None;
+    apply::withdraw(s, job_id);
     let words = Status::HAND
         .iter()
         .find(|(st, _)| *st == status)

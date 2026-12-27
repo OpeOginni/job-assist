@@ -191,6 +191,8 @@ pub fn start(s: &mut State, job_id: &str, direction: Option<String>) {
         s.error = Some(format!("Your change could not be saved: {e}"));
         return;
     }
+    // A fill waiting for its turn was started with the documents as they were.
+    crate::apply::withdraw(s, job_id);
     let job = s.per_job_mut(job_id);
     job.prepare_failed = None;
     job.run = Some(Run::new("Starting"));
@@ -1146,6 +1148,7 @@ pub fn save_line(s: &mut State) {
         }
     };
     edit.problems.clear();
+    crate::apply::withdraw(s, &job_id);
     s.per_job_mut(&job_id).run = Some(Run::new(SAVING_LINE));
     let (dir, profile) = (s.paths.job_dir(&job_id), s.paths.load_profile());
     let work = move || {

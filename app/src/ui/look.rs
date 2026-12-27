@@ -1477,6 +1477,22 @@ pub fn rail_icon_button(i: &'static Icon, label: impl Into<String>, t: &Look) ->
         .child(glyph(i, ICON_SMALL, c.ink_2))
 }
 
+/// A small icon button at the end of a [`rail_item`], with a tooltip from `label`. Its fill differs
+/// from the item's own, raised or at rest.
+pub fn rail_item_button(i: &'static Icon, label: &str, raised: bool, t: &Look) -> El {
+    let c = &t.c;
+    let b = rail_icon_button(i, label, t)
+        .size(CHIP_H, CHIP_H)
+        .radius(radius::CONTROL - 2.0)
+        .help(label)
+        .help_side(rune::Side::Right);
+    match (raised, t.dark) {
+        (true, true) => b.fill(c.well_hover).hover_fill(c.well_press),
+        (true, false) => b.fill(c.well).hover_fill(c.well_hover),
+        (false, _) => b,
+    }
+}
+
 /// How an [`icon_button`] reads.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum IconKind {

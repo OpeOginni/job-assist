@@ -1,11 +1,12 @@
 //! The Assistant chat: the person writes in plain words, `ja-chat` answers and picks one action
-//! (search, check links, prepare, update the profile, or nothing), and the app runs it. The
-//! conversation is a plain file, `chat.json`, in the data folder.
+//! (search, check links, prepare, update the profile, or nothing), and the app runs it. Each
+//! conversation is a file of its own in [`Paths::chats`], out of the agents' reach.
 
 use rune::{AppHandle, TextEdit};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::apply;
 use crate::files;
 use crate::find::{self, SearchQuery};
 use crate::opencode::{Client, ModelRef, Stop};
@@ -64,24 +65,139 @@ impl ChatMessage {
     }
 }
 
-/// `chat.json`: the conversation and the assistant's session behind it.
+/// `<chat id>.json`: a conversation and the assistant's session behind it.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(default)]
 pub struct ChatFile {
     pub session_id: Option<String>,
     pub messages: Vec<ChatMessage>,
+    /// When the last message was added, in milliseconds since 1970.
+    pub updated: u64,
 }
 
-fn chat_path(paths: &Paths) -> std::path::PathBuf {
-    paths.app_file("chat.json")
+/// A saved chat, as the sidebar lists it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChatEntry {
+    pub id: String,
+    pub title: String,
+    pub updated: u64,
+    pub session: Option<String>,
 }
 
-pub fn load(paths: &Paths) -> ChatFile {
-    read_json(&chat_path(paths)).unwrap_or_default()
+impl ChatEntry {
+    fn new(id: &str, chat: &ChatFile) -> Self {
+        ChatEntry {
+            id: id.to_owned(),
+            title: title(&chat.messages),
+            updated: chat.updated,
+            session: chat.session_id.clone(),
+        }
+    }
 }
 
-pub fn save(paths: &Paths, chat: &ChatFile) -> Result<(), String> {
-    write_json(&chat_path(paths), chat)
+/// What a chat is called: how the person's first message starts, or the document they sent.
+pub fn title(messages: &[ChatMessage]) -> String {
+    messages
+        .iter()
+        .filter(|m| m.role == "user")
+        .find_map(|m| {
+            let line = m.text.lines().map(str::trim).find(|l| !l.is_empty());
+            line.or(m.files.first().map(String::as_str))
+        })
+        .map_or_else(|| "New chat".into(), |t| t.chars().take(80).collect())
+}
+
+fn new_id() -> String {
+    uuid::Uuid::new_v4().simple().to_string()
+}
+
+fn now() -> u64 {
+    millis(std::time::SystemTime::now())
+}
+
+fn millis(at: std::time::SystemTime) -> u64 {
+    at.duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+/// The day a chat was last added to, as the app's other dates read.
+pub fn day(updated: u64) -> String {
+    chrono::DateTime::from_timestamp_millis(updated as i64)
+        .map(|at| at.with_timezone(&chrono::Local).format("%Y-%m-%d"))
+        .map_or_else(String::new, |d| crate::ui::look::short_date(&d.to_string()))
+}
+
+fn chat_path(paths: &Paths, id: &str) -> std::path::PathBuf {
+    paths.chats().join(format!("{id}.json"))
+}
+
+pub fn load(paths: &Paths, id: &str) -> Result<ChatFile, String> {
+    read_json(&chat_path(paths, id))
+}
+
+pub fn save(paths: &Paths, id: &str, chat: &ChatFile) -> Result<(), String> {
+    write_json(&chat_path(paths, id), chat)
+}
+
+/// The id of the one chat there was before there could be several.
+const FIRST_CHAT: &str = "first";
+
+/// Moves the one `chat.json` of older versions out of the data folder, where the agents read, to
+/// the other chats. It is deleted only once its copy is written; one that can't be read moves as
+/// it is.
+fn move_old_chat(paths: &Paths) -> Result<(), String> {
+    let old = paths.app_file("chat.json");
+    if !old.is_file() {
+        return Ok(());
+    }
+    let bytes = std::fs::read(&old).map_err(|e| e.to_string())?;
+    match serde_json::from_slice::<ChatFile>(&bytes) {
+        Ok(mut chat) => {
+            // An older app may have written a different conversation since the first import.
+            let first = load(paths, FIRST_CHAT).ok();
+            if !first
+                .is_some_and(|c| c.session_id == chat.session_id && c.messages == chat.messages)
+            {
+                let changed = std::fs::metadata(&old).and_then(|m| m.modified());
+                chat.updated = changed.map_or_else(|_| now(), millis);
+                let id = if chat_path(paths, FIRST_CHAT).exists() {
+                    chat.session_id = None;
+                    new_id()
+                } else {
+                    FIRST_CHAT.into()
+                };
+                save(paths, &id, &chat)?;
+            }
+        }
+        Err(e) => {
+            eprintln!("The old chat could not be read: {e}");
+            std::fs::create_dir_all(paths.chats()).map_err(|e| e.to_string())?;
+            store::replace_file(&paths.chats().join("chat.json.unreadable"), &bytes)?;
+        }
+    }
+    std::fs::remove_file(&old).map_err(|e| e.to_string())
+}
+
+/// The saved chats, the latest first.
+fn list(paths: &Paths) -> Vec<ChatEntry> {
+    let mut chats: Vec<ChatEntry> = std::fs::read_dir(paths.chats())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|f| {
+            let name = f.file_name().into_string().ok()?;
+            let id = name.strip_suffix(".json")?;
+            match load(paths, id) {
+                Ok(chat) => Some(ChatEntry::new(id, &chat)),
+                Err(e) => {
+                    eprintln!("A saved chat could not be read: {e}");
+                    None
+                }
+            }
+        })
+        .collect();
+    chats.sort_by_key(|c| std::cmp::Reverse(c.updated));
+    chats
 }
 
 /// `settings.json`: the model the person picked in the composer. Settings written before there
@@ -94,6 +210,7 @@ struct Settings {
     /// Models picked before, the latest first.
     recent: Vec<SavedModel>,
     theme: Theme,
+    auto_submit: bool,
 }
 
 /// Light, dark, or as the computer is set.
@@ -124,6 +241,32 @@ pub fn saved_theme(paths: &Paths) -> Theme {
         .unwrap_or_default()
 }
 
+pub fn saved_auto_submit(paths: &Paths) -> bool {
+    read_json::<Settings>(&paths.app_file("settings.json")).is_ok_and(|s| s.auto_submit)
+}
+
+impl State {
+    pub fn set_auto_submit(&mut self, enabled: bool) {
+        if !enabled {
+            self.auto_submit = false;
+            self.cancel_auto_submit();
+        }
+        let file = self.paths.app_file("settings.json");
+        let settings = Settings {
+            auto_submit: enabled,
+            ..read_json(&file).unwrap_or_default()
+        };
+        match write_json(&file, &settings) {
+            Ok(()) => self.auto_submit = enabled,
+            Err(e) => {
+                self.error = Some(format!(
+                    "Couldn't save your submission setting. Check it before restarting the app. {e}"
+                ))
+            }
+        }
+    }
+}
+
 /// The person picked light, dark or the computer's setting: shown at once, and kept.
 pub fn set_theme(s: &mut State, theme: Theme) {
     s.theme = theme;
@@ -133,6 +276,7 @@ pub fn set_theme(s: &mut State, theme: Theme) {
     let file = s.paths.app_file("settings.json");
     let settings = Settings {
         theme,
+        auto_submit: s.auto_submit,
         ..read_json(&file).unwrap_or_default()
     };
     if let Err(e) = write_json(&file, &settings) {
@@ -223,6 +367,7 @@ pub fn set_model(s: &mut State, model: &ModelRef) {
             })
             .collect(),
         theme: s.theme,
+        auto_submit: s.auto_submit,
     };
     if let Err(e) = write_json(&s.paths.app_file("settings.json"), &settings) {
         eprintln!("Could not save the model: {e}");
@@ -316,8 +461,22 @@ pub enum Action {
         direction: Option<String>,
     },
     UpdateProfile(Change),
+    /// Jobs to offer to apply to. Only the person's press on that list starts anything.
+    Apply(Vec<String>),
     None,
 }
+
+/// The jobs the assistant offers to apply to, under the newest message. Never saved: another
+/// message, another chat or a restart takes it away.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Proposal {
+    pub job_ids: Vec<String>,
+    /// The person pressed the button for this list.
+    pub started: bool,
+}
+
+/// How many jobs one proposal holds.
+const MAX_APPLY: usize = 10;
 
 fn strings(v: &Value) -> Vec<String> {
     v.as_array()
@@ -457,6 +616,18 @@ impl Action {
                 None => Action::None,
             },
             "update_profile" => Action::UpdateProfile(Change::from_value(a)),
+            "apply" => {
+                let mut ids: Vec<String> = Vec::new();
+                for id in strings(&a["job_ids"]) {
+                    if !ids.contains(&id) {
+                        ids.push(id);
+                    }
+                }
+                match ids.is_empty() {
+                    true => Action::None,
+                    false => Action::Apply(ids),
+                }
+            }
             _ => Action::None,
         }
     }
@@ -486,8 +657,8 @@ pub fn parse_action(file: Option<&str>, fallback: &str) -> (String, Action) {
     }
 }
 
-/// The saved jobs, small, for `ja-chat` to read.
-fn write_context(paths: &Paths) -> Result<(), String> {
+/// The saved jobs, small, for `ja-chat` to read, and what the person turned down in this chat.
+fn write_context(paths: &Paths, chat: &str) -> Result<(), String> {
     let jobs: Vec<Value> = paths
         .load_jobs()
         .into_iter()
@@ -504,6 +675,7 @@ fn write_context(paths: &Paths) -> Result<(), String> {
                 "score": ok.map(|s| s.score),
                 "band": ok.map(|s| s.band()),
                 "summary": ok.map(|s| s.summary.clone()),
+                "prepared": prepare::has_documents(&paths.job_dir(&job.id)),
             })
         })
         .collect();
@@ -514,7 +686,8 @@ fn write_context(paths: &Paths) -> Result<(), String> {
     // Without Deadbolt (Windows, for now) there are no saved job site logins to sign in with.
     let site_accounts = crate::logins::Logins::new(paths).is_some();
     // Suggestions they turned down, so the assistant does not bring them up again.
-    let declined: Vec<Value> = load(paths)
+    let declined: Vec<Value> = load(paths, chat)
+        .unwrap_or_default()
         .messages
         .iter()
         .filter_map(|m| m.profile.as_ref())
@@ -535,41 +708,161 @@ fn write_context(paths: &Paths) -> Result<(), String> {
     )
 }
 
+/// Points messages at a job's new name. Whether any named it.
+fn rename_job(messages: &mut [ChatMessage], old: &str, new: &str) -> bool {
+    let mut changed = false;
+    for id in messages
+        .iter_mut()
+        .flat_map(|m| m.job_ids.iter_mut())
+        .filter(|id| *id == old)
+    {
+        *id = new.to_owned();
+        changed = true;
+    }
+    changed
+}
+
 impl State {
-    fn chat_file(&self) -> ChatFile {
-        ChatFile {
-            session_id: self.chat_session.clone(),
-            messages: self.chat_messages.clone(),
+    /// Reads the saved chats when the app opens, and opens the latest.
+    pub(crate) fn open_chats(&mut self) {
+        if let Err(e) = move_old_chat(&self.paths) {
+            eprintln!("The old chat could not be moved: {e}");
+        }
+        self.chats = list(&self.paths);
+        let latest = self.chats.first().map(|c| c.id.clone());
+        match latest.and_then(|id| Some((load(&self.paths, &id).ok()?, id))) {
+            Some((chat, id)) => show(self, id, chat),
+            None => show(self, new_id(), ChatFile::default()),
         }
     }
 
+    /// Writes the open chat and lists it. `updated` is when its last message came.
+    fn store_chat(&mut self, updated: u64) -> Result<(), String> {
+        let chat = ChatFile {
+            session_id: self.chat_session.clone(),
+            messages: self.chat_messages.clone(),
+            updated,
+        };
+        self.chats.retain(|c| c.id != self.chat_id);
+        self.chats.insert(0, ChatEntry::new(&self.chat_id, &chat));
+        self.chats.sort_by_key(|c| std::cmp::Reverse(c.updated));
+        save(&self.paths, &self.chat_id, &chat)
+    }
+
+    /// When the open chat's last message came.
+    fn chat_updated(&self) -> u64 {
+        let entry = self.chats.iter().find(|c| c.id == self.chat_id);
+        entry.map_or_else(now, |c| c.updated)
+    }
+
     fn save_chat(&mut self) {
-        if let Err(e) = save(&self.paths, &self.chat_file()) {
+        if let Err(e) = self.store_chat(self.chat_updated()) {
             eprintln!("Could not save the chat: {e}");
         }
     }
 
     fn chat_say(&mut self, message: ChatMessage) {
         self.chat_messages.push(message);
-        self.save_chat();
+        // Always after the others, so this chat is the latest also when the clock went back.
+        let last = self.chats.first().map_or(0, |c| c.updated);
+        if let Err(e) = self.store_chat(now().max(last + 1)) {
+            eprintln!("Could not save the chat: {e}");
+        }
     }
 
-    /// A job's folder was renamed: the chat points at its new name.
+    /// A job's folder was renamed: every chat points at its new name.
     pub(crate) fn chat_renamed(&mut self, old: &str, new: &str) {
-        let mut changed = false;
-        for id in self
-            .chat_messages
-            .iter_mut()
-            .flat_map(|m| m.job_ids.iter_mut())
-            .filter(|id| *id == old)
-        {
-            *id = new.to_owned();
-            changed = true;
-        }
-        if changed {
+        if rename_job(&mut self.chat_messages, old, new) {
             self.save_chat();
         }
+        let offered = self.chat_apply.iter_mut().flat_map(|p| &mut p.job_ids);
+        for id in offered.filter(|id| *id == old) {
+            *id = new.to_owned();
+        }
+        for entry in self.chats.iter().filter(|c| c.id != self.chat_id) {
+            let renamed = load(&self.paths, &entry.id).and_then(|mut chat| {
+                match rename_job(&mut chat.messages, old, new) {
+                    true => save(&self.paths, &entry.id, &chat),
+                    false => Ok(()),
+                }
+            });
+            if let Err(e) = renamed {
+                eprintln!("A saved chat could not follow a renamed job: {e}");
+            }
+        }
     }
+}
+
+/// Whether another chat can be opened now. A turn writes to the open chat and to files all chats
+/// share, and documents being read go with its next message. Work on applications does not matter.
+pub fn can_switch(s: &State) -> bool {
+    !s.chat_busy && files::attaching(s).is_empty()
+}
+
+/// Puts a chat on screen, with what was being typed and attached in it.
+fn show(s: &mut State, id: String, chat: ChatFile) {
+    (s.chat_input, s.chat_files) = s.chat_drafts.remove(&id).unwrap_or_default();
+    s.chat_id = id;
+    s.chat_messages = chat.messages;
+    s.chat_session = chat.session_id;
+    s.chat_apply = None;
+    s.chat_copied = None;
+    s.files_note = None;
+    s.doc_preview = None;
+    s.confirm_delete_chat = false;
+}
+
+/// Saves the open chat and puts its draft aside. False, with the chat still open, when it could
+/// not be saved.
+fn leave(s: &mut State) -> bool {
+    if !s.chat_messages.is_empty()
+        && let Err(e) = s.store_chat(s.chat_updated())
+    {
+        s.error = Some(format!(
+            "This chat could not be saved, so it stays open. {e}"
+        ));
+        return false;
+    }
+    let draft = (
+        std::mem::take(&mut s.chat_input),
+        std::mem::take(&mut s.chat_files),
+    );
+    if !draft.0.text.trim().is_empty() || !draft.1.is_empty() {
+        s.chat_drafts.insert(s.chat_id.clone(), draft);
+    }
+    true
+}
+
+/// The person picked another chat.
+pub fn open_chat(s: &mut State, id: &str) {
+    if !can_switch(s) {
+        return;
+    }
+    if id == s.chat_id {
+        return;
+    }
+    match load(&s.paths, id) {
+        Ok(chat) => {
+            if leave(s) {
+                show(s, id.to_owned(), chat);
+            }
+        }
+        Err(e) => s.error = Some(format!("That chat could not be opened. {e}")),
+    }
+}
+
+/// "New chat": an empty one, or the one started before that holds only a draft. The open chat
+/// stays in the list.
+pub fn new_chat(s: &mut State) {
+    if !can_switch(s) || s.chat_messages.is_empty() || !leave(s) {
+        return;
+    }
+    let started = s
+        .chat_drafts
+        .keys()
+        .find(|id| !s.chats.iter().any(|c| c.id == **id))
+        .cloned();
+    show(s, started.unwrap_or_else(new_id), ChatFile::default());
 }
 
 /// A turn of the chat: what stops it, and the thread it runs on.
@@ -595,6 +888,7 @@ pub fn send(s: &mut State, text: String) {
         return;
     }
     stop(s);
+    s.chat_apply = None;
     s.chat_input = TextEdit::default();
     s.files_note = None;
     let attached = std::mem::take(&mut s.chat_files);
@@ -612,16 +906,16 @@ pub fn send(s: &mut State, text: String) {
     s.chat_busy = true;
     s.chat_progress = "Thinking…".into();
     s.chat_stream.clear();
-    let (paths, session) = (s.paths.clone(), s.chat_session.clone());
+    let (paths, session, chat) = (s.paths.clone(), s.chat_session.clone(), s.chat_id.clone());
     let last = s.chat_turn.take();
     let stop = Stop::default();
     let client = client.stoppable(&stop);
     let thread = std::thread::spawn(move || {
-        // A stopped turn ends first: both use the same conversation and the same files.
+        // A stopped turn ends first, also one from another chat: they use the same files.
         if let Some(last) = last {
             let _ = last.thread.join();
         }
-        if let Err(e) = write_context(&paths) {
+        if let Err(e) = write_context(&paths, &chat) {
             eprintln!("Could not write chat-context.json: {e}");
         }
         let before = files::snapshot(&paths);
@@ -1001,7 +1295,122 @@ fn act(
             change_profile(s, &change);
             finish(s);
         }),
+        Action::Apply(job_ids) => tell(handle, client, move |s| {
+            propose_apply(s, job_ids);
+            finish(s);
+        }),
         Action::None => tell(handle, client, finish),
+    }
+}
+
+/// Offers to apply to the jobs the assistant listed, and says which can't be applied to and why.
+/// Starts nothing.
+fn propose_apply(s: &mut State, listed: Vec<String>) {
+    let jobs = s.paths.load_jobs();
+    let (mut job_ids, mut notes) = (Vec::new(), Vec::new());
+    for id in listed {
+        let Some((job, _)) = jobs.iter().find(|(job, _)| job.id == id) else {
+            notes.push("One of those jobs is not in your list any more.".to_owned());
+            continue;
+        };
+        let name = match (job.title.as_str(), job.company.as_str()) {
+            ("", _) => job.url.clone(),
+            (title, "") => title.to_owned(),
+            (title, company) => format!("{title} at {company}"),
+        };
+        if apply::already_sent(&s.paths, &id) {
+            notes.push(format!("{name}: you already applied."));
+        } else if !prepare::has_documents(&s.paths.job_dir(&id)) {
+            notes.push(format!("{name}: prepare your CV and cover letter first."));
+        } else if !apply::can_fill(s, job) || waits(s, &id) {
+            notes.push(format!("{name}: already under way. Open it to carry on."));
+        } else if job_ids.len() == MAX_APPLY {
+            notes.push(format!(
+                "{name}: left out. {MAX_APPLY} at a time is the most."
+            ));
+        } else {
+            job_ids.push(id);
+        }
+    }
+    s.reload_jobs();
+    if !notes.is_empty() {
+        s.chat_say(ChatMessage {
+            notes,
+            ..ChatMessage::assistant(match job_ids.is_empty() {
+                true => "There is nothing here I can apply to now.",
+                false => "I left some out.",
+            })
+        });
+    }
+    s.chat_apply = (!job_ids.is_empty()).then_some(Proposal {
+        job_ids,
+        started: false,
+    });
+}
+
+/// Whether the job's application form waits for the person already: its site to confirm, or the
+/// filled form to review.
+fn waits(s: &State, job_id: &str) -> bool {
+    let confirm = s
+        .per_job
+        .get(job_id)
+        .is_some_and(|p| p.pending_form.is_some());
+    confirm
+        || s.jobs
+            .iter()
+            .any(|(job, _)| job.id == job_id && job.status == Status::Filled)
+}
+
+/// The person pressed the button under a list of jobs, as it read then: `job_ids`, and whether it
+/// said the app will send the forms. Finds each job's form; every job still asks for its own site
+/// to be confirmed before anything is filled.
+pub fn apply_to_listed(s: &mut State, job_ids: &[String], auto_submit: bool) {
+    let same = s.auto_submit == auto_submit;
+    let Some(offer) = s.chat_apply.as_mut() else {
+        return;
+    };
+    if offer.started || offer.job_ids != job_ids || !same {
+        return;
+    }
+    offer.started = true;
+    let mut problems: Vec<String> = Vec::new();
+    s.error = None;
+    for id in job_ids {
+        // Its site is waiting to be confirmed, or its form to be reviewed: starting over loses that.
+        if !waits(s, id) {
+            apply::start_fill(s, id);
+        }
+        if let Some(e) = s.error.take()
+            && !problems.contains(&e)
+        {
+            problems.push(e);
+        }
+    }
+    if !problems.is_empty() {
+        s.error = Some(problems.join(" "));
+        // Nothing began, so the list can be tried again.
+        if !job_ids.iter().any(|id| s.run_for(id).is_some()) {
+            s.chat_apply.iter_mut().for_each(|p| p.started = false);
+        }
+    }
+}
+
+/// Where an application would go, as far as is known before its form is looked for.
+pub fn destination(job: &store::Job) -> String {
+    let address = match job.apply_url.trim() {
+        "" => &job.url,
+        url => url,
+    };
+    let host = url::Url::parse(address).ok().and_then(|u| {
+        u.host_str()
+            .map(|h| h.trim_start_matches("www.").to_owned())
+    });
+    match host {
+        Some(host) if find::needs_source(address) => {
+            format!("The employer's own site, to be found from {host}")
+        }
+        Some(host) => host,
+        None => "No link to a form".into(),
     }
 }
 
@@ -1215,22 +1624,37 @@ fn settle(s: &mut State, message: usize, change: &Change, state: CardState) -> b
     }
 }
 
-/// "New chat": forgets the conversation and deletes its session.
-pub fn clear(s: &mut State) {
-    s.confirm_new_chat = false;
-    stop(s);
+/// Deletes the open chat with its session, and opens the latest one left.
+pub fn delete_chat(s: &mut State) {
+    s.confirm_delete_chat = false;
+    if !can_switch(s) {
+        return;
+    }
+    let path = chat_path(&s.paths, &s.chat_id);
+    if let Err(e) = std::fs::remove_file(&path)
+        && path.exists()
+    {
+        s.error = Some(format!("The chat could not be deleted. {e}"));
+        return;
+    }
     if let (Some(session), Some(client)) = (s.chat_session.take(), s.client()) {
         std::thread::spawn(move || {
             let _ = client.interrupt(&session);
             let _ = client.delete_session(&session);
         });
     }
-    s.chat_session = None;
-    s.chat_messages.clear();
-    s.chat_input = TextEdit::default();
-    s.chat_files.clear();
-    let _ = std::fs::remove_file(chat_path(&s.paths));
     let _ = std::fs::remove_file(s.paths.app_file("chat-action.json"));
+    s.chats.retain(|c| c.id != s.chat_id);
+    while let Some(id) = s.chats.first().map(|c| c.id.clone()) {
+        match load(&s.paths, &id) {
+            Ok(chat) => return show(s, id, chat),
+            Err(e) => {
+                eprintln!("A saved chat could not be read: {e}");
+                s.chats.remove(0);
+            }
+        }
+    }
+    show(s, new_id(), ChatFile::default());
 }
 
 /// Where the Jobs bar sends what was typed.
@@ -1539,8 +1963,8 @@ mod tests {
     #[test]
     fn chat_file_round_trip() {
         let paths = temp_paths();
-        assert_eq!(load(&paths), ChatFile::default());
         let chat = ChatFile {
+            updated: 5,
             session_id: Some("ses_1".into()),
             messages: vec![
                 ChatMessage::user("Find jobs"),
@@ -1551,19 +1975,149 @@ mod tests {
                 },
             ],
         };
-        save(&paths, &chat).unwrap();
-        assert_eq!(load(&paths), chat);
+        save(&paths, "a", &chat).unwrap();
+        assert_eq!(load(&paths, "a").unwrap(), chat);
 
         let mut s = State::open(paths.clone(), None);
-        s.chat_session = chat.session_id.clone();
-        s.chat_messages = chat.messages.clone();
-        std::fs::write(paths.app_file("chat-action.json"), "{}").unwrap();
-        clear(&mut s);
-        assert!(s.chat_messages.is_empty() && s.chat_session.is_none());
-        assert!(
-            !paths.app_file("chat.json").exists() && !paths.app_file("chat-action.json").exists()
+        assert_eq!(
+            (&s.chat_session, &s.chat_messages),
+            (&chat.session_id, &chat.messages)
         );
-        assert_eq!(load(&paths), ChatFile::default());
+        std::fs::write(paths.app_file("chat-action.json"), "{}").unwrap();
+        delete_chat(&mut s);
+        assert!(s.chat_messages.is_empty() && s.chat_session.is_none() && s.chats.is_empty());
+        assert!(!chat_path(&paths, "a").exists() && !paths.app_file("chat-action.json").exists());
+    }
+
+    /// The chat from before there were several is kept, and leaves the folder the agents read.
+    #[test]
+    fn the_old_chat_is_kept_out_of_the_agents_reach() {
+        let paths = temp_paths();
+        let old = paths.app_file("chat.json");
+        let text = r#"{"session_id":"ses_old","messages":[{"role":"user","text":"Find jobs"}]}"#;
+        std::fs::write(&old, text).unwrap();
+        for _ in 0..2 {
+            let s = State::open(paths.clone(), None);
+            assert_eq!(s.chat_session.as_deref(), Some("ses_old"));
+            assert_eq!(s.chat_messages, [ChatMessage::user("Find jobs")]);
+            assert_eq!((s.chats.len(), s.chats[0].title.as_str()), (1, "Find jobs"));
+            assert!(s.chats[0].updated > 0);
+            assert!(!old.exists());
+        }
+        assert!(!paths.chats().starts_with(&paths.data));
+        // One that can't be read is moved as it is, not lost.
+        std::fs::write(&old, "{half").unwrap();
+        assert_eq!(State::open(paths.clone(), None).chats.len(), 1);
+        let kept = std::fs::read_to_string(paths.chats().join("chat.json.unreadable")).unwrap();
+        assert!(kept == "{half" && !old.exists());
+        std::fs::write(&old, text.replace("Find jobs", "Different chat")).unwrap();
+        assert_eq!(State::open(paths, None).chats.len(), 2);
+    }
+
+    /// Each chat keeps its own messages, session, draft and documents, also after a restart.
+    #[test]
+    fn chats_are_kept_apart() {
+        let paths = temp_paths();
+        let mut s = State::open(paths.clone(), None);
+        s.chat_session = Some("ses_a".into());
+        s.chat_say(ChatMessage::user("First"));
+        let a = s.chat_id.clone();
+        s.chat_input = TextEdit::new("draft a");
+        s.chat_files = vec!["A.pdf".into()];
+        s.chat_copied = Some(0);
+
+        new_chat(&mut s);
+        assert!(s.chat_messages.is_empty() && s.chat_session.is_none());
+        assert!(s.chat_input.text.is_empty() && s.chat_files.is_empty());
+        assert_eq!((s.chats.len(), s.chat_copied), (1, None));
+        // A chat with only a draft is not listed; "New chat" goes back to it.
+        s.chat_input = TextEdit::new("draft b");
+        let b = s.chat_id.clone();
+        open_chat(&mut s, &a);
+        assert_eq!(s.chat_messages[0].text, "First");
+        assert_eq!(s.chat_session.as_deref(), Some("ses_a"));
+        assert_eq!((s.chat_input.text.as_str(), s.chats.len()), ("draft a", 1));
+        assert_eq!(s.chat_files, ["A.pdf"]);
+        new_chat(&mut s);
+        assert_eq!((&s.chat_id, s.chat_input.text.as_str()), (&b, "draft b"));
+
+        s.chat_session = Some("ses_b".into());
+        s.chat_say(ChatMessage::user("Second"));
+        assert_eq!(load(&paths, &a).unwrap().messages.len(), 1);
+        // A late question from another chat does not take this one's composer.
+        let question = |session: &str| state::Question {
+            session: session.into(),
+            form: session.into(),
+            fields: Vec::new(),
+            at: 0,
+        };
+        s.questions = vec![question("ses_a")];
+        assert!(s.chat_question().is_none());
+        s.questions.push(question("ses_b"));
+        assert_eq!(s.chat_question().unwrap().session, "ses_b");
+
+        let mut s = State::open(paths.clone(), None);
+        assert_eq!((&s.chat_id, s.chats.len()), (&b, 2), "the latest is open");
+        delete_chat(&mut s);
+        assert_eq!((&s.chat_id, s.chats.len()), (&a, 1));
+        assert!(chat_path(&paths, &a).exists() && !chat_path(&paths, &b).exists());
+    }
+
+    /// Opening another chat waits for this one's turn and documents, not for applications.
+    #[test]
+    fn only_the_chats_own_work_holds_it_open() {
+        let mut s = State::open(temp_paths(), None);
+        s.phase = state::Phase::Ready;
+        s.connected = vec!["openai".into()];
+        s.chat_say(ChatMessage::user("First"));
+        let a = s.chat_id.clone();
+        s.per_job_mut("job").run = Some(state::Run::new("Filling the form"));
+        assert!(ready(&s));
+        new_chat(&mut s);
+        s.chat_say(ChatMessage::user("Second"));
+        let b = s.chat_id.clone();
+        assert_ne!(a, b);
+
+        s.chat_busy = true;
+        open_chat(&mut s, &a);
+        new_chat(&mut s);
+        delete_chat(&mut s);
+        s.chat_busy = false;
+        s.files_reading = vec!["CV.pdf".into()];
+        open_chat(&mut s, &a);
+        assert_eq!((&s.chat_id, s.chats.len()), (&b, 2));
+        s.files_reading.clear();
+        open_chat(&mut s, &a);
+        assert_eq!(s.chat_id, a);
+    }
+
+    /// What was turned down in one chat is not told to another, and a renamed job is followed in
+    /// all of them.
+    #[test]
+    fn closed_chats_stay_private_and_follow_renamed_jobs() {
+        let mut s = State::open(temp_paths(), None);
+        s.chat_say(ChatMessage {
+            job_ids: vec!["old".into()],
+            profile: Some(Card {
+                change: Change::from_value(&json!({ "add_companies": ["Monzo"] })),
+                state: CardState::Declined,
+                ..Card::default()
+            }),
+            ..ChatMessage::assistant("Here")
+        });
+        let a = s.chat_id.clone();
+        new_chat(&mut s);
+        s.chat_say(ChatMessage::user("Second"));
+        let declined = |s: &State| {
+            write_context(&s.paths, &s.chat_id).unwrap();
+            let v: Value = read_json(&s.paths.app_file("chat-context.json")).unwrap();
+            v["declined"].as_array().unwrap().len()
+        };
+        assert_eq!(declined(&s), 0);
+        s.chat_renamed("old", "new");
+        open_chat(&mut s, &a);
+        assert_eq!(s.chat_messages[0].job_ids, ["new"]);
+        assert_eq!(declined(&s), 1);
     }
 
     #[test]
@@ -1608,7 +2162,7 @@ mod tests {
         assert_eq!(s.screen, state::Screen::Assistant);
         assert!(s.url.text.is_empty());
         assert_eq!(s.chat_input.text, "Find remote roles in London");
-        assert!(s.chat_messages.is_empty() && !paths.app_file("chat.json").exists());
+        assert!(s.chat_messages.is_empty() && s.chats.is_empty() && list(&paths).is_empty());
 
         // Busy, with a draft in the composer: the words stay in the bar.
         s.phase = state::Phase::Ready;
@@ -1887,12 +2441,12 @@ mod tests {
         undo_change(&mut s, 0);
         assert!(s.paths.load_profile().companies.is_empty());
         assert_eq!(
-            load(&s.paths).messages,
+            load(&s.paths, &s.chat_id).unwrap().messages,
             s.chat_messages,
-            "kept in chat.json"
+            "kept in the chat's file"
         );
         // What they left unticked is turned down as much as a whole card is.
-        write_context(&s.paths).unwrap();
+        write_context(&s.paths, &s.chat_id).unwrap();
         let context: Value = read_json(&s.paths.app_file("chat-context.json")).unwrap();
         assert_eq!(
             context["declined"],
@@ -1901,7 +2455,7 @@ mod tests {
 
         s.chat_messages[0].profile.as_mut().unwrap().state = CardState::Asked;
         decline_suggested(&mut s, 0);
-        write_context(&s.paths).unwrap();
+        write_context(&s.paths, &s.chat_id).unwrap();
         let context: Value = read_json(&s.paths.app_file("chat-context.json")).unwrap();
         assert_eq!(
             context["declined"][0],
@@ -1999,6 +2553,77 @@ mod tests {
         );
     }
 
+    /// The assistant only lists jobs to apply to: the person's press on that very list starts
+    /// them, and another message or chat takes the list away.
+    #[test]
+    fn applying_from_the_chat_waits_for_the_person() {
+        let (_, action) = parse_action(
+            Some(
+                r#"{"reply":"Press the button.","action":{"kind":"apply","job_ids":["a","b","a","bare","sent","gone"]}}"#,
+            ),
+            "",
+        );
+        let Action::Apply(ids) = action else {
+            panic!("{action:?}")
+        };
+        assert_eq!(ids, ["a", "b", "bare", "sent", "gone"]);
+        let none = r#"{"reply":"x","action":{"kind":"apply","job_ids":[]}}"#;
+        assert_eq!(parse_action(Some(none), "").1, Action::None);
+
+        let paths = temp_paths();
+        for id in ["a", "b", "bare", "sent"] {
+            let job = store::Job {
+                id: id.into(),
+                company: "Acme".into(),
+                url: "https://www.acme.example/jobs/1".into(),
+                status: match id {
+                    "sent" => Status::Applied,
+                    _ => Status::Ready,
+                },
+                ..store::Job::default()
+            };
+            paths.save_job(&job).unwrap();
+            if id != "bare" {
+                for file in ["cv.json", "letter.json", "cv.pdf", "letter.pdf"] {
+                    std::fs::write(paths.job_dir(id).join(file), "{}").unwrap();
+                }
+            }
+        }
+        let mut s = State::open(paths, None);
+        let offer = |s: &mut State| {
+            propose_apply(s, ids.clone());
+            assert_eq!(s.chat_apply.as_ref().unwrap().job_ids, ["a", "b"]);
+        };
+        offer(&mut s);
+        assert_eq!(s.chat_messages.last().unwrap().notes.len(), 3);
+        assert!(s.running() == 0 && s.error.is_none(), "nothing starts");
+        assert_eq!(destination(&s.jobs[0].0), "acme.example");
+
+        // Not for another list, nor when the button said something else about sending.
+        let listed = ["a".to_owned(), "b".to_owned()];
+        apply_to_listed(&mut s, &listed[..1], false);
+        apply_to_listed(&mut s, &listed, true);
+        assert!(s.error.is_none() && !s.chat_apply.as_ref().unwrap().started);
+        // The press reaches applying, which has no engine here: said once, and it can be tried again.
+        apply_to_listed(&mut s, &listed, false);
+        assert_eq!(s.error.take(), Some(state::not_ready(&s)));
+        assert!(!s.chat_apply.as_ref().unwrap().started);
+        // A site already waiting to be confirmed is left for the person.
+        for id in &listed {
+            s.per_job_mut(id).pending_form = Some("https://acme.example/form".into());
+        }
+        apply_to_listed(&mut s, &listed, false);
+        assert!(s.error.is_none() && s.chat_apply.as_ref().unwrap().started);
+        assert!(listed.iter().all(|id| s.per_job[id].pending_form.is_some()));
+        s.per_job.clear();
+
+        send(&mut s, "Another thing".into());
+        assert!(s.chat_apply.is_none(), "a new message");
+        offer(&mut s);
+        new_chat(&mut s);
+        assert!(s.chat_apply.is_none(), "another chat");
+    }
+
     /// What the person asked for is done at once, and shown under the reply.
     #[test]
     fn an_asked_for_change_shows_under_the_reply() {
@@ -2042,7 +2667,7 @@ mod real_chat {
             paths.data.join("profile.json"),
         )
         .unwrap();
-        write_context(&paths).unwrap();
+        write_context(&paths, "").unwrap();
 
         let server = crate::opencode::start(&paths).unwrap();
         let client = server.client.clone();
@@ -2133,7 +2758,7 @@ mod real_chat {
         let mut s = State::open(paths.clone(), None);
         let mut session = None;
         let mut ask = |text: &str| {
-            write_context(&paths).unwrap();
+            write_context(&paths, "").unwrap();
             let a = converse(&client, &model, &paths, session.clone(), text, |_| {}).unwrap();
             println!(
                 "\n> {text}\n{}\naction {:?}\nsuggest {:?}\nremember {:?}",

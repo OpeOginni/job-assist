@@ -3,7 +3,7 @@
 // page script against small fake pages described in the file named by FAKE_BROWSE_PAGES.
 //
 // Pages: { "<tab>": { url, text, elements: { "<ref>": { tag, text, attrs, form, anchor: { href }, control: <element> } }, ids: { "<id>": text } } }
-// `control` is the element a label clicks.
+// `control` is the element a label clicks. `holds`: a plain box around a submit button.
 
 import { appendFileSync, readFileSync } from "node:fs"
 
@@ -52,7 +52,9 @@ const node = (spec, parent) => {
     isContentEditable: false,
     form: spec.form ? form(spec) : null,
     getAttribute: (name) => (name in attrs ? attrs[name] : null),
+    querySelector: () => (spec.holds ? {} : null),
     closest: (selector) => {
+      if (spec.holds) return null
       if (selector === "form") return spec.form ? form(spec) : null
       if (selector === "a[href]") return spec.tag === "a" && "href" in attrs ? n : parent ?? null
       return n

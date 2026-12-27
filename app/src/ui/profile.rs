@@ -433,6 +433,17 @@ fn settings(s: &State, t: &Look) -> El {
                 .on_press(move |s: &mut State| chat::set_theme(s, theme))
         }),
     );
+    let submission = look::segmented("Application submission", t).children(
+        [
+            (false, "Notify me to submit"),
+            (true, "Submit automatically"),
+        ]
+        .map(|(auto, label)| {
+            look::segment(label, s.auto_submit == auto, t)
+                .key(format!("auto-submit-{auto}"))
+                .on_press(move |s: &mut State| s.set_auto_submit(auto))
+        }),
+    );
     let folder = row().child(
         look::secondary("Open my folder", On::Sheet)
             .icon(&icons::FOLDER_OPEN)
@@ -445,6 +456,20 @@ fn settings(s: &State, t: &Look) -> El {
         .py(space::XS)
         .gap(0.0)
         .child(line("Appearance", "", row().child(look_like), t))
+        .child(look::rule(t))
+        .child(line(
+            "Applications",
+            "",
+            col().gap(space::S).child(row().child(submission)).child(look::hint(
+                if s.auto_submit {
+                    "When you start an application, the assistant can send it without another review. It pauses if it needs your help."
+                } else {
+                    "You'll get an alert in the app when the form is ready for review."
+                },
+                t,
+            )),
+            t,
+        ))
         .child(look::rule(t))
         .child(line("App updates", &about, row().child(update), t))
         .child(look::rule(t))
@@ -1299,6 +1324,31 @@ mod tests {
         for _ in 0..3 {
             rt.frame(0.016);
         }
+    }
+
+    #[test]
+    fn submission_is_opt_in_and_survives_reopening() {
+        let (mut rt, root) = open("profile-accounts");
+        assert!(!rt.state.auto_submit);
+        click(&mut rt, "auto-submit-true");
+        assert!(rt.state.auto_submit);
+        chat::set_theme(&mut rt.state, chat::Theme::Dark);
+        assert!(State::open(rt.state.paths.clone(), None).auto_submit);
+        click(&mut rt, "auto-submit-false");
+        assert!(!State::open(rt.state.paths.clone(), None).auto_submit);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn application_alert_opens_the_right_job() {
+        let (mut rt, root) = open("applications-need-you");
+        let id = rt.state.jobs[0].0.id.clone();
+        rt.state.notify_application(&id, "Needs verification");
+        assert_eq!(rt.state.application_alerts.len(), 1);
+        click(&mut rt, "view-application-alert");
+        assert_eq!(rt.state.selected.as_ref(), Some(&id));
+        assert!(rt.state.application_alerts.is_empty());
+        let _ = std::fs::remove_dir_all(root);
     }
 
     /// A login's "More" opens its menu; Escape closes it.

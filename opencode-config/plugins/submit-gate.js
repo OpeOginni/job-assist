@@ -10,7 +10,12 @@
 //   jobID          the job folder, jobs/<jobID>/. A session without it gets no browser at all.
 //   applyUrl       the only address the agent may open. Browser actions stay in tabs on its host.
 //   submitAllowed  true once the person chose "Submit it for me". Before that, anything that can send a form is
-//                  refused. After it, one submit click goes through and nothing can change the filled values.
+//                  refused, and so is a button that might: Next, Continue, Apply, a submit button without words. The
+//                  person clicks those. After it, one click on a clear submit button goes through and nothing can
+//                  change the filled values.
+//
+// An applying session works in one tab: the first it opens, always a new one. The tab is kept in the plugin's storage, so
+// a restart of the app does not lose it. No other tab can be read, filled or sent.
 //
 // In an applying session the agent may write one file: jobs/<jobID>/application.json. Every other session writes only
 // the files the app reads back from its `kind` (WRITES), and a session of no such kind writes nothing.
@@ -36,20 +41,37 @@ const HANDOFF = "Call handoff so the person can do this step in the tab themselv
 
 // Any of the words, each whole, in any language: \b knows only ASCII letters, so it would never find the end of "złóż".
 const anyWord = (words) => new RegExp(`(?<![\\p{L}\\p{N}_])(?:${words.join("|")})(?![\\p{L}\\p{N}_])`, "iu")
-// Labels that mean "send it". Checked on whatever is clicked, whether or not it is a form button.
-const SEND = anyWord([
-  "submit", "send", "finish", "finali[sz]e", "complete", "confirm", "place order", "pay",
-  "absenden", "abschicken", "senden", "einreichen", "übermitteln", "bestätigen", "abschließen", "bezahlen", // de
-  "envoyer", "soumettre", "transmettre", "valider", "terminer", "finaliser", "confirmer", "payer", // fr
-  "enviar", "finalizar", "terminar", "completar", "confirmar", "pagar", "submeter", "concluir", // es, pt
-  "invia", "inviare", "inoltra", "conferma", "confermare", "completa", "termina", "concludi", "paga", // it
-  "verzenden", "verzend", "versturen", "verstuur", "indienen", "insturen", "bevestigen", "bevestig", "afronden", "voltooien", "betalen", // nl
-  "wyślij", "prześlij", "zatwierdź", "potwierdź", "zakończ", "zapłać", "złóż", // pl
-  "skicka", "bekräfta", "slutför", "betala", // sv
-  "indsend", "bekræft", "afslut", "fuldfør", "betal", // da (and nb: send, betal)
+// Words that say "send it" outright.
+const SUBMIT_WORDS = [
+  "submit", "send",
+  "absenden", "abschicken", "senden", "einreichen", "übermitteln", // de
+  "envoyer", "soumettre", "transmettre", // fr
+  "enviar", "submeter", // es, pt
+  "invia", "inviare", "inoltra", // it
+  "verzenden", "verzend", "versturen", "verstuur", "indienen", "insturen", // nl
+  "wyślij", "prześlij", "złóż", // pl
+  "skicka", // sv
+  "indsend", // da (and nb: send)
+  "gönder\\p{L}*", // tr
+]
+// Words that may send it, or only end or confirm a part of it.
+const CLOSING_WORDS = [
+  "finish", "finali[sz]e", "complete", "confirm", "place order", "pay",
+  "bestätigen", "abschließen", "bezahlen", // de
+  "valider", "terminer", "finaliser", "confirmer", "payer", // fr
+  "finalizar", "terminar", "completar", "confirmar", "pagar", "concluir", // es, pt
+  "conferma", "confermare", "completa", "termina", "concludi", "paga", // it
+  "bevestigen", "bevestig", "afronden", "voltooien", "betalen", // nl
+  "zatwierdź", "potwierdź", "zakończ", "zapłać", // pl
+  "bekräfta", "slutför", "betala", // sv
+  "bekræft", "afslut", "fuldfør", "betal", // da, nb
   "bekreft", "fullfør", "avslutt", // nb
-  "gönder\\p{L}*", "onayla", "tamamla", "bitir", "öde", // tr
-])
+  "onayla", "tamamla", "bitir", "öde", // tr
+]
+const SUBMIT = anyWord(SUBMIT_WORDS)
+const CLOSING = anyWord(CLOSING_WORDS)
+// Labels that mean "send it". Checked on whatever is clicked, whether or not it is a form button.
+const SEND = anyWord([...SUBMIT_WORDS, ...CLOSING_WORDS])
 // "Apply" sends only when it sits on a form.
 const APPLY = anyWord([
   "apply", "application",
@@ -65,7 +87,35 @@ const APPLY = anyWord([
   "søknad", // nb
   "başvur\\p{L}*", // tr
 ])
-// Labels that move through a form. A submit button with one of these labels may be clicked (multi-step forms).
+// "Apply" as something to do, not the noun: "Apply now" sends an application, "View application" does not.
+const APPLY_NOW = anyWord(["apply", "bewerben", "postuler", "candidater", "postular", "postularme", "postúlate", "aplicar", "candidatar", "candidatar-se", "candidate-se", "candidati", "candidarsi", "solliciteren", "solliciteer", "aplikuj", "ansök", "ansøg", "søk", "başvur"])
+// Labels that go on to a next step. One of these may as well send the form on its last step.
+const ONWARD_WORDS = [
+  "next", "continue", "proceed", "review", "done", "skip",
+  "weiter", "fortfahren", "überprüfen", // de
+  "suivant", "continuer", "poursuivre", "vérifier", // fr
+  "siguiente", "continuar", "seguinte", "próximo", "avançar", "revisar", // es, pt
+  "avanti", "continua", "prosegui", // it
+  "volgende", "doorgaan", "verder", "controleren", // nl
+  "dalej", "kontynuuj", "sprawdź", // pl
+  "nästa", "fortsätt", "granska", // sv
+  "næste", "fortsæt", "neste", "fortsett", // da, nb
+  "sonraki", "ileri", "devam", // tr
+]
+const ONWARD = anyWord(ONWARD_WORDS)
+// The arrows of a date picker.
+const CALENDAR = /^(go to )?(the )?(next|previous) (month|year|decade|week)$/i
+// A submit button with one of these labels goes back or changes a repeated block: HTML makes any plain button in a form one.
+const HARMLESS = /^(back|previous|add|remove|delete|edit)\b/i
+// Words that make a submit button something other than sending this application, or leave it unclear.
+const UNCLEAR = anyWord([
+  ...ONWARD_WORDS, "back", "previous", "save", "draft", "withdraw", "cancel", "delete", "remove", "discard", "preview", "view", "edit", "later",
+  "subscribe", "newsletter", "alerts?", "feedback", "message", "code", "filters?", "coupon", "discount", "search", "linkedin", "indeed", "google",
+])
+// A check that a person is there, by its label or the address of the frame it is in. It is never the agent's to answer.
+const CHALLENGE = /captcha|\bnot a robot\b|\b(i am|i'm|i’m|you are|you're|you’re) (a )?human\b/i
+const CHALLENGE_FRAME = /^https?:\/\/([^/?#]*\.)?(hcaptcha\.com|recaptcha\.net|challenges\.cloudflare\.com|arkoselabs\.com|funcaptcha\.com|captcha-delivery\.com)([:/?#]|$)|^https?:\/\/[^/?#]*\/recaptcha\//i
+// Labels that move through results. A submit button with one of these labels may be clicked while looking for jobs.
 const MOVE = /^(next|continue|back|previous|add\b|upload\b|attach\b|remove\b|delete\b|edit\b|skip\b|save (and|&) (continue|next))/i
 // Labels of the button that sends a sign-in or new-account form. On a form with a password field it signs in, it does
 // not apply, so it may be clicked before the person approves sending the application.
@@ -78,7 +128,10 @@ const CLICK_KEYS = new Set(["tab", "ref", "selector", "timeout"])
 // Runs in the page (Browse's isolated world) on the target element, or on the focused one when there is no target.
 const INSPECT = `(el) => {
   el = el || document.activeElement || document.body
-  let c = el.closest('button,input,textarea,select,a,summary,label,[role=button],[role=link],[role=option],[role=menuitem],[role=tab],[role=checkbox],[role=radio],[role=combobox]') || el
+  const control = el.closest('button,input,textarea,select,a,summary,label,[role=button],[role=link],[role=option],[role=menuitem],[role=tab],[role=checkbox],[role=radio],[role=combobox]')
+  let c = control || el
+  // A box around a submit button: a click on its middle may land on the button.
+  const holdsSubmit = !control && !!el.querySelector('button:not([type=button]):not([type=reset]),input[type=submit],input[type=image]')
   // A label clicks its control: check the control, under the label's words too.
   const label = c.tagName === 'LABEL' && c.control ? c : null
   if (label) c = label.control
@@ -92,14 +145,15 @@ const INSPECT = `(el) => {
   // Where a link leads, resolved against the page.
   const a = c.closest('a[href]') || el.closest('a[href]')
   const href = a ? a.href : ''
-  const submitControl = (tag === 'button' && (type === 'submit' || (!type && !!c.form))) || (tag === 'input' && (type === 'submit' || type === 'image'))
+  const submitControl = (tag === 'button' && (type === 'submit' || (!['button','reset'].includes(type) && !!c.form))) || (tag === 'input' && (type === 'submit' || type === 'image'))
   const textEntry = tag === 'textarea' || el.isContentEditable || (tag === 'input' && !['submit','image','button','reset','checkbox','radio','file','hidden','range','color'].includes(type))
   const form = c.form || c.closest('form')
   // A sign-in or new-account form: a password field, and no file to attach (that would be an application).
   const authForm = !!(form && form.querySelector('input[type=password]') && !form.querySelector('input[type=file]'))
   // The element named itself, not the control it sits in or labels: what site_password types into.
   const ownPassword = el.tagName === 'INPUT' && (el.getAttribute('type') || '').toLowerCase() === 'password'
-  return { tag, type, text, labels, href, submitControl, textEntry, inForm: !!form, authForm, ownPassword, url: location.href }
+  const role = (c.getAttribute('role') || '').toLowerCase(), popup = (c.getAttribute('aria-haspopup') || '').toLowerCase()
+  return { tag, type, role, popup, text, labels, href, holdsSubmit, submitControl, textEntry, inForm: !!form, authForm, ownPassword, url: location.href }
 }`
 
 // The page's visible text, without blank lines, cut where only a very long page goes on.
@@ -199,6 +253,41 @@ const isSend = (el) => {
 }
 // The button of a sign-in or new-account form: a password field in its form, and words that only sign in.
 const signsIn = (el) => el.authForm === true && AUTH.test(el.text) && !names(el).some((l) => SEND.test(l) || APPLY.test(l))
+
+// A field or a choice in one: its words are the form's question, not what a click does.
+const isTextField = (el) => el.textEntry === true && ["input", "textarea"].includes(el.tag)
+const isChoice = (el) =>
+  (el.tag === "input" && ["checkbox", "radio", "file"].includes(el.type)) || ["select", "option"].includes(el.tag) ||
+  ["option", "checkbox", "radio", "combobox"].includes(el.role) || el.popup === "listbox"
+// Whether a click while filling might send the application. A control that leaves it open counts: the person clicks it.
+const couldSend = (el) => {
+  if (isTextField(el)) return false
+  const words = names(el)
+  const says = (pattern) => words.some((l) => pattern.test(l))
+  if (el.holdsSubmit || says(SEND)) return true
+  if (isChoice(el)) return el.submitControl
+  if (says(APPLY)) return true
+  if (says(ONWARD)) return el.submitControl || !words.every((l) => CALENDAR.test(l))
+  if (el.submitControl) return !HARMLESS.test(el.text)
+  // A button without words, such as an arrow, says nothing about what it does.
+  return el.text === "" && (el.tag === "button" || el.role === "button")
+}
+// A link that leaves the page it is on.
+const leaves = (el) => {
+  if (!el.href || /^javascript:/i.test(el.href)) return false
+  return el.href.split("#")[0] !== String(el.url).split("#")[0]
+}
+// The button that sends the application, beyond doubt: the only thing the person's approval lets through.
+const isFinalSubmit = (el) => {
+  const button = el.tag === "button" || (el.tag === "input" && ["submit", "image", "button"].includes(el.type)) || el.role === "button" || el.tag === "a"
+  if (!button || isChoice(el) || leaves(el) || signsIn(el)) return false
+  const words = names(el)
+  const says = (pattern) => words.some((l) => pattern.test(l))
+  if (says(UNCLEAR)) return false
+  return says(SUBMIT) || ((el.submitControl || el.inForm) && (says(APPLY_NOW) || (says(CLOSING) && says(APPLY))))
+}
+const isChallenge = (el) => names(el).some((l) => CHALLENGE.test(l)) || CHALLENGE_FRAME.test(el.url ?? "")
+const NO_CHALLENGES = `This checks that a person is there: never click or fill it. ${HANDOFF}`
 const isPassword = (el) => el?.tag === "input" && el.type === "password"
 const NO_PASSWORDS = "Fill password fields with site_password, which saves the password for the person."
 
@@ -214,7 +303,13 @@ const sameUrl = (a, b) => {
 const jobIdOk = (id) => typeof id === "string" && id !== "" && !id.startsWith(".") && !/[\/\\:\0]/.test(id)
 
 // Tools that write files, and where each names its file.
-const EDITS = { edit: "filePath", write: "filePath", multiedit: "filePath" }
+const EDITS = new Set(["edit", "write", "multiedit"])
+// The file such a call names: `path` in this OpenCode, `filePath` in others. Null when it names none, or two, as the
+// gate could then check one and the tool write the other.
+const editPath = (input) => {
+  const named = [input.path, input.filePath].filter((p) => p !== undefined)
+  return named.length > 0 && named.every((p) => typeof p === "string" && p !== "" && p === named[0]) ? named[0] : null
+}
 const PATCHES = new Set(["patch", "apply_patch"])
 
 // Whether a patch adds or updates files `allowed` says yes to, and does nothing else. GPT models write files only this
@@ -238,6 +333,28 @@ const inside = (dir, file) => {
   const rel = relative(dir, file)
   return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel)
 }
+
+// Tools that read files, and whether each stays in the data folder. OpenCode refuses files outside it on its own, but
+// not when a folder above is a git repository: it then takes in all of that one, with the saved chats, the logins' key
+// and whatever else the person keeps there.
+const READS = new Set(["read", "grep", "glob", "list"])
+const readsInside = (root, input) =>
+  [input.path, input.filePath].every((path) => {
+    if (path === undefined || path === null || path === "") return true
+    if (typeof path !== "string" || path.includes("\0") || path.trim().startsWith("~")) return false
+    let real = root
+    try {
+      real = realpathSync(root)
+    } catch {}
+    const target = resolve(root, path)
+    if (![root, real].some((dir) => target === resolve(dir) || inside(dir, target))) return false
+    try {
+      const file = realpathSync(target)
+      return file === real || inside(real, file)
+    } catch (error) {
+      return error.code === "ENOENT"
+    }
+  })
 
 // What each kind of session (its metadata's `kind`) writes, by the names the app reads back; <job> is its job folder. A
 // session of any other kind writes nothing, so a page that talks one into it cannot rewrite the CV, the answers or a job.
@@ -326,11 +443,26 @@ export default {
 
     // Sessions whose approved submit click was let through. An approval allows one.
     const used = new Set()
+    // Of those, the ones that also accepted the dialog asking whether to send it. One each.
+    const accepted = new Set()
     // Screenshot calls whose image goes to a file in the job folder once Browse returns it.
     const shots = new Map()
 
     // The tabs each looking session opened, by the ids Browse returned.
     const opened = new Map()
+    // The one tab each applying session opened, by the id Browse returned. Kept in storage too: the review may come after
+    // the app was closed and opened again.
+    const bound = new Map()
+    const applyTab = async (sessionID) => {
+      if (!bound.has(sessionID)) {
+        const kept = await ctx.storage?.get(`tab:${sessionID}`).catch(() => undefined)
+        // The browser may have given the id to another application's tab since.
+        const owner = typeof kept === "string" ? await ctx.storage.get(`owner:${kept}`).catch(() => undefined) : undefined
+        if (owner === sessionID && !bound.has(sessionID)) bound.set(sessionID, kept)
+      }
+      return bound.get(sessionID)
+    }
+    const OTHER_TAB = "This is not the tab you opened for this application. Work only in that one."
     // The addresses each session's web searches answered with: a looking session may open these too.
     const searched = new Map()
     const wasSearched = (sessionID, url) => {
@@ -353,17 +485,13 @@ export default {
     }
 
     // The tabs a session sees in the tab list: the ones it may use. A looking session's own tabs on job pages, an
-    // applying session's tabs on the application's site. The person's other tabs and other sessions' stay out of it.
-    const listable = (meta, sessionID) => {
+    // applying session's one tab. The person's other tabs and other sessions' stay out of it.
+    const listable = async (meta, sessionID) => {
       const mine = (t) => opened.get(sessionID)?.has(String(t?.tab)) ?? false
       if (meta?.jobID === undefined && meta?.kind === "find" && Array.isArray(meta.hosts)) return (t) => mine(t) && (t.url === "about:blank" || jobPage(t.url))
-      let site
-      try {
-        site = new URL(meta?.applyUrl)
-      } catch {
-        return () => false
-      }
-      return (t) => (t?.url === "about:blank" && mine(t)) || onHosts(t?.url, [siteOf(site.hostname)], site.protocol === "https:")
+      if (typeof meta?.applyUrl !== "string") return () => false
+      const own = await applyTab(sessionID)
+      return (t) => own !== undefined && String(t?.tab) === own
     }
 
     // Looking at job sites: reading and clicking through results, starting on the session's hosts.
@@ -444,38 +572,49 @@ export default {
         return "The browser is only available in an application session started by the app."
       }
       const approved = meta.submitAllowed === true
-      if (!approved) used.delete(call.sessionID)
+      if (!approved) {
+        used.delete(call.sessionID)
+        accepted.delete(call.sessionID)
+      }
       const root = session?.location?.directory
       const jobDir = root ? resolve(root, "jobs", jobID) : null
-      // A tab on the application's host, or a blank one the agent opened. Any other tab is the person's own.
-      const ours = async (tab) => {
-        const url = await tabUrl(tab)
+      const own = await applyTab(call.sessionID)
+      // The session's tab, while it is blank or on the application's host.
+      const onSite = async () => {
+        const url = await tabUrl(own)
         return url === "about:blank" || (url !== null && onHosts(url, [siteOf(site.hostname)], site.protocol === "https:"))
       }
-      const notOurs = `This tab is not on the application's site (${siteOf(site.hostname)}). Use the tab you opened for it, or call handoff if the form moved to another site.`
+      const notOurs = `This tab is not on the application's site (${siteOf(site.hostname)}). Call handoff if the form moved to another site.`
       // A hand-off gives the tab to the person, wherever it is. `navigate` to an address without a tab opens a new one.
       const anyTab = ["status", "tabs", "handoff"].includes(tool) || (tool === "navigate" && input.tab === undefined && (input.action ?? "goto") === "goto")
-      if (!anyTab && !(await ours(input.tab))) return notOurs
+      if (!anyTab) {
+        if (own === undefined) return "Open the application's address in a new tab first: navigate to it without a tab."
+        if (String(input.tab) !== own) return OTHER_TAB
+        if (!(await onSite())) return notOurs
+      }
+      const opensTab = (tool === "navigate" && input.tab === undefined) || (tool === "tabs" && input.action === "new")
+      if (opensTab && !approved) {
+        if (own !== undefined) return `The application already has its tab (${own}). Stay in it. ${HANDOFF}`
+        // An id could name a tab that is already open.
+        if (input.id !== undefined) return "Open the tab without an id."
+        // Browse closes idle tabs, and this one waits for the person's review.
+        input.keepOpen = true
+      }
 
       switch (tool) {
         case "status":
         case "snapshot":
         case "wait_for":
         case "scroll":
-        case "handoff":
           return true
+        case "handoff":
+          return own === undefined || String(input.tab) === own || OTHER_TAB
         case "tabs": {
           if (input.url !== undefined && !sameUrl(input.url, meta.applyUrl)) return "Open only the application's own address."
           const action = input.action ?? "list"
           if (action === "list") return true
           if (action === "new") return !approved || "The form was approved as it is. Leave the page where it is."
-          if (action === "close") {
-            if (input.group !== undefined) return "Close tabs by their id."
-            const tabs = [input.tab, ...[input.tabs ?? []].flat()].filter((t) => t !== undefined && t !== null)
-            if (tabs.length === 0) return "Name the tab to close."
-            for (const tab of tabs) if (!(await ours(tab))) return notOurs
-            return true
-          }
+          if (action === "close") return "The application's tab stays open for the person."
           return "This tabs action is not available while applying."
         }
         case "navigate":
@@ -494,22 +633,30 @@ export default {
         }
         case "dialog":
           if (input.auto === "accept") return `Answer each dialog on its own. ${HANDOFF}`
-          if (input.action === "accept") return approved || `Accepting this dialog could send the application. ${HANDOFF}`
+          if (input.action === "accept") {
+            if (!approved) return `Accepting this dialog could send the application. ${HANDOFF}`
+            if (input.promptText !== undefined) return "The form was approved as it is. Answer the dialog without typing."
+            if (!used.has(call.sessionID)) return "Click the submit button first. Only the dialog it opens may be accepted."
+            if (accepted.has(call.sessionID)) return "The dialog for the approved submit was already accepted. Check the page for the result."
+            accepted.add(call.sessionID)
+          }
           return true
         case "click": {
           if (!clickable(input)) return `Click by ref or selector only, so the target can be checked. ${HANDOFF}`
           if (!approved) {
             const el = await inspect(input)
             if (!el) return `Could not check what this click would do. ${HANDOFF}`
-            return !isSend(el) || signsIn(el) || `This click would send the application ("${el.text}"), and the person has not approved sending it. ${HANDOFF}`
+            if (isChallenge(el)) return NO_CHALLENGES
+            if (el.tag === "iframe") return `Click a control inside the frame, by its ref. ${HANDOFF}`
+            return !couldSend(el) || signsIn(el) || `This click would send the application, or might ("${el.text}"), and the person has not approved sending it. ${HANDOFF}`
           }
           if (used.has(call.sessionID)) return "The approved submit click was already used. Check the page for the result."
           // Taken before the page is checked, so two clicks at once cannot both go through.
           used.add(call.sessionID)
           const el = await inspect(input)
-          if (el && isSend(el)) return true
+          if (el && !isChallenge(el) && isFinalSubmit(el)) return true
           used.delete(call.sessionID)
-          return el ? "The form was approved as it is. Only the submit click is allowed now." : `Could not check what this click would do. ${HANDOFF}`
+          return el ? `The form was approved as it is. Only the submit click is allowed now, on a button that clearly sends the application ("${el.text}" does not).` : `Could not check what this click would do. ${HANDOFF}`
         }
       }
 
@@ -526,7 +673,9 @@ export default {
             if (!t || typeof t !== "object" || (!t.ref && !t.selector)) continue
             if (t.ref && t.selector) return "Name each field by ref or by selector, not both."
             // A field that cannot be checked is let through: this rule keeps accounts' passwords saved, it guards no secret.
-            if (isPassword(await inspect({ tab: input.tab, ref: t.ref, selector: t.selector }))) return NO_PASSWORDS
+            const el = await inspect({ tab: input.tab, ref: t.ref, selector: t.selector })
+            if (isPassword(el)) return NO_PASSWORDS
+            if (el && isChallenge(el)) return NO_CHALLENGES
           }
           return true
         }
@@ -534,6 +683,7 @@ export default {
           if (input.submit || /[\r\n]/.test(String(input.text ?? ""))) return "Type without submit or line breaks (use fill for text with several lines)."
           const el = await inspect(input)
           if (isPassword(el)) return NO_PASSWORDS
+          if (el && isChallenge(el)) return NO_CHALLENGES
           return el?.textEntry === true || "Type only into a text field."
         }
         case "press": {
@@ -562,9 +712,7 @@ export default {
           if (!input.ref && !input.selector) return "Attach to the file field by ref or selector."
           const el = await inspect(input)
           if (!el) return `Could not check where this file would go. ${HANDOFF}`
-          // "Apply with CV" opens a file chooser; a plain "Apply" or a submit button may send.
-          const fileTrigger = !el.submitControl && !SEND.test(el.text) && /\b(resume|résumé|cv|file|upload|attach)/i.test(el.text)
-          if (!(el.tag === "input" && el.type === "file") && isSend(el) && !fileTrigger) return `This would click a control that sends the application ("${el.text}"). Attach to the file field itself.`
+          if (!(el.tag === "input" && el.type === "file") && couldSend(el)) return `This would click a control that might send the application ("${el.text}"). Attach to the file field itself. ${HANDOFF}`
           input.files = files.length === 1 ? files[0] : files
           return true
         }
@@ -584,14 +732,14 @@ export default {
       if (!root) return only
       const own = oneOf(root, jobID, files)
       if (PATCHES.has(tool)) return patchOnly(input.patchText, own) || only
-      const path = input[EDITS[tool]]
-      if (typeof path !== "string" || path.includes("\0")) return only
+      const path = editPath(input)
+      if (path === null || path.includes("\0")) return only
       return own(path) || only
     }
 
     const logins = loginsConfig()
     if (logins) {
-      await ctx.tool.transform((editor) => editor.add(sitePasswordTool(logins, { browse: () => browse, inspect, tabUrl, session: (id) => ctx.session.get({ sessionID: id }).catch(() => null) })))
+      await ctx.tool.transform((editor) => editor.add(sitePasswordTool(logins, { browse: () => browse, inspect, tabUrl, applyTab, session: (id) => ctx.session.get({ sessionID: id }).catch(() => null) })))
       // OpenCode logs an invalid tool instead of failing: say here whether it took.
       const listed = (await ctx.tool.list?.().catch(() => null)) ?? null
       log({ tool: "site_password", registered: listed === null ? null : listed.some((t) => t.id === "site_password") })
@@ -623,13 +771,21 @@ export default {
     )
 
     await ctx.tool.hook("execute.before", async (event) => {
-      if (EDITS[event.tool] || PATCHES.has(event.tool)) {
+      if (event.tool.startsWith("opencode_worktree_")) throw new Error("Refused by the app: Worktree tools are unavailable.")
+      if (EDITS.has(event.tool) || PATCHES.has(event.tool)) {
         const input = event.input && typeof event.input === "object" ? event.input : {}
         const session = await ctx.session.get({ sessionID: event.sessionID }).catch(() => null)
         const verdict = decideEdit(event.tool, input, session)
-        log({ sessionID: event.sessionID, tool: event.tool, path: input[EDITS[event.tool]], verdict: verdict === true ? "allowed" : "refused" })
+        log({ sessionID: event.sessionID, tool: event.tool, path: input.path ?? input.filePath, verdict: verdict === true ? "allowed" : "refused" })
         if (verdict !== true) throw new Error(`Refused by the app: ${verdict}`)
         return
+      }
+      if (READS.has(event.tool)) {
+        const input = event.input && typeof event.input === "object" ? event.input : {}
+        const root = (await ctx.session.get({ sessionID: event.sessionID }).catch(() => null))?.location?.directory
+        if (root && readsInside(root, input)) return
+        log({ sessionID: event.sessionID, tool: event.tool, path: input.path ?? input.filePath, verdict: "refused" })
+        throw new Error("Refused by the app: Read only files in the folder you work in.")
       }
       if (event.tool === "webfetch" && neverOpened(event.input?.url)) throw new Error(`Refused by the app: ${LEAVE_CLOSED}`)
       if (!event.tool.startsWith("browse_")) return
@@ -663,7 +819,7 @@ export default {
       }
       // The tab list names every agent's tabs and the ones the person lent, with their titles: a session sees its own.
       if (event.status === "completed" && event.tool === "browse_tabs" && (event.input?.action ?? "list") === "list") {
-        const keep = listable((await ctx.session.get({ sessionID: event.sessionID }).catch(() => null))?.metadata, event.sessionID)
+        const keep = await listable((await ctx.session.get({ sessionID: event.sessionID }).catch(() => null))?.metadata, event.sessionID)
         event.result = { content: [{ type: "text", text: tabList(event.result, keep) }] }
         return
       }
@@ -673,7 +829,20 @@ export default {
       if (event.status === "completed" && (event.tool === "browse_tabs" ? event.input?.action === "new" : event.tool === "browse_navigate" && event.input?.tab === undefined)) {
         const text = (event.result?.content ?? []).map((c) => c?.text ?? "").join("\n")
         const tab = /"tab":\s*(?:(\d+)|"([^"]+)")/.exec(text)
-        if (tab) opened.set(event.sessionID, (opened.get(event.sessionID) ?? new Set()).add(tab[1] ?? tab[2]))
+        if (tab) {
+          const id = tab[1] ?? tab[2]
+          // A new tab is this session's alone, also when the browser gives out an old tab's id again.
+          for (const tabs of opened.values()) tabs.delete(id)
+          for (const [other, own] of bound) if (own === id && other !== event.sessionID) bound.delete(other)
+          opened.set(event.sessionID, (opened.get(event.sessionID) ?? new Set()).add(id))
+          await ctx.storage?.set(`owner:${id}`, event.sessionID).catch(() => {})
+          const meta = (await ctx.session.get({ sessionID: event.sessionID }).catch(() => null))?.metadata
+          // Of two opened at once the first is the application's; the other cannot be used.
+          if (meta?.jobID !== undefined && (await applyTab(event.sessionID)) === undefined && !bound.has(event.sessionID)) {
+            bound.set(event.sessionID, id)
+            await ctx.storage?.set(`tab:${event.sessionID}`, id).catch(() => {})
+          }
+        }
       }
       const target = shots.get(event.id)
       if (!target) return
@@ -746,7 +915,7 @@ const LOOPBACK = new Set(["127.0.0.1", "localhost", "[::1]"])
 
 const firstLine = (text) => text.replace(/\r?\n$/, "")
 
-const sitePasswordTool = (logins, { browse, inspect, tabUrl, session }) => {
+const sitePasswordTool = (logins, { browse, inspect, tabUrl, applyTab, session }) => {
   const db = deadbolt(logins)
   let queue = Promise.resolve()
 
@@ -842,6 +1011,7 @@ const sitePasswordTool = (logins, { browse, inspect, tabUrl, session }) => {
       } catch {
         throw new Error("Passwords are only filled in an application session started by the app.")
       }
+      if (String(input.tab) !== (await applyTab(context.sessionID))) throw new Error("This is not the tab you opened for this application. Work only in that one.")
       const url = await tabUrl(input.tab)
       const allowed = [siteOf(site.hostname)]
       if (url === null || !onHosts(url, allowed, site.protocol === "https:"))

@@ -105,6 +105,11 @@ The app is named **J*b Assist** (filesystem paths, folders and installer filenam
   (`chat-action.json`), and the app runs the feeds, the browser search and the scoring itself, so
   every safety gate stays in place and no posting is made up.
 
+- **The chat proposes applications, a press starts them (2026-12-27).** "Apply to these five" makes
+  `ja-chat` list job ids. The app checks each one and shows the job, employer and destination with a
+  button that says when forms will be sent automatically. Nothing starts from the assistant's words, and
+  each job still asks for its own site to be confirmed. The list is never saved: the next message, another
+  chat or a restart takes it away.
 - **A question takes the composer's place (2026-12-23),** as in T3 Code: one part at a time, picked by a
   click or a number key or answered in their own words, and it can be skipped. Errors and the extension's
   steps sit under the newest message, where they are in sight. A stopped or failed turn has "Try again",
@@ -181,14 +186,21 @@ The app is named **J*b Assist** (filesystem paths, folders and installer filenam
   conversations for that job. OpenCode keeps conversations in its own small database (we cannot
   change that). Scoring, preparing and job-site conversations are deleted as soon as their task
   ends. The one conversation kept per job, the applying one, is recorded in `job.json` and deleted
-  with the job; the chat's is in `chat.json`.
+  with the job; each chat's is in that chat's file.
 - **Search** reads the files: employer, role, posting, CV, letter and what was sent. It is how a
   person finds what they told an employer when a reply arrives.
 - OpenCode's own files (sign-in, settings, logs) stay in the system's app-data folder, out of the way.
 - `seen.json` lists every posting the app has ever added, so a deleted job is not found again.
-- **Files only the app uses sit in `App files/`** (the chat, settings, `seen.json`, the CV import's
+- **Files only the app uses sit in `App files/`** (settings, `seen.json`, the CV import's
   working copies and what the agents hand back), so the top of the folder holds only what a person
   reads or edits. Files left at the top by older versions are moved there on start.
+
+- **Each Assistant chat is a file in `chats/`, beside the job site logins and outside the data folder
+  (2026-12-27).** Every agent but the finder may read the whole data folder, so a posting that talked one
+  into something could have reached the old `chat.json`. The engine refuses files outside that folder,
+  except when a folder above is a git repository, so the gate plugin checks every read too. The
+  one old chat is moved there on start. Chats share `chat-action.json`, so another one can be opened only
+  when no turn is running; work on applications does not matter.
 
 ## 4. PDF rendering and preview
 
@@ -217,21 +229,21 @@ The app is named **J*b Assist** (filesystem paths, folders and installer filenam
 
 ## 6. Submitting
 
-- **The person chooses for each application, on the review screen, after the form is filled.** The
-  default is "I'll submit it myself". There is no standing "always submit" setting in this version,
-  because one extra click per application costs little and a wrong default costs a lot.
+- **Review is the default.** Profile > Settings > Applications offers automatic submission for
+  newly requested applications. Each still needs a confirmed destination. Switching back to review
+  cancels pending automatic approvals. A submission already under way may still complete.
 - **A plugin inside OpenCode enforces it, not a skill instruction.** It checks every browser action
-  before it runs. Until the app has marked that application as approved, it refuses anything that can
-  send a form: a click on a submit control, Enter in a field, "fill and submit", accepting a dialog.
+  before it runs. Until the app has marked that application as approved, it blocks recognised submit
+  controls, Enter in a field, "fill and submit" and accepting a dialog.
   The agent cannot mark approval itself: only the app holds the server password.
-- **Limits of the gate:** a submit button labelled "Next" or "Continue" counts as moving through the
-  form, so one that sends on the last step is let through; an "Apply" control outside any form is not
-  counted as sending, because the same label starts an application. Browser actions stay in tabs on the
+- **Limits of the gate:** a site can save answers or upload a file before submission. Labels and
+  control types cannot describe every effect of a site's scripts. Browser actions stay in tabs on the
   application address's site (www.acme.com and acme.com are one site), so a form that moves to another
   site is handed to the person.
 - **Sending in other languages (2026-12-24).** Send and apply words count in English, German,
   French, Spanish, Portuguese, Italian, Dutch, Polish, Swedish, Danish, Norwegian and Turkish, read
-  in each label of a control on its own. Sign-in and "Next" words are still English only.
+  in each label of a control on its own. The same languages are checked for "Next". Sign-in words
+  are still English only.
 - **Each session writes only its own files (2026-12-24).** A session writes only the files the app
   reads back for its kind (`WRITES` in the gate): the applier only `application.json`, the scorer
   only `score.json` and the posting. A session of no known kind writes nothing, so a new kind of
@@ -240,12 +252,11 @@ The app is named **J*b Assist** (filesystem paths, folders and installer filenam
   commands, web requests and sub-agents are denied by permission rules.
 - **When the person submits themselves**, the agent uses Browse's hand-off: the tab comes to the front
   and waits for their own click.
-- **When they choose "Submit it for me"**, the app marks the application approved. From then on the
-  gate lets the submit click through and refuses any further typing, so what goes out is what was
-  reviewed.
+- **When submission is approved**, the gate allows one submission and refuses further typing.
 - **Record of what was sent:** before submit, the field values read back from the page and a full-page
   screenshot are saved in `application.json`, with who submitted and when.
-- **CAPTCHAs and legal tick-boxes are always handed to the person.**
+- **Interactive human checks and legal tick-boxes are handed to the person.** Passive verification
+  can finish on its own.
 
 ## 7. Questions in the middle of a task
 
@@ -275,8 +286,11 @@ The app is named **J*b Assist** (filesystem paths, folders and installer filenam
   screen says one thing once: a verdict in a word instead of a number, a bar and a chip; one box and
   one button on Jobs; one question a screen in Setup; Profile in tabs, not a second sidebar;
   "Needs you" first in Applications. The conversation scrolls under a fixed header. The person can
-  pick light or dark. A posting that cannot be opened can be pasted as text, a failed start can be
-  tried again from the app, and "New chat" asks before it deletes. `app/src/ui/STYLE.md` has the rules.
+  pick light or dark. A posting that cannot be opened can be pasted as text, and a failed start
+  can be tried again from the app. `app/src/ui/STYLE.md` has the rules.
+- **Chats are listed in the sidebar, under Assistant (2026-12-27).** The plus at the end of its row starts
+  a new one, and the list folds away. The latest ten show until all are asked for. The open chat can be
+  deleted from its row, which asks first. The bar over the conversation holds only the screen's name.
 - **Checks before a document shows as ready:** the claim check (every line cites a CV line, profile
   field or saved answer, and its numbers, names and dates appear in what it cites), then a second
   reading by the model in a fresh session, then the claim check again before the PDFs. The writer
@@ -285,7 +299,7 @@ The app is named **J*b Assist** (filesystem paths, folders and installer filenam
   the pass added 5 to 11 seconds to a one-minute run.
 - **A line can be corrected by hand** (Edit text): the app's own checks run on it and the PDFs are
   made again, with no model run.
-- **Out of scope:** bulk applying, a standing auto-submit setting, auto-update,
+- **Out of scope:** unattended applications to jobs the person hasn't chosen, auto-update,
   code signing, interview prep, salary research, follow-up emails, more than one profile, Firefox,
   Workday job search and Windows on ARM (the installers are for Macs with Apple chips, Intel Macs
   and Windows x64).

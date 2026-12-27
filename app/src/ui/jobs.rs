@@ -363,6 +363,9 @@ pub fn employer(job: &Job) -> String {
 
 /// Where a job stands, in a tone, an icon and a few words, for lists.
 pub fn standing(s: &State, job: &Job, score: Option<&Score>) -> (Tone, &'static Icon, String) {
+    if s.apply_queued(&job.id) {
+        return (Tone::Quiet, &icons::CLOCK, "Queued".into());
+    }
     if let Some(run) = s.run_for(&job.id) {
         let tone = if s.waiting(run) {
             Tone::Accent
@@ -370,6 +373,18 @@ pub fn standing(s: &State, job: &Job, score: Option<&Score>) -> (Tone, &'static 
             Tone::Quiet
         };
         return (tone, &icons::MESSAGE_CIRCLE_QUESTION_MARK, s.status_of(run));
+    }
+    if let Some(task) = s.per_job.get(&job.id) {
+        if task.pending_form.is_some() {
+            return (Tone::Accent, &icons::CIRCLE_CHECK, "Confirm site".into());
+        }
+        if task.apply_failed.is_some() {
+            return (
+                Tone::Caution,
+                &icons::CIRCLE_ALERT,
+                "Check application".into(),
+            );
+        }
     }
     match (job.status, score) {
         (Status::Scored, Some(score)) if score.error.is_none() => {
@@ -394,7 +409,7 @@ pub fn standing(s: &State, job: &Job, score: Option<&Score>) -> (Tone, &'static 
 
 /// Whether the job's row should show a spinner: the assistant is working on it, not waiting.
 pub fn busy(s: &State, job: &Job) -> bool {
-    s.run_for(&job.id).is_some_and(|r| !s.waiting(r))
+    !s.apply_queued(&job.id) && s.run_for(&job.id).is_some_and(|r| !s.waiting(r))
 }
 
 pub fn band_tone(score: &Score) -> Tone {
@@ -527,9 +542,10 @@ fn findings(s: &State, job: &Job, score: Option<&Score>, t: &Look) -> Vec<El> {
         return vec![working(s, job, run, t)];
     }
     let mut out = super::apply::sections(s, job, t);
-    if s.per_job
-        .get(&job.id)
-        .is_some_and(|p| p.pending_form.is_some())
+    if (s.apply_queued(&job.id)
+        || s.per_job
+            .get(&job.id)
+            .is_some_and(|p| p.pending_form.is_some()))
         && !job.marked_applied()
     {
         return out;
@@ -612,6 +628,9 @@ fn detail_header(s: &State, job: &Job, t: &Look) -> El {
 fn actions(s: &State, job: &Job, score: Option<&Score>, t: &Look) -> El {
     let ready = job.status == Status::Ready && s.run_for(&job.id).is_none();
     let actions = row().key("job-actions").gap(space::S).flex_wrap();
+    if let Some(cancel) = super::apply::cancel_button(s, job, t) {
+        return actions.child(cancel);
+    }
     if s.run_for(&job.id).is_none()
         && !job.marked_applied()
         && let Some(url) = s.per_job.get(&job.id).and_then(|p| p.pending_form.clone())
@@ -620,7 +639,7 @@ fn actions(s: &State, job: &Job, score: Option<&Score>, t: &Look) -> El {
         let cancel = id.clone();
         return actions
             .child(
-                look::primary("Allow and fill form")
+                look::primary(super::apply::confirm_label(s, job))
                     .build(t)
                     .key("confirm-fill")
                     .on_press(move |s: &mut State| crate::apply::confirm_fill(s, &id, &url)),
@@ -860,12 +879,18 @@ fn working(s: &State, job: &Job, run: &Run, t: &Look) -> El {
                 .pt(7.0)
                 .child(look::words(s.status_of(run), ty::BODY_STRONG, t.c.ink))
                 .child(look::body_2(
-                    if waiting {
+                    if run.status == crate::apply::HANDING_OVER {
+                        "Chrome shows the form. Finish anything marked for you and click Submit there, then click Continue in the bar Chrome shows.".to_owned()
+                    } else if s.in_chrome(run) {
+                        "The form needs something only you can do, such as a sign-in or a code. Do what the card in Chrome says, then click Continue there. Other applications go on meanwhile.".to_owned()
+                    } else if waiting {
                         "The assistant needs an answer from you before it can carry on. Answer the question at the top of the screen.".to_owned()
                     } else if run.status == crate::prepare::SAVING_LINE {
                         "Checking your change and making the PDFs again. It takes a few seconds.".to_owned()
-                    } else if run.status == crate::apply::HANDING_OVER {
-                        "Chrome shows the form. Finish anything marked for you and click Submit there, then click Continue in the bar Chrome shows.".to_owned()
+                    } else if run.status == crate::apply::SUBMITTING_AUTO {
+                        "Nothing on the form was left for you, so the assistant sends it once, as you allowed when you started it.".to_owned()
+                    } else if s.apply_automatic(&job.id) {
+                        format!("It takes a few minutes. You can keep using the app. {}", super::apply::AUTO_NOTE)
                     } else if step.is_some() {
                         "It takes a few minutes. You can keep using the app; the form shows here when it is ready.".to_owned()
                     } else {

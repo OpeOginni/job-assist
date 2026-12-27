@@ -5,8 +5,17 @@
 //! submit happen in the same conversation and the same browser tab. The submit gate
 //! (`opencode-config/plugins/submit-gate.js`) refuses anything that can send the form until the
 //! app sets `submitAllowed` on that conversation, which only the app can do.
+//!
+//! Fills wait their turn in `State::apply_queue`, in memory only. One is worked on at a time; one
+//! that waits for the person (a question, or something only they can do in Chrome) lets the next
+//! start. What the person starts themselves on a filled form, sending or opening it, never queues.
+//!
+//! With `State::auto_submit` on, the button that starts a fill says it also submits, and that press
+//! is the approval: an [`Approval`] that belongs to that fill only, and is good for one send.
 
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use rune::Pixels;
 use serde_json::{Value, json};
@@ -15,15 +24,49 @@ use crate::browse::{self, BrowseStatus};
 use crate::opencode::{Client, ModelRef};
 use crate::paths::Paths;
 use crate::prepare::has_documents;
-use crate::state::{Run, State};
+use crate::state::{Run, Screen, State};
 use crate::store::{
-    self, Application, HistoryEntry, Status, read_json, write_json_in_place, write_what_was_sent,
+    self, Application, HistoryEntry, Job, Status, read_json, write_json_in_place,
+    write_what_was_sent,
 };
 
 pub const AGENT: &str = "applier";
 const SKILL: &str = "ja-apply";
 /// What a job shows while its form waits in Chrome for the person.
 pub const HANDING_OVER: &str = "Waiting for you to submit in Chrome";
+/// What a job shows while its fill waits for something only the person can do on the page.
+pub const IN_CHROME: &str = "Waiting for you in Chrome";
+/// What a job shows while its form is sent on an approval given when the fill was started.
+pub const SUBMITTING_AUTO: &str = "Submitting automatically";
+/// The browser tool that hands the tab to the person and waits for them.
+pub const HANDOFF_TOOL: &str = "browse_handoff";
+
+/// The person's approval, given with a fill, to send its form once without another review.
+/// Withdrawn, it stays withdrawn: turning the setting on again does not bring it back.
+#[derive(Clone)]
+pub struct Approval(Arc<AtomicBool>);
+
+impl Approval {
+    fn new() -> Approval {
+        Approval(Arc::new(AtomicBool::new(true)))
+    }
+
+    pub fn live(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+
+    fn withdraw(&self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+/// A fill waiting for its turn.
+pub struct Queued {
+    pub job_id: String,
+    /// The address the person confirmed, or `None` to carry on in the job's own conversation.
+    pub url: Option<String>,
+    pub approval: Option<Approval>,
+}
 
 /// The selected job's application as the agent recorded it, and its screenshot.
 pub struct Shown {
@@ -45,7 +88,7 @@ impl Failed {
     /// The notice's title, in the words of the step that stopped.
     pub fn title(&self) -> &'static str {
         match self.step {
-            Step::Fill => "Filling the form did not finish",
+            Step::Fill | Step::Continue => "Filling the form did not finish",
             Step::HandOver => "Opening the form for you did not finish",
             Step::Submit => "Submitting the form did not finish",
         }
@@ -55,6 +98,8 @@ impl Failed {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Step {
     Fill,
+    /// Carrying on with a fill that needed the person, in the same conversation and tab.
+    Continue,
     HandOver,
     Submit,
 }
@@ -62,7 +107,7 @@ pub enum Step {
 impl Step {
     fn status(self) -> &'static str {
         match self {
-            Step::Fill => "Filling the application form",
+            Step::Fill | Step::Continue => "Filling the application form",
             Step::HandOver => HANDING_OVER,
             Step::Submit => "Submitting your application",
         }
@@ -100,6 +145,34 @@ pub fn can_submit_for_me(app: &Application) -> Result<(), String> {
         return Err("This form is not ready to send. Fill it again first.".into());
     }
     Ok(())
+}
+
+/// Whether starting a fill now also approves sending it. Never for a job whose form may already
+/// have gone: that one is always reviewed.
+pub fn submits_automatically(s: &State, job: &Job) -> bool {
+    s.auto_submit && !job.send_tried
+}
+
+/// Whether a fill that ended like this may be sent on the approval it was started with.
+fn auto_eligible(job: &Job, app: &Application) -> bool {
+    !job.send_tried
+        && job.status != Status::Sent
+        && !job.marked_applied()
+        && !app.fields.is_empty()
+        && can_submit_for_me(app).is_ok()
+}
+
+/// A fill that stopped for the person can carry on from where it was.
+pub fn can_continue(s: &State, job: &Job) -> bool {
+    !busy(s, &job.id)
+        && !job.apply_session.is_empty()
+        && !job.marked_applied()
+        && shown(s, &job.id).is_some_and(|a| a.state == "needs_person")
+}
+
+/// The assistant is working on the job, or its fill waits for its turn.
+fn busy(s: &State, job_id: &str) -> bool {
+    s.run_for(job_id).is_some() || s.apply_queued(job_id)
 }
 
 /// The job's status after a step left the application in `app`'s state, or `None` to keep it.
@@ -150,10 +223,10 @@ fn refuse_sent(s: &mut State, job_id: &str) -> bool {
 }
 
 /// Whether the job can be filled now: checked documents, not sent, nothing running.
-pub fn can_fill(s: &State, job: &crate::store::Job) -> bool {
+pub fn can_fill(s: &State, job: &Job) -> bool {
     job.status != Status::Sent
         && !job.marked_applied()
-        && s.run_for(&job.id).is_none()
+        && !busy(s, &job.id)
         && !shown(s, &job.id).is_some_and(|a| a.state == "submitted")
         && has_documents(&s.paths.job_dir(&job.id))
 }
@@ -168,7 +241,7 @@ pub fn shown<'a>(s: &'a State, job_id: &str) -> Option<&'a Application> {
 
 /// Resolve the destination before asking permission to share documents.
 pub fn start_fill(s: &mut State, job_id: &str) {
-    if s.run_for(job_id).is_some() || refuse_sent(s, job_id) {
+    if busy(s, job_id) || refuse_sent(s, job_id) {
         return;
     }
     if !has_documents(&s.paths.job_dir(job_id)) {
@@ -180,6 +253,7 @@ pub fn start_fill(s: &mut State, job_id: &str) {
         s.error = Some(crate::state::not_ready(s));
         return;
     };
+    clear_alert(s, job_id);
     let paths = s.paths.clone();
     let id = job_id.to_owned();
     let held = s.per_job_mut(&id);
@@ -187,30 +261,41 @@ pub fn start_fill(s: &mut State, job_id: &str) {
     held.apply_failed = None;
     held.pending_form = None;
     std::thread::spawn(move || {
+        // One at a time, as the chat may ask for many: finding one can take a search of its own.
+        static LOOKING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let looking = LOOKING.lock().unwrap_or_else(|e| e.into_inner());
         let result = paths
             .load_job(&id)
             .and_then(|job| crate::find::application_address(&client, &model, &paths, &job));
+        drop(looking);
         handle.update(move |s, _| {
             let Some(held) = s.per_job.get_mut(&id) else {
                 return;
             };
             held.run = None;
-            match result {
-                Ok(url) if crate::find::watchable(&url) => held.pending_form = Some(url),
+            let message = match result {
+                Ok(url) if crate::find::watchable(&url) => {
+                    held.pending_form = Some(url);
+                    "Check the application site"
+                }
                 other => {
                     let problem = other.err().unwrap_or_else(|| {
                         "I couldn't confirm a public application link. Open the posting to apply yourself.".into()
                     });
                     held.apply_failed = Some(Failed { problem, extension: false, step: Step::Fill });
+                    "Could not find the application form"
                 }
-            }
+            };
             s.reload_jobs();
+            tell(s, &id, message);
         });
     });
 }
 
+/// The person allows filling the form at `url`: it starts now, or when the ones before it are done.
+/// With automatic submission on, the button said so, and this press approves one send.
 pub fn confirm_fill(s: &mut State, job_id: &str, url: &str) {
-    if s.run_for(job_id).is_some()
+    if busy(s, job_id)
         || refuse_sent(s, job_id)
         || s.per_job_mut(job_id).pending_form.as_deref() != Some(url)
         || !crate::find::watchable(url)
@@ -221,20 +306,190 @@ pub fn confirm_fill(s: &mut State, job_id: &str, url: &str) {
         s.error = Some("Prepare your CV and cover letter for this job first.".into());
         return;
     }
-    start(s, job_id, Step::Fill);
+    if !ready(s) {
+        return;
+    }
+    s.per_job_mut(job_id).pending_form = None;
+    enqueue(s, job_id, Some(url.to_owned()));
+}
+
+/// The person did what a fill was waiting for, or saved a missing answer: it carries on in the same
+/// conversation and tab.
+pub fn continue_fill(s: &mut State, job_id: &str) {
+    if busy(s, job_id) || refuse_sent(s, job_id) || !ready(s) {
+        return;
+    }
+    let waits = read_application(&s.paths.job_dir(job_id)).is_ok_and(|a| a.state == "needs_person");
+    let session = s
+        .paths
+        .load_job(job_id)
+        .is_ok_and(|j| !j.apply_session.is_empty());
+    if !waits || !session {
+        s.error = Some("There is nothing to carry on with. Fill the form again.".into());
+        return;
+    }
+    enqueue(s, job_id, None);
+}
+
+/// Alerts the person about a job, unless it is the one open in front of them.
+pub fn tell(s: &mut State, job_id: &str, message: &str) {
+    let open = s.screen == Screen::Jobs && s.selected.as_deref() == Some(job_id);
+    if !open {
+        s.notify_application(job_id, message);
+    }
+}
+
+/// What was last said about the job is old news once something new is done with it.
+fn clear_alert(s: &mut State, job_id: &str) {
+    s.application_alerts.retain(|(job, _)| job != job_id);
+}
+
+fn enqueue(s: &mut State, job_id: &str, url: Option<String>) {
+    let approved = s
+        .paths
+        .load_job(job_id)
+        .is_ok_and(|job| submits_automatically(s, &job));
+    clear_alert(s, job_id);
+    s.per_job_mut(job_id).apply_failed = None;
+    s.apply_queue.push_back(Queued {
+        job_id: job_id.to_owned(),
+        url,
+        approval: approved.then(Approval::new),
+    });
+    advance(s);
+}
+
+/// Whether a step can start: the assistant runs and has a model. Says why when it cannot.
+fn ready(s: &mut State) -> bool {
+    let ready = s.server.is_some() && s.handle.is_some() && s.model.is_some();
+    if !ready {
+        s.error = Some(crate::state::not_ready(s));
+    }
+    ready
+}
+
+/// Starts the fills whose turn it is. Called whenever one ends, is taken out, or starts waiting for
+/// the person.
+pub fn advance(s: &mut State) {
+    while s.server.is_some() && s.handle.is_some() && s.model.is_some() {
+        let Some(next) = next_fill(s) else { return };
+        match next.url {
+            Some(url) => start(s, &next.job_id, Step::Fill, Some(url), next.approval),
+            None => start(s, &next.job_id, Step::Continue, None, next.approval),
+        }
+    }
+}
+
+/// The next fill to start, taken off the queue: none while one is being worked on. One whose job
+/// was sent, deleted or lost its documents meanwhile is dropped.
+fn next_fill(s: &mut State) -> Option<Queued> {
+    if s.applying_now() {
+        return None;
+    }
+    while let Some(at) = s
+        .apply_queue
+        .iter()
+        .position(|q| s.run_for(&q.job_id).is_none())
+    {
+        let next = s.apply_queue.remove(at)?;
+        if s.paths.load_job(&next.job_id).is_ok()
+            && !already_sent(&s.paths, &next.job_id)
+            && has_documents(&s.paths.job_dir(&next.job_id))
+        {
+            return Some(next);
+        }
+    }
+    None
+}
+
+/// Takes the job's fill off the queue and withdraws its approval, when it has either: the person
+/// cancelled it, changed its documents, or said where the application stands.
+pub fn withdraw(s: &mut State, job_id: &str) {
+    clear_alert(s, job_id);
+    s.apply_queue.retain(|q| q.job_id != job_id);
+    if let Some(approval) = s.per_job.get(job_id).and_then(|p| p.approval.as_ref()) {
+        approval.withdraw();
+    }
+}
+
+/// A tool started or ended in a conversation. The hand-off tool holds a fill until the person is
+/// done in Chrome; meanwhile the next one starts. True when the screen changes.
+pub fn on_tool(s: &mut State, session: &str, call: &str, started: Option<&str>) -> bool {
+    let Some((id, held)) = s.per_job.iter_mut().find(|(_, p)| {
+        p.applying.is_some()
+            && p.run
+                .as_ref()
+                .is_some_and(|r| !session.is_empty() && r.session == session)
+    }) else {
+        return false;
+    };
+    let id = id.clone();
+    if started == Some(HANDOFF_TOOL) {
+        held.handoff = Some(call.to_owned());
+        if held.applying != Some(Step::HandOver) {
+            tell(s, &id, "Needs you in Chrome");
+        }
+        advance(s);
+        return true;
+    }
+    // Another tool starting means the hand-off is over, should its end have been missed.
+    if held.handoff.is_some() && (started.is_some() || held.handoff.as_deref() == Some(call)) {
+        held.handoff = None;
+        clear_alert(s, &id);
+        return true;
+    }
+    false
+}
+
+impl State {
+    /// The job's fill waits for its turn.
+    pub fn apply_queued(&self, id: &str) -> bool {
+        self.apply_queue.iter().any(|q| q.job_id == id)
+    }
+
+    /// The assistant is filling, opening or sending the job's form, also while it waits for the
+    /// person part way.
+    pub fn apply_running(&self, id: &str) -> bool {
+        self.per_job.get(id).is_some_and(|p| p.applying.is_some())
+    }
+
+    /// The job's form will be sent without another review when nothing is left for the person.
+    pub fn apply_automatic(&self, id: &str) -> bool {
+        let queued = self.apply_queue.iter().find(|q| q.job_id == id);
+        queued
+            .and_then(|q| q.approval.as_ref())
+            .or_else(|| self.per_job.get(id)?.approval.as_ref())
+            .is_some_and(Approval::live)
+    }
+
+    /// Withdraws every approval given with a fill, queued or running. The fills go on, and wait for
+    /// a review. A submit already under way is past stopping.
+    pub fn cancel_auto_submit(&mut self) {
+        let running = self.per_job.values().filter_map(|p| p.approval.as_ref());
+        let queued = self.apply_queue.iter().filter_map(|q| q.approval.as_ref());
+        running.chain(queued).for_each(Approval::withdraw);
+    }
+
+    /// A form is being worked on now, rather than waiting for the person.
+    fn applying_now(&self) -> bool {
+        self.per_job.values().any(|p| {
+            p.applying.is_some_and(|step| step != Step::HandOver)
+                && !p.run.as_ref().is_some_and(|r| self.waiting(r))
+        })
+    }
 }
 
 /// "I'll submit it myself": the tab comes to the front and the person sends it. Never approves.
 pub fn hand_over(s: &mut State, job_id: &str) {
-    if s.run_for(job_id).is_none() && !refuse_sent(s, job_id) {
-        start(s, job_id, Step::HandOver);
+    if !busy(s, job_id) && !refuse_sent(s, job_id) {
+        start(s, job_id, Step::HandOver, None, None);
     }
 }
 
 /// "Submit it for me": refused while anything is left for the person; otherwise the app marks
 /// the conversation approved and the agent clicks submit once.
 pub fn approve_and_submit(s: &mut State, job_id: &str) {
-    if s.run_for(job_id).is_some() || refuse_sent(s, job_id) {
+    if busy(s, job_id) || refuse_sent(s, job_id) {
         return;
     }
     let app = match read_application(&s.paths.job_dir(job_id)) {
@@ -248,7 +503,7 @@ pub fn approve_and_submit(s: &mut State, job_id: &str) {
         s.error = Some(e);
         return;
     }
-    start(s, job_id, Step::Submit);
+    start(s, job_id, Step::Submit, None, None);
 }
 
 /// "I submitted it": the person sent the form in Chrome and says so. A second press does nothing.
@@ -256,6 +511,7 @@ pub fn mark_sent(s: &mut State, job_id: &str) {
     if s.run_for(job_id).is_some() || already_sent(&s.paths, job_id) {
         return;
     }
+    withdraw(s, job_id);
     s.per_job_mut(job_id).apply_failed = None;
     match record_sent(&s.paths, job_id, "person") {
         // On screen at once, so the buttons that sent it are gone before the next press.
@@ -274,7 +530,8 @@ pub fn mark_sent(s: &mut State, job_id: &str) {
 }
 
 /// Marks the application submitted: who and when in `application.json`, `What was sent.txt`,
-/// and the job's status. `by` is the app's own knowledge of who sent it, never the agent's.
+/// and the job's status. `by` is the app's own knowledge of who sent it, never the agent's:
+/// `person`, `assistant`, or `automatic` for the assistant on an approval given with the fill.
 /// Nothing when the job is gone, and nothing again when it is already recorded as sent.
 pub fn record_sent(paths: &Paths, job_id: &str, by: &str) -> Result<(), String> {
     if paths.load_job(job_id)?.status == Status::Sent {
@@ -287,12 +544,19 @@ pub fn record_sent(paths: &Paths, job_id: &str, by: &str) -> Result<(), String> 
         return Err("The record of the form is not usable.".into());
     };
     map.insert("state".into(), json!("submitted"));
+    let automatic = by == "automatic";
+    let by = if automatic { "assistant" } else { by };
     map.insert("submitted_by".into(), json!(by));
+    if automatic {
+        map.insert("automatic".into(), json!(true));
+    }
     map.insert(
         "submitted_at".into(),
         json!(chrono::Local::now().format("%Y-%m-%d %H:%M").to_string()),
     );
-    let who = if by == "assistant" {
+    let who = if automatic {
+        "Submitted automatically by the assistant"
+    } else if by == "assistant" {
         "Submitted by the assistant"
     } else {
         "Submitted by you"
@@ -310,7 +574,8 @@ pub fn record_sent(paths: &Paths, job_id: &str, by: &str) -> Result<(), String> 
     Ok(())
 }
 
-fn start(s: &mut State, job_id: &str, step: Step) {
+/// `url`: the confirmed address, for a new fill. `approval`: given with the fill, for one send.
+fn start(s: &mut State, job_id: &str, step: Step, url: Option<String>, approval: Option<Approval>) {
     let (Some(client), Some(handle), Some(model)) = (s.client(), s.handle.clone(), s.model.clone())
     else {
         s.error = Some(crate::state::not_ready(s));
@@ -325,18 +590,27 @@ fn start(s: &mut State, job_id: &str, step: Step) {
         s.error = Some("Fill the application form first.".into());
         return;
     }
+    let status = match (step, &approval) {
+        (Step::Submit, Some(_)) => SUBMITTING_AUTO,
+        _ => step.status(),
+    };
+    clear_alert(s, job_id);
     let job = s.per_job_mut(job_id);
     job.apply_failed = None;
+    job.applying = Some(step);
+    job.handoff = None;
+    job.approval = approval.clone();
     job.run = Some(Run {
-        session: session.clone(),
-        status: step.status().into(),
+        // A new fill gets a conversation of its own, so nothing from the last one shows as its.
+        session: if step == Step::Fill {
+            String::new()
+        } else {
+            session.clone()
+        },
+        status: status.into(),
     });
-    job.step = Some(step.status());
-    let target = if step == Step::Fill {
-        job.pending_form.take().expect("confirmed form")
-    } else {
-        session
-    };
+    job.step = Some(status);
+    let target = url.unwrap_or(session);
     let (id, on_run) = (job_id.to_owned(), handle.clone());
     // Questions from the conversation show in the job.
     let on_session = Box::new(move |sid: String| {
@@ -350,6 +624,7 @@ fn start(s: &mut State, job_id: &str, step: Step) {
         id: job_id.to_owned(),
         on_session,
         warning: Default::default(),
+        approval,
     };
     std::thread::spawn(move || {
         let result = work.run(step, &target);
@@ -368,6 +643,7 @@ fn finish(s: &mut State, job_id: &str, step: Step, result: Outcome, warning: Opt
     let Ok(job) = s.paths.load_job(job_id) else {
         s.per_job.remove(job_id);
         s.reload_jobs();
+        advance(s);
         return;
     };
     if let Some(warning) = warning {
@@ -376,7 +652,11 @@ fn finish(s: &mut State, job_id: &str, step: Step, result: Outcome, warning: Opt
     let held = s.per_job_mut(job_id);
     held.run = None;
     held.step = None;
-    match result {
+    held.applying = None;
+    held.handoff = None;
+    let approval = held.approval.take();
+    let mut submit = false;
+    let message = match result {
         // Only sending records a send. `settle` already refuses a fill that says so.
         Ok(app) if app.state == "submitted" && step == Step::Fill => {
             held.apply_failed = Some(Failed {
@@ -384,21 +664,32 @@ fn finish(s: &mut State, job_id: &str, step: Step, result: Outcome, warning: Opt
                 extension: false,
                 step,
             });
+            Some("Check the form in Chrome")
         }
         Ok(app) if app.state == "submitted" => {
-            let by = if step == Step::Submit {
-                "assistant"
-            } else {
-                "person"
+            let by = match (step, &approval) {
+                (Step::Submit, Some(_)) => "automatic",
+                (Step::Submit, None) => "assistant",
+                _ => "person",
             };
             if let Err(e) = record_sent(&s.paths, job_id, by) {
                 s.error = Some(format!(
                     "Your application was sent, but the app could not record it: {e}"
                 ));
             }
+            Some(match by {
+                "automatic" => "Submitted automatically",
+                _ => "Application submitted",
+            })
         }
         Ok(app) => {
-            if let Some(status) = next_status(job.status, &app) {
+            submit = matches!(step, Step::Fill | Step::Continue)
+                && approval.as_ref().is_some_and(Approval::live)
+                && auto_eligible(&job, &app);
+            // What the person said meanwhile about where it stands is kept.
+            if !job.marked_applied()
+                && let Some(status) = next_status(job.status, &app)
+            {
                 let note = match app.state.as_str() {
                     "handed_over" => "Form open in Chrome for you to submit",
                     _ => "Application form filled",
@@ -414,20 +705,41 @@ fn finish(s: &mut State, job_id: &str, step: Step, result: Outcome, warning: Opt
                     s.error = Some(e);
                 }
             }
+            match app.state.as_str() {
+                "filled" => Some("Ready for review"),
+                "needs_person" => Some("Needs your help to finish"),
+                "failed" if step == Step::Submit => Some(NOT_CONFIRMED),
+                "failed" => Some("The form was not finished"),
+                // The person has it in front of them.
+                _ => None,
+            }
         }
+        // Nothing was sent: the form waits for a review, as without the approval.
+        Err((problem, _)) if problem == WITHDRAWN => Some("Ready for review"),
         Err((problem, extension)) => {
             held.apply_failed = Some(Failed {
                 problem,
                 extension,
                 step,
+            });
+            Some(match step {
+                Step::Submit if job.send_tried => NOT_CONFIRMED,
+                Step::Submit => "The form was not sent",
+                _ => "The form was not finished",
             })
         }
-    }
+    };
     s.reload_jobs();
     if s.selected.as_deref() == Some(job_id) {
         s.submit_for_me = false;
         show(s, job_id);
     }
+    if submit {
+        start(s, job_id, Step::Submit, None, approval);
+    } else if let Some(message) = message {
+        tell(s, job_id, message);
+    }
+    advance(s);
 }
 
 /// What one step needs on its thread.
@@ -439,12 +751,15 @@ struct Work {
     on_session: Box<dyn Fn(String) + Send>,
     /// Sending could not be closed again after a submit: said besides what the submit came to.
     warning: std::cell::RefCell<Option<String>>,
+    /// The approval given with the fill, when that is what a submit goes on.
+    approval: Option<Approval>,
 }
 
 impl Work {
     fn run(&self, step: Step, target: &str) -> Outcome {
         match step {
             Step::Fill => self.fill(target),
+            Step::Continue => self.carry_on(target),
             Step::HandOver => self.hand_over(target),
             Step::Submit => self.submit(target),
         }
@@ -488,7 +803,11 @@ impl Work {
             return Err(gone());
         }
         // The last fill's record is not this fill's.
-        let _ = std::fs::remove_file(self.dir().join("application.json"));
+        if let Err(e) = std::fs::remove_file(self.dir().join("application.json"))
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(fail(format!("Couldn't clear the previous form: {e}")));
+        }
         let _ = std::fs::remove_file(self.dir().join("application.png"));
         let (cv, letter) = crate::prepare::pdfs(&self.dir());
         let name = |p: &Path| {
@@ -505,11 +824,28 @@ impl Work {
         self.step(&session, Step::Fill, &text, None)
     }
 
+    fn carry_on(&self, session: &str) -> Outcome {
+        connected()?;
+        let before = self.snapshot()?;
+        self.shut(session)?;
+        self.step(session, Step::Continue, "Step: continue.", Some(&before))
+    }
+
+    /// Kept before the form can go: from here it may have been sent, whatever happens next, so it
+    /// is never again sent without a review.
+    fn may_go(&self) -> Result<(), (String, bool)> {
+        self.paths
+            .update_job(&self.id, |job| job.send_tried = true)
+            .map(|_| ())
+            .map_err(|e| (e, false))
+    }
+
     fn hand_over(&self, session: &str) -> Outcome {
         connected()?;
         let before = self.snapshot()?;
         // Never handed over with sending approved.
         self.shut(session)?;
+        self.may_go()?;
         self.step(session, Step::HandOver, "Step: hand over.", Some(&before))
     }
 
@@ -527,6 +863,11 @@ impl Work {
         };
         set_submit_allowed(&self.client, &self.id, session, true)
             .map_err(|e| (format!("The app could not approve sending: {e}"), false))?;
+        // The last moment to stop: the gate shuts again on the way out, with nothing sent.
+        if self.approval.as_ref().is_some_and(|a| !a.live()) {
+            return Err((WITHDRAWN.into(), false));
+        }
+        self.may_go()?;
         let result = self.step(session, Step::Submit, "Step: submit.", Some(&before));
         gate.open = false;
         // What the send came to always counts: a form that went is recorded as sent, and one
@@ -632,6 +973,9 @@ fn connected() -> Result<(), (String, bool)> {
 }
 
 const FILL_SAID_SENT: &str = "The assistant said the form was sent while it was only meant to fill it. Nothing was recorded as sent. Check the form in Chrome, then fill it again.";
+/// An approval given with a fill was withdrawn before its form was sent.
+const WITHDRAWN: &str = "Automatic submission was turned off, so nothing was sent.";
+const NOT_CONFIRMED: &str = "Submission was not confirmed";
 const SUBMIT_UNCLEAR: &str = "The assistant did not say whether the form was sent.";
 /// After a send, when the app could not close sending again: that conversation is not used again.
 const SENT_NOT_SHUT: &str = "Your application was sent, but the app could not close sending again, so the assistant will not use that form's conversation again.";
@@ -653,6 +997,13 @@ fn settle(dir: &Path, step: Step, before: Option<&Value>) -> Outcome {
         }
         return Ok(app);
     };
+    if step == Step::Continue {
+        // The agent's own record again. The person was on the page, so it may say they sent it.
+        return read_application(dir).map_err(|e| {
+            let _ = write_json_in_place(&file, before);
+            (e, false)
+        });
+    }
     let after: Value = read_json(&file).unwrap_or(Value::Null);
     let said = after["state"].as_str().unwrap_or_default();
     let state = match (step, said) {
@@ -781,6 +1132,7 @@ pub fn source_words(source: &str) -> &'static str {
         "profile" => "From your profile",
         "answer" => "From your answer",
         "file" => "Attached file",
+        "person" => "Done by you",
         _ => "",
     }
 }
@@ -788,7 +1140,6 @@ pub fn source_words(source: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::Job;
 
     fn sample(state: &str, left: bool) -> String {
         let left = if left {
@@ -1303,6 +1654,234 @@ mod tests {
         let _ = std::fs::remove_dir_all(s.paths.data.parent().unwrap());
     }
 
+    /// Jobs with their documents, and nothing to run them with: steps are looked at, not started.
+    fn with_ready_jobs(ids: &[&str]) -> State {
+        let paths = temp_paths();
+        for id in ids {
+            paths
+                .save_job(&Job {
+                    id: (*id).into(),
+                    status: Status::Ready,
+                    apply_session: format!("ses_{id}"),
+                    ..Job::default()
+                })
+                .unwrap();
+            for file in ["cv.json", "letter.json", "cv.pdf", "letter.pdf"] {
+                std::fs::write(paths.job_dir(id).join(file), "{}").unwrap();
+            }
+            assert!(has_documents(&paths.job_dir(id)));
+        }
+        State::open(paths, None)
+    }
+
+    fn working_on(s: &mut State, id: &str, step: Step) {
+        let held = s.per_job_mut(id);
+        held.applying = Some(step);
+        held.run = Some(Run {
+            session: format!("ses_{id}"),
+            status: step.status().into(),
+        });
+    }
+
+    fn put(s: &mut State, id: &str) {
+        enqueue(s, id, Some("https://acme.example/apply".into()));
+    }
+
+    fn next_id(s: &mut State) -> Option<String> {
+        next_fill(s).map(|q| q.job_id)
+    }
+
+    fn done(s: State) {
+        let _ = std::fs::remove_dir_all(s.paths.data.parent().unwrap());
+    }
+
+    #[test]
+    fn one_fill_at_a_time_and_a_pause_lets_the_next_start() {
+        let mut s = with_ready_jobs(&["A", "B", "C", "D"]);
+        working_on(&mut s, "A", Step::Fill);
+        for id in ["B", "C", "D"] {
+            put(&mut s, id);
+        }
+        assert!(s.apply_running("A") && !s.apply_queued("A"));
+        assert!(s.apply_queued("B") && !s.apply_running("B"));
+        assert_eq!(next_id(&mut s), None, "A is being filled");
+
+        // A question holds A, not the ones behind it.
+        s.questions.push(crate::state::Question {
+            session: "ses_A".into(),
+            form: "f".into(),
+            fields: Vec::new(),
+            at: 0,
+        });
+        assert_eq!(next_id(&mut s).as_deref(), Some("B"));
+        working_on(&mut s, "B", Step::Fill);
+        assert_eq!(next_id(&mut s), None, "B is being filled");
+
+        // So does a tab handed to the person, until that very call ends.
+        assert!(on_tool(&mut s, "ses_B", "call_1", Some(HANDOFF_TOOL)));
+        assert!(s.needs_person(&s.paths.load_job("B").unwrap()));
+        assert_eq!(s.status_of(s.run_for("B").unwrap()), IN_CHROME);
+        assert!(!on_tool(&mut s, "ses_B", "call_0", None), "another call");
+        assert!(on_tool(&mut s, "ses_B", "call_1", None));
+        assert_eq!(next_id(&mut s), None, "B goes on");
+
+        // Cancelled, it never starts. A finished one makes room.
+        withdraw(&mut s, "C");
+        assert!(!s.apply_queued("C"));
+        finish(&mut s, "B", Step::Fill, Err(("x".into(), false)), None);
+        assert_eq!(next_id(&mut s).as_deref(), Some("D"));
+        assert_eq!(next_id(&mut s), None);
+        done(s);
+    }
+
+    #[test]
+    fn a_form_open_for_the_person_does_not_hold_the_queue() {
+        let mut s = with_ready_jobs(&["A", "B", "C"]);
+        working_on(&mut s, "A", Step::HandOver);
+        put(&mut s, "B");
+        put(&mut s, "C");
+        // Sent by hand while it waited: dropped.
+        crate::state::set_status(&mut s, "B", Status::Applied);
+        assert!(!s.apply_queued("B"));
+        put(&mut s, "B");
+        assert_eq!(next_id(&mut s).as_deref(), Some("C"));
+        done(s);
+    }
+
+    #[test]
+    fn approval_belongs_to_one_new_fill_and_stays_withdrawn() {
+        let mut s = with_ready_jobs(&["A", "B", "C"]);
+        put(&mut s, "A");
+        assert!(!s.apply_automatic("A"), "off by default");
+        s.auto_submit = true;
+        assert!(!s.apply_automatic("A"), "never for one started before");
+        put(&mut s, "B");
+        assert!(s.apply_automatic("B"));
+        working_on(&mut s, "C", Step::Fill);
+        s.per_job_mut("C").approval = Some(Approval::new());
+
+        s.set_auto_submit(false);
+        assert!(!s.apply_automatic("B") && !s.apply_automatic("C"));
+        assert!(s.apply_queued("B"), "still filled, for a review");
+        s.set_auto_submit(true);
+        assert!(!s.apply_automatic("B") && !s.apply_automatic("C"));
+
+        // One whose form may have gone is always reviewed.
+        s.paths
+            .update_job("C", |job| job.send_tried = true)
+            .unwrap();
+        let job = s.paths.load_job("C").unwrap();
+        assert!(!submits_automatically(&s, &job));
+        done(s);
+    }
+
+    #[test]
+    fn only_a_clean_new_fill_is_sent_automatically() {
+        let app = |state: &str, left| -> Application {
+            serde_json::from_str(&sample(state, left)).unwrap()
+        };
+        // Without a server a submit that would start says the assistant is not ready.
+        let submits = |approval: Option<Approval>, app: Application, tried: bool| {
+            let mut s = with_ready_jobs(&["A"]);
+            s.paths
+                .update_job("A", |job| job.send_tried = tried)
+                .unwrap();
+            s.per_job_mut("A").approval = approval;
+            finish(&mut s, "A", Step::Fill, Ok(app), None);
+            let started = s.error.is_some();
+            assert_eq!(started, s.application_alerts.is_empty());
+            done(s);
+            started
+        };
+        let live = || Some(Approval::new());
+        assert!(submits(live(), app("filled", false), false));
+        assert!(!submits(None, app("filled", false), false));
+        assert!(!submits(live(), app("filled", true), false));
+        assert!(!submits(live(), app("needs_person", true), false));
+        assert!(!submits(live(), app("failed", false), false));
+        assert!(
+            !submits(live(), app("filled", false), true),
+            "may have gone"
+        );
+        let mut empty = app("filled", false);
+        empty.fields.clear();
+        assert!(!submits(live(), empty, false), "nothing on record");
+        let withdrawn = Approval::new();
+        withdrawn.withdraw();
+        assert!(!submits(Some(withdrawn), app("filled", false), false));
+    }
+
+    #[test]
+    fn an_automatic_send_says_so_and_an_unclear_one_is_not_tried_again() {
+        let mut s = with_ready_jobs(&["A", "B"]);
+        for id in ["A", "B"] {
+            let dir = s.paths.job_dir(id);
+            std::fs::write(dir.join("application.json"), sample("submitted", false)).unwrap();
+            s.per_job_mut(id).approval = Some(Approval::new());
+            s.paths.update_job(id, |job| job.send_tried = true).unwrap();
+        }
+        let sent: Application = serde_json::from_str(&sample("submitted", false)).unwrap();
+        finish(&mut s, "A", Step::Submit, Ok(sent), None);
+        let app = read_application(&s.paths.job_dir("A")).unwrap();
+        assert_eq!(app.submitted_by.as_deref(), Some("assistant"));
+        assert_eq!(app.other["automatic"], true);
+        assert_eq!(
+            s.paths.load_job("A").unwrap().history.last().unwrap().note,
+            "Submitted automatically by the assistant"
+        );
+
+        let unclear = Err((SUBMIT_UNCLEAR.into(), false));
+        finish(&mut s, "B", Step::Submit, unclear, None);
+        assert!(s.run_for("B").is_none() && !s.apply_queued("B"));
+        assert!(s.per_job["B"].approval.is_none());
+        assert_eq!(s.application_alerts.last().unwrap().1, NOT_CONFIRMED);
+        s.auto_submit = true;
+        put(&mut s, "B");
+        assert!(!s.apply_automatic("B"));
+
+        // Withdrawn just before it went: nothing failed, it waits for a review.
+        s.apply_queue.clear();
+        let stopped = Err((WITHDRAWN.into(), false));
+        finish(&mut s, "B", Step::Submit, stopped, None);
+        assert!(s.per_job["B"].apply_failed.is_none());
+        assert_eq!(s.application_alerts.last().unwrap().1, "Ready for review");
+        done(s);
+    }
+
+    #[test]
+    fn a_fill_carries_on_where_the_person_left_it() {
+        let paths = temp_paths();
+        let dir = paths.job_dir("A");
+        std::fs::create_dir_all(&dir).unwrap();
+        let before: Value = serde_json::from_str(&sample("needs_person", true)).unwrap();
+        // Its own record counts, with what was filled since.
+        let mut after: Value = serde_json::from_str(&sample("filled", false)).unwrap();
+        after["fields"][2]["value"] = json!("5,000,000 NGN");
+        write_app(&dir, &after);
+        let app = settle(&dir, Step::Continue, Some(&before)).unwrap();
+        assert_eq!(
+            (app.state.as_str(), app.fields[2].value.as_str()),
+            ("filled", "5,000,000 NGN")
+        );
+        // A broken one does not lose what there was.
+        std::fs::write(dir.join("application.json"), "{ not json").unwrap();
+        assert!(settle(&dir, Step::Continue, Some(&before)).is_err());
+        assert_eq!(read_application(&dir).unwrap().state, "needs_person");
+        let _ = std::fs::remove_dir_all(paths.data.parent().unwrap());
+    }
+
+    #[test]
+    fn changing_the_documents_takes_a_waiting_fill_off_the_queue() {
+        let mut s = with_ready_jobs(&["A"]);
+        s.auto_submit = true;
+        put(&mut s, "A");
+        s.notify_application("A", "old news");
+        withdraw(&mut s, "A");
+        assert!(!s.apply_queued("A") && !s.apply_automatic("A"));
+        assert!(s.application_alerts.is_empty());
+        done(s);
+    }
+
     #[test]
     fn source_in_words() {
         assert_eq!(source_words("cv:12"), "From your CV");
@@ -1341,7 +1920,6 @@ mod tests {
 #[cfg(test)]
 mod real_apply {
     use super::*;
-    use crate::store::Job;
     use std::process::{Child, Command};
 
     struct Forms {
@@ -1516,6 +2094,7 @@ mod real_apply {
             id: id.into(),
             on_session: Box::new(|s| println!("session {s}")),
             warning: Default::default(),
+            approval: None,
         };
         let mut s = State::open(paths.clone(), None);
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1647,6 +2226,7 @@ mod real_apply {
                 id: "account".into(),
                 on_session: Box::new(|s| println!("session {s}")),
                 warning: Default::default(),
+                approval: None,
             }
             .run(Step::Fill, &format!("{}/account", forms.url));
             println!("account: {filled:?}");

@@ -3,7 +3,7 @@
 
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
@@ -96,6 +96,37 @@ const PAGES = {
       postuler: { ...button("Postuler"), form: true },
       postulerlink: button("Postuler"),
       weiter: button("Weiter"),
+      // Moving on, by ordinary buttons and links: on the last step any of these may send.
+      nextjs: button("Next"),
+      saveNext: button("Save and continue"),
+      review: button("Review"),
+      nextlink: { tag: "a", text: "Continue", attrs: { href: "/apply/2" } },
+      arrow: button(""),
+      applynow: { tag: "a", text: "Apply now", attrs: { href: "/apply/form" } },
+      odd: { tag: "button", text: "OK", attrs: { type: "whatever" }, form: true },
+      box: { tag: "div", text: "", holds: true },
+      // Filling, and moving safely.
+      back: { tag: "button", text: "Back", attrs: { type: "submit" }, form: true },
+      addsubmit: { tag: "button", text: "Add another job", attrs: {}, form: true },
+      month: button("", { "aria-label": "Next month" }),
+      level: button("How did you hear about this application?", { "aria-haspopup": "listbox" }),
+      option: { tag: "li", text: "Applications engineer, next level", attrs: { role: "option" }, form: true },
+      question: { tag: "label", text: "Why do you want to submit this application?", control: { tag: "textarea", form: true } },
+      tab2: { tag: "button", text: "Education", attrs: { type: "button", role: "tab" } },
+      // Checks that a person is there.
+      robot: { tag: "div", text: "I'm not a robot", attrs: { role: "checkbox" } },
+      captcha: { tag: "iframe", attrs: { title: "reCAPTCHA" } },
+      frame: { tag: "iframe", attrs: { title: "Form" } },
+      // After approval: submit controls that are not clearly this application's.
+      savedraft: { tag: "button", text: "Save application", attrs: { type: "submit" }, form: true },
+      withdraw: { tag: "button", text: "Withdraw application", attrs: { type: "submit" }, form: true },
+      subnext: { tag: "button", text: "Submit and continue", attrs: { type: "submit" }, form: true },
+      linkedin: { tag: "button", text: "Apply with LinkedIn", attrs: { type: "submit" }, form: true },
+      confirmonly: { tag: "button", text: "Confirm", attrs: { type: "submit" }, form: true },
+      agree: { tag: "label", text: "I confirm and submit that this is true", control: { tag: "input", attrs: { type: "checkbox" }, form: true } },
+      away: { tag: "a", text: "Submit a review", attrs: { href: "https://acme.example/reviews" } },
+      finishapp: { tag: "button", text: "Complete application", attrs: { type: "submit" }, form: true },
+      applyform: { tag: "button", text: "Apply now", attrs: { type: "submit" }, form: true },
       // The joined label stops at 200 characters, before the aria-label.
       long: button("Read the terms and conditions carefully. ".repeat(6), { "aria-label": "Submit application" }),
       // A box labelled by a password field's label: not the password field itself.
@@ -119,6 +150,8 @@ const PAGES = {
   6: { url: APPLY.replace("://", "://www."), elements: {} },
   7: { url: "https://other.example/apply", elements: {} },
   4: { url: APPLY.replace("https:", "http:"), elements: {} },
+  // A check in a frame of its own: only the frame's address says what it is.
+  21: { url: "https://challenges.cloudflare.com/turnstile/x", elements: { box: { tag: "input", attrs: { type: "checkbox" } } } },
   // A password manager's popup covers the page: on the application's site, and on the person's own tab.
   14: { url: APPLY, covered: true, elements: { next: { tag: "button", text: "Next", attrs: { type: "submit" }, form: true } } },
   // LinkedIn, open in the person's own tab or reached by a link.
@@ -162,11 +195,15 @@ process.env.DEADBOLT_PASSPHRASE = "never passed on"
 process.env.OPENCODE_PASSWORD = "the server's password"
 const hooks = {}
 const tools = {}
-await gate.setup({
+// The plugin's storage, which outlives a restart of the app.
+const STORAGE = new Map()
+const setup = (hooks, tools) => gate.setup({
+  storage: { get: async (key) => STORAGE.get(key), set: async (key, value) => void STORAGE.set(key, value) },
   mcp: { transform: async (f) => f({ get: (name) => (name === "browse" ? { command: [FAKE], environment: { FAKE_BROWSE_PAGES: join(dir, "pages.json"), FAKE_BROWSE_FILLS: FILLS } } : undefined) }) },
   session: { get: async ({ sessionID }) => SESSIONS[sessionID] },
   tool: { hook: async (name, f) => (hooks[name] = f), transform: async (f) => f({ add: (tool) => (tools[tool.name] = tool) }) },
 })
+await setup(hooks, tools)
 const SESSIONS = {
   find: { metadata: { kind: "find", hosts: ["jobboard.example", "indeed.com"] }, location: { directory: dir } },
   web: { metadata: { kind: "find", hosts: [] }, location: { directory: dir } },
@@ -175,7 +212,20 @@ const SESSIONS = {
   applyA: { metadata: { jobID: JOB, applyUrl: APPLY, company: "Acme · Ltd\n", role: "Data Analyst", submitAllowed: false }, location: { directory: dir } },
 }
 // An applying session the person approved.
-const approvedSession = (id) => (SESSIONS[id] = { metadata: { jobID: JOB, applyUrl: APPLY, submitAllowed: true }, location: { directory: dir } })
+const approvedSession = async (id, tab = 3) => {
+  SESSIONS[id] = { metadata: { jobID: JOB, applyUrl: APPLY, submitAllowed: true }, location: { directory: dir } }
+  await opens(id, tab)
+}
+// Browse's answer to an applying session opening its tab.
+const opens = (sessionID, tab) =>
+  hooks["execute.after"]({ tool: "browse_navigate", input: { url: APPLY }, sessionID, id: "o", status: "completed", result: { content: [{ type: "text", text: `{ "tab": ${tab} }` }] } })
+// An applying session like applyA whose own tab is this one.
+const applyIn = async (tab) => {
+  const id = `applyA in ${tab}`
+  SESSIONS[id] ??= SESSIONS.applyA
+  await opens(id, tab)
+  return id
+}
 
 // The gate's verdict: true, or the reason it refused.
 const verdict = async (tool, input, sessionID = "find") => {
@@ -378,7 +428,8 @@ test("the tab list shows a session its own tabs only", async () => {
   }
   assert.deepEqual(await list("lister"), [61, 65])
   assert.deepEqual(await list("lister", { output: JSON.stringify({ tabs: TABS }), content: [] }, {}), [61, 65])
-  assert.deepEqual(await list("applyA"), [3, 6])
+  assert.deepEqual(await list("applyA"), [], "it opened none yet")
+  assert.deepEqual(await list(await applyIn(3)), [3])
   assert.deepEqual(await list("none"), [])
   assert.match(await list("lister", { content: [{ type: "text", text: "62: Inbox (3) - amara@example.com" }] }), /could not be read/)
 })
@@ -422,7 +473,7 @@ test("looking for jobs stays on https", async () => {
 })
 
 test("clicks go by ref or selector only", async () => {
-  for (const [sessionID, tab, ref] of [["find", 1, "title"], ["applyA", 3, "add"]]) {
+  for (const [sessionID, tab, ref] of [["find", 1, "title"], [await applyIn(3), 3, "add"]]) {
     assert.equal(await verdict("click", { tab, ref, timeout: 5000 }, sessionID), true)
     for (const extra of [{ x: 1, y: 1 }, { position: { x: 1, y: 1 } }, { force: true }, { modifiers: ["Meta"] }, { clickCount: 2 }, { button: "middle" }])
       assert.match(await verdict("click", { tab, ref, ...extra }, sessionID), /by ref or selector only/, JSON.stringify(extra))
@@ -430,82 +481,173 @@ test("clicks go by ref or selector only", async () => {
   }
 })
 
-test("applying stays in tabs on the application's site", async () => {
-  const apply = (tool, input) => verdict(tool, input, "applyA")
-  for (const tab of [3, 6, "blank"]) assert.equal(await apply("snapshot", { tab }), true, String(tab))
-  assert.match(await apply("snapshot", { tab: 7 }), /not on the application's site/)
-  for (const tab of [1, 2, 4, 99]) assert.match(await apply("snapshot", { tab }), /not on the application's site/, String(tab))
-  assert.match(await apply("click", { tab: 2, ref: "inbox" }), /not on the application's site/)
-  assert.match(await apply("fill", { tab: 2, selector: "#q", value: "x" }), /not on the application's site/)
-  assert.match(await apply("navigate", { tab: 2, url: APPLY }), /not on the application's site/)
-  assert.equal(await apply("navigate", { url: APPLY }), true)
-  assert.match(await apply("tabs", { action: "close", tab: 2 }), /not on the application's site/)
-  assert.equal(await apply("tabs", { action: "close", tab: 3 }), true)
-  // The person can always be handed a tab.
-  assert.equal(await apply("handoff", { tab: 2 }), true)
+test("an application works in one new tab, its own", async () => {
+  SESSIONS.one = { metadata: SESSIONS.applyA.metadata, location: { directory: dir } }
+  const apply = (tool, input) => verdict(tool, input, "one")
+  // A form left open on the same site, by the person or an earlier fill, is not a place to work.
+  assert.match(await apply("snapshot", { tab: 3 }), /in a new tab first/)
+  assert.match(await apply("navigate", { tab: 3, url: APPLY }), /in a new tab first/)
+  assert.match(await apply("tabs", { action: "new", url: APPLY, id: "open-already" }), /without an id/)
+  assert.match(await apply("navigate", { url: "https://acme.example/other" }), /application's own address/)
+  // Opened to stay: Browse closes idle tabs, and the review may be later.
+  for (const [tool, input] of [["navigate", { url: APPLY, keepOpen: false }], ["tabs", { action: "new", url: APPLY }]]) {
+    const event = { tool: `browse_${tool}`, input, sessionID: "one", id: "n" }
+    await hooks["execute.before"](event)
+    assert.equal(event.input.keepOpen, true, tool)
+  }
+  await opens("one", 3)
+  for (const tool of ["snapshot", "wait_for", "scroll", "screenshot", "handoff"]) assert.equal(await apply(tool, { tab: 3 }), true, tool)
+  assert.equal(await apply("snapshot", { tab: "3" }), true)
+  // No second one, and none of the others, on the application's site or not.
+  for (const input of [["navigate", { url: APPLY }], ["tabs", { action: "new", url: APPLY }], ["tabs", { action: "new" }]]) assert.match(await apply(...input), /already has its tab/)
+  await opens("one", 6)
+  for (const tab of [6, 2, 99, undefined]) for (const tool of ["snapshot", "click", "fill", "navigate", "handoff"]) assert.match(await apply(tool, { tab, ref: "name", url: APPLY }), /not the tab you opened|already has its tab/, `${tool} ${tab}`)
+  assert.match(await apply("tabs", { action: "close", tab: 3 }), /stays open/)
   assert.equal(await apply("status", {}), true)
 })
 
+test("the application's tab is used only on the application's site", async () => {
+  for (const tab of [3, 6, '"blank"']) assert.equal(await verdict("snapshot", { tab: String(tab).replaceAll('"', "") }, await applyIn(tab)), true, String(tab))
+  for (const tab of [7, 1, 2, 4, 99]) {
+    const id = await applyIn(tab)
+    for (const tool of ["snapshot", "click", "fill"]) assert.match(await verdict(tool, { tab, ref: "inbox", value: "x" }, id), /not on the application's site/, `${tool} ${tab}`)
+    // The person can still be handed it.
+    assert.equal(await verdict("handoff", { tab }, id), true)
+  }
+})
+
+test("an application keeps its tab after a restart, until the tab's id is another's", async () => {
+  SESSIONS.kept = { metadata: SESSIONS.applyA.metadata, location: { directory: dir } }
+  await opens("kept", 3)
+  // The plugin loaded afresh, with only its storage.
+  const again = {}
+  await setup(again, {})
+  const fresh = (input) => again["execute.before"]({ tool: "browse_snapshot", input, sessionID: "kept", id: "r" })
+  await fresh({ tab: 3 })
+  await assert.rejects(fresh({ tab: 6 }), /not the tab you opened/)
+  // The browser restarted too, and gave the id to another application's tab.
+  await opens("one", 3)
+  await opens(await applyIn(3), 3)
+  const later = {}
+  await setup(later, {})
+  await assert.rejects(later["execute.before"]({ tool: "browse_snapshot", input: { tab: 3 }, sessionID: "kept", id: "r" }), /in a new tab first/)
+})
+
+test("an approval sends only its own application's form", async () => {
+  await approvedSession("applyB", 6)
+  const other = await applyIn(3)
+  assert.equal(await verdict("snapshot", { tab: 3 }, other), true)
+  assert.match(await verdict("click", { tab: 3, ref: "submit" }, "applyB"), /not the tab you opened/)
+  const event = { tool: "browse_tabs", input: {}, sessionID: "applyB", status: "completed", result: { content: [{ text: JSON.stringify({ tabs: [{ tab: 3, url: APPLY }, { tab: 6, url: APPLY }] }) }] } }
+  await hooks["execute.after"](event)
+  assert.deepEqual(JSON.parse(event.result.content[0].text).tabs.map((t) => t.tab), [6])
+})
+
 test("a popup over the page can be dismissed, and nothing is clicked behind it", async () => {
-  const apply = (tool, input) => verdict(tool, input, "applyA")
+  const id = await applyIn(14)
   // Browse itself says the popup is there, so the look is let through.
-  assert.equal(await apply("snapshot", { tab: 14 }), true)
-  assert.equal(await apply("press", { tab: 14, key: "Escape" }), true)
-  assert.match(await apply("click", { tab: 14, ref: "next" }), /Could not check/)
-  assert.match(await apply("press", { tab: 15, key: "Escape" }), /not on the application's site/)
+  assert.equal(await verdict("snapshot", { tab: 14 }, id), true)
+  assert.equal(await verdict("press", { tab: 14, key: "Escape" }, id), true)
+  assert.match(await verdict("click", { tab: 14, ref: "next" }, id), /Could not check/)
+  assert.match(await verdict("press", { tab: 15, key: "Escape" }, await applyIn(15)), /not on the application's site/)
 })
 
 test("a call names one target", async () => {
   for (const tool of ["click", "upload", "type"])
-    assert.match(await verdict(tool, { tab: 3, ref: "name", selector: "button[type=submit]", files: `jobs/${JOB}/cv.pdf`, text: "x" }, "applyA"), /not both/, tool)
+    assert.match(await verdict(tool, { tab: 3, ref: "name", selector: "button[type=submit]", files: `jobs/${JOB}/cv.pdf`, text: "x" }, await applyIn(3)), /not both/, tool)
 })
 
 test("controls that send are found", async () => {
   for (const ref of ["submit", "icon", "golabel", "applylink", "submitdiv"])
-    assert.match(await verdict("click", { tab: 3, ref }, "applyA"), /has not approved/, ref)
-  for (const ref of ["name", "add", "next", "attach"]) assert.equal(await verdict("click", { tab: 3, ref }, "applyA"), true, ref)
+    assert.match(await verdict("click", { tab: 3, ref }, await applyIn(3)), /has not approved/, ref)
+  for (const ref of ["name", "add", "attach"]) assert.equal(await verdict("click", { tab: 3, ref }, await applyIn(3)), true, ref)
 })
 
 test("controls that send are found in other languages, and in any one label", async () => {
   for (const ref of ["absenden", "enviar", "wyslij", "gonder", "bevestig", "postuler", "long"])
-    assert.match(await verdict("click", { tab: 3, ref }, "applyA"), /has not approved/, ref)
-  for (const ref of ["postulerlink", "weiter"]) assert.equal(await verdict("click", { tab: 3, ref }, "applyA"), true, ref)
+    assert.match(await verdict("click", { tab: 3, ref }, await applyIn(3)), /has not approved/, ref)
+})
+
+test("a button that might send is the person's to click", async () => {
+  for (const ref of ["next", "nextjs", "saveNext", "review", "nextlink", "weiter", "arrow", "postulerlink", "applynow", "apply", "applycv", "odd", "box"])
+    assert.match(await verdict("click", { tab: 3, ref }, await applyIn(3)), /or might .*has not approved.*handoff/, ref)
+})
+
+test("filling and moving safely go on", async () => {
+  for (const ref of ["back", "addsubmit", "month", "level", "option", "question", "tab2"]) assert.equal(await verdict("click", { tab: 3, ref }, await applyIn(3)), true, ref)
+})
+
+test("checks that a person is there are never the agent's", async () => {
+  const id = await applyIn(3)
+  for (const ref of ["robot", "captcha"]) assert.match(await verdict("click", { tab: 3, ref }, id), /a person is there/, ref)
+  assert.match(await verdict("fill", { tab: 3, ref: "robot", checked: true }, id), /a person is there/)
+  assert.match(await verdict("click", { tab: 3, ref: "frame" }, id), /inside the frame/)
+  await approvedSession("robots")
+  assert.match(await verdict("click", { tab: 3, ref: "robot" }, "robots"), /Only the submit click/)
+  // Waiting for one that clears on its own is fine.
+  assert.equal(await verdict("wait_for", { tab: 3, text: "Apply" }, "robots"), true)
 })
 
 test("files go to a file field", async () => {
   const files = `jobs/${JOB}/cv.pdf`
-  for (const ref of ["cv", "cvlabel", "attach", "applycv"]) assert.equal(await verdict("upload", { tab: 3, ref, files }, "applyA"), true, ref)
-  for (const ref of ["submit", "golabel", "apply"]) assert.match(await verdict("upload", { tab: 3, ref, files }, "applyA"), /sends the application/, ref)
-  assert.match(await verdict("upload", { tab: 3, files }, "applyA"), /by ref or selector/)
-  assert.match(await verdict("upload", { tab: 2, ref: "inbox", files }, "applyA"), /not on the application's site/)
+  for (const ref of ["cv", "cvlabel", "attach"]) assert.equal(await verdict("upload", { tab: 3, ref, files }, await applyIn(3)), true, ref)
+  for (const ref of ["submit", "golabel", "apply", "applycv", "next"]) assert.match(await verdict("upload", { tab: 3, ref, files }, await applyIn(3)), /might send the application/, ref)
+  assert.match(await verdict("upload", { tab: 3, files }, await applyIn(3)), /by ref or selector/)
+  assert.match(await verdict("upload", { tab: 2, ref: "inbox", files }, await applyIn(2)), /not on the application's site/)
   // PDFs named after the person, as the app makes them now.
-  assert.equal(await verdict("upload", { tab: 3, ref: "cv", files: `jobs/${JOB}/Amara Okafor CV.pdf` }, "applyA"), true)
+  assert.equal(await verdict("upload", { tab: 3, ref: "cv", files: `jobs/${JOB}/Amara Okafor CV.pdf` }, await applyIn(3)), true)
 })
 
 test("an approval allows one submit click", async () => {
-  approvedSession("once")
+  await approvedSession("once")
   const click = (ref, sessionID = "once") => verdict("click", { tab: 3, ref }, sessionID)
   assert.match(await click("add"), /Only the submit click/)
   assert.equal(await click("submit"), true)
-  assert.match(await click("submit"), /already used/)
-  assert.match(await click("icon"), /already used/)
+  for (const ref of ["submit", "applyform", "icon"]) assert.match(await click(ref), /already used/)
   // Two clicks at once: one goes through.
-  approvedSession("twice")
-  const both = await Promise.all([click("submit", "twice"), click("icon", "twice")])
+  await approvedSession("twice")
+  const both = await Promise.all([click("submit", "twice"), click("applyform", "twice")])
   assert.equal(both.filter((v) => v === true).length, 1, JSON.stringify(both))
   // A new approval allows one more.
+  await opens("once", 3)
   SESSIONS.once.metadata.submitAllowed = false
   assert.equal(await verdict("status", {}, "once"), true)
   SESSIONS.once.metadata.submitAllowed = true
   assert.equal(await click("submit"), true)
 })
 
+test("an approval lets only a clear submit button through", async () => {
+  await approvedSession("clear")
+  const click = (ref, id = "clear") => verdict("click", { tab: 3, ref }, id)
+  for (const ref of ["icon", "next", "nextjs", "review", "arrow", "odd", "box", "savedraft", "withdraw", "subnext", "linkedin", "confirmonly", "agree", "away", "applynow", "postulerlink", "signin", "name", "option"])
+    assert.match(await click(ref), /Only the submit click/, ref)
+  // None of those used the approval up.
+  assert.equal(await click("submit"), true)
+  for (const ref of ["finishapp", "applyform", "submitdiv", "absenden", "enviar", "wyslij", "gonder", "bevestig", "postuler"]) {
+    await approvedSession(`clear ${ref}`)
+    assert.equal(await click(ref, `clear ${ref}`), true, ref)
+  }
+})
+
+test("nothing can be changed once approved", async () => {
+  await approvedSession("closed")
+  for (const [tool, input] of [["fill", { ref: "name", value: "x" }], ["type", { ref: "name", text: "x" }], ["select", { ref: "level", values: "x" }], ["press", { key: "Tab" }], ["hover", { ref: "name" }], ["upload", { ref: "cv", files: `jobs/${JOB}/cv.pdf` }], ["navigate", { url: APPLY }], ["navigate", { action: "back" }]])
+    assert.match(await verdict(tool, { tab: 3, ...input }, "closed"), /approved as it is/, tool)
+})
+
 test("dialogs are accepted one at a time, and only once approved", async () => {
-  approvedSession("dialogs")
-  assert.match(await verdict("dialog", { tab: 3, action: "accept" }, "applyA"), /could send/)
-  assert.equal(await verdict("dialog", { tab: 3, action: "dismiss" }, "applyA"), true)
-  assert.equal(await verdict("dialog", { tab: 3, action: "accept" }, "dialogs"), true)
-  for (const id of ["applyA", "dialogs"]) assert.match(await verdict("dialog", { tab: 3, auto: "accept" }, id), /each dialog on its own/, id)
+  const waiting = await applyIn(3)
+  assert.match(await verdict("dialog", { tab: 3, action: "accept" }, waiting), /could send/)
+  assert.equal(await verdict("dialog", { tab: 3, action: "dismiss" }, waiting), true)
+  assert.match(await verdict("dialog", { tab: 3, auto: "accept" }, waiting), /each dialog on its own/)
+  await approvedSession("dialogs")
+  const accept = (more) => verdict("dialog", { tab: 3, action: "accept", ...more }, "dialogs")
+  assert.match(await accept(), /submit button first/)
+  assert.equal(await verdict("click", { tab: 3, ref: "submit" }, "dialogs"), true)
+  assert.match(await accept({ promptText: "Yes" }), /without typing/)
+  assert.match(await accept({ auto: "accept" }), /each dialog on its own/)
+  assert.equal(await accept(), true)
+  assert.match(await accept(), /already accepted/)
 })
 
 test("the browser stays shut without the app's metadata", async () => {
@@ -563,6 +705,46 @@ test("an applying session writes only its own job's record", async () => {
   assert.match(await edit("write", { filePath: "x.json" }, "missing"), /Could not check/)
 })
 
+test("files are read only in the data folder", async () => {
+  SESSIONS.reader = { metadata: { kind: "chat" }, location: { directory: dir } }
+  for (const [tool, input] of [
+    ["read", { path: "cv.md" }],
+    ["read", { path: join(dir, "Documents", "..odd name.txt") }],
+    ["read", { path: dir }],
+    ["grep", { pattern: "SQL" }],
+    ["glob", { pattern: "**/*.json", path: "jobs" }],
+  ])
+    assert.equal(await edit(tool, input, "reader"), true, JSON.stringify(input))
+  for (const path of ["../chats/a.json", join(dir, "../chats/a.json"), "jobs/../../chats", "..", "/", "~", "~/.ssh/id", `${dir}-other/x`, 7])
+    for (const tool of ["read", "grep", "glob", "list"]) assert.match(await edit(tool, { path }, "reader"), /Read only files/, `${tool} ${path}`)
+  assert.match(await edit("read", { filePath: "../chats/a.json" }, "reader"), /Read only files/)
+  assert.match(await edit("read", { path: "cv.md" }, "missing"), /Read only files/)
+  const link = join(dir, "outside")
+  symlinkSync(tmpdir(), link, "junction")
+  assert.match(await edit("read", { path: link }, "reader"), /Read only files/)
+  assert.match(await edit("opencode_worktree_remove", {}, "applyA"), /Worktree tools/)
+})
+
+test("a write names its file by path or filePath, never two files", async () => {
+  const own = `jobs/${JOB}/application.json`
+  for (const tool of ["edit", "write", "multiedit"]) {
+    for (const input of [{ path: own }, { filePath: own }, { path: own, filePath: own }, { path: join(dir, own) }]) assert.equal(await edit(tool, input, "applyA"), true, `${tool} ${JSON.stringify(input)}`)
+    for (const input of [
+      { path: "answers.json" },
+      { path: `jobs/${JOB}/../JobB/application.json` },
+      { path: own, filePath: "answers.json" },
+      { path: "answers.json", filePath: own },
+      { path: null, filePath: own },
+      { path: own, filePath: "" },
+      { path: [own] },
+      { path: `${own}\0.txt` },
+      { path: "" },
+      {},
+    ])
+      assert.match(await edit(tool, input, "applyA"), /Write only/, `${tool} ${JSON.stringify(input)}`)
+  }
+})
+
 test("every other session writes only the files its kind writes", async () => {
   const job = "jobs/Acme Data Analyst (2)"
   const WRITES = {
@@ -608,7 +790,8 @@ test("job ids follow the app's folder rule", async () => {
 
 const fills = () => (existsSync(FILLS) ? readFileSync(FILLS, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : [])
 // site_password's answer, or the reason it refused.
-const sitePassword = async (input, sessionID = "applyA") => {
+const sitePassword = async (input, sessionID) => {
+  sessionID ??= await applyIn(input.tab)
   try {
     return (await tools.site_password.execute(input, { sessionID })).content
   } catch (e) {
@@ -617,7 +800,7 @@ const sitePassword = async (input, sessionID = "applyA") => {
 }
 
 test("password fields are not typed into by the agent", async () => {
-  const apply = (tool, input) => verdict(tool, input, "applyA")
+  const apply = async (tool, input) => verdict(tool, input, await applyIn(3))
   assert.match(await apply("fill", { tab: 3, ref: "pw", value: "hunter2" }), /site_password/)
   assert.match(await apply("fill", { tab: 3, fields: [{ ref: "email", value: "a@b.c" }, { ref: "pw", value: "hunter2" }] }), /site_password/)
   assert.match(await apply("type", { tab: 3, ref: "pw", text: "hunter2" }), /site_password/)
@@ -628,14 +811,14 @@ test("password fields are not typed into by the agent", async () => {
 })
 
 test("a sign-in or new-account button may be clicked before approval, an application's submit may not", async () => {
-  const apply = (input) => verdict("click", input, "applyA")
+  const apply = async (input) => verdict("click", input, await applyIn(3))
   assert.equal(await apply({ tab: 3, ref: "signin" }), true)
   assert.equal(await apply({ tab: 3, ref: "create" }), true)
-  assert.match(await apply({ tab: 3, ref: "applypw" }), /would send the application/)
-  assert.match(await apply({ tab: 3, ref: "plainsignin" }), /would send the application/)
-  assert.match(await apply({ tab: 3, ref: "submit" }), /would send the application/)
-  assert.match(await apply({ tab: 3, ref: "registercv" }), /would send the application/)
-  assert.match(await apply({ tab: 3, ref: "hidden" }), /would send the application/)
+  assert.match(await apply({ tab: 3, ref: "applypw" }), /would send the application, or might/)
+  assert.match(await apply({ tab: 3, ref: "plainsignin" }), /would send the application, or might/)
+  assert.match(await apply({ tab: 3, ref: "submit" }), /would send the application, or might/)
+  assert.match(await apply({ tab: 3, ref: "registercv" }), /would send the application, or might/)
+  assert.match(await apply({ tab: 3, ref: "hidden" }), /would send the application, or might/)
 })
 
 test("site_password exists only with the app's logins, and only for applying", async () => {
@@ -643,8 +826,9 @@ test("site_password exists only with the app's logins, and only for applying", a
   assert.equal(tools.site_password.options.permission, "site_password")
   assert.match(await sitePassword({ tab: 3, ref: "pw" }, "find"), /refused: Passwords are only filled in an application session/)
   assert.match(await sitePassword({ tab: 3, ref: "pw" }, "none"), /refused: Passwords are only filled/)
-  approvedSession("approvedPw")
+  await approvedSession("approvedPw")
   assert.match(await sitePassword({ tab: 3, ref: "pw" }, "approvedPw"), /refused: The form was approved/)
+  assert.match(await sitePassword({ tab: 9, ref: "pw" }, await applyIn(3)), /refused: This is not the tab you opened/)
   assert.match(await sitePassword({ tab: 7, ref: "pw" }), /refused: This tab is not on the application's site/)
   assert.match(await sitePassword({ tab: 2, ref: "inbox" }), /refused: This tab is not on the application's site/)
   assert.match(await sitePassword({ tab: 3, ref: "email" }), /refused: That is not a password field/)

@@ -59,6 +59,10 @@ pub struct Job {
     /// The conversation that filled the application form, so handing it over or submitting it
     /// happens in the same conversation and browser tab.
     pub apply_session: String,
+    /// The form was given to the person or the assistant to send at least once, so it may have
+    /// gone. It is never sent automatically after that.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub send_tried: bool,
     /// Conversations about the job that older versions kept, deleted with it.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub sessions: Vec<String>,
