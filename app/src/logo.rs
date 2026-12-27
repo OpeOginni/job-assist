@@ -271,21 +271,15 @@ fn is_public_host(host: Host<&str>) -> bool {
     match host {
         Host::Domain(d) => {
             let d = d.trim_end_matches('.').to_ascii_lowercase();
-            if d.is_empty()
-                || !d.contains('.')
-                || d == "localhost"
-                || d.ends_with(".localhost")
-                || d.ends_with(".local")
-                || d.ends_with(".internal")
-                || d.ends_with(".example")
-                || matches!(d.as_str(), "example.com" | "example.net" | "example.org")
-                || d.ends_with(".example.com")
-                || d.ends_with(".example.net")
-                || d.ends_with(".example.org")
-            {
-                return false;
-            }
-            true
+            d.contains('.')
+                && !d.ends_with(".localhost")
+                && !d.ends_with(".local")
+                && !d.ends_with(".internal")
+                && !d.ends_with(".example")
+                && !matches!(d.as_str(), "example.com" | "example.net" | "example.org")
+                && !d.ends_with(".example.com")
+                && !d.ends_with(".example.net")
+                && !d.ends_with(".example.org")
         }
         Host::Ipv4(ip) => is_public_ip(IpAddr::V4(ip)),
         Host::Ipv6(ip) => is_public_ip(IpAddr::V6(ip)),
