@@ -20,6 +20,9 @@ const downloads = [
   { os: "win", file: "windows-x64.exe", label: "Windows" },
 ]
 
+const title = "J*b Assist | Job search for Mac and Windows"
+const description = "Find openings that fit your experience, tailor your CV and review applications before sending. Free and open source for Mac and Windows."
+
 const nav = "flex items-center gap-3.5 text-[13px] font-semibold sm:gap-[26px] sm:text-[15px]"
 ---
 
@@ -28,9 +31,21 @@ const nav = "flex items-center gap-3.5 text-[13px] font-semibold sm:gap-[26px] s
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>J*b Assist | Job search for Mac and Windows</title>
-<meta name="description" content="Find openings that fit your experience, tailor your CV and review applications before sending. Free and open source for Mac and Windows.">
-<meta property="og:image" content={shot(first.image, "light")}>
+<title>{title}</title>
+<meta name="description" content={description}>
+<link rel="canonical" href={Astro.site}>
+<!-- The preview X, WhatsApp, iMessage, Slack and others show for a link. They need the image's full address. -->
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="J*b Assist">
+<meta property="og:url" content={Astro.site}>
+<meta property="og:title" content={title}>
+<meta property="og:description" content={description}>
+<meta property="og:image" content={new URL("/img/og.jpg", Astro.site)}>
+<meta property="og:image:type" content="image/jpeg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="J*b Assist. Find your next role. A large asterisk in polished teal metal.">
+<meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="/img/icon.png?v=asterisk">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -58,8 +73,12 @@ const nav = "flex items-center gap-3.5 text-[13px] font-semibold sm:gap-[26px] s
   </svg>
 
   <header class="page flex items-center justify-between gap-4 py-5 sm:py-[27px]">
-    <div class="flex items-center gap-[5px] text-[18px] font-bold tracking-[-1px] sm:gap-2.5 sm:text-[23px]">
-      <svg class="w-[27px] text-accent sm:w-[34px]" viewBox="0 0 40 40" aria-hidden="true"><path d="M20 3v34M5 11l30 18M5 29l30-18" fill="none" stroke="currentColor" stroke-width="7" stroke-linecap="round"/></svg>J*b Assist
+    <div id="brand" class="flex items-center gap-[5px] text-[18px] font-bold tracking-[-1px] sm:gap-2.5 sm:text-[23px]">
+      <span class="relative w-[27px] sm:w-[34px]" aria-hidden="true">
+        <svg class="w-full text-accent" viewBox="0 0 40 40"><path d="M20 3v34M5 11l30 18M5 29l30-18" fill="none" stroke="currentColor" stroke-width="7" stroke-linecap="round"/></svg>
+        <span class="metal absolute -inset-px" hidden></span>
+      </span>
+      <span>J<span class="text-accent">*</span>b Assist</span>
     </div>
     <nav class={nav} aria-label="Project">
       <a href="#inside">How it works</a>
@@ -198,6 +217,46 @@ async function linkInstallers() {
   }
 }
 linkInstallers().catch(() => {}).then(recommend).catch(() => {})
+
+// The logo in metal: it turns once when the page opens, and spins while the pointer is on the name.
+// The flat one stays until the metal has loaded, and for people who turned animations off.
+const brand = document.querySelector<HTMLElement>("#brand")!
+const metal = brand.querySelector<HTMLElement>(".metal")!
+const FRAMES = 60
+const PACE = 18 // milliseconds a frame at full speed
+const at = (frame: number) => `${(frame / (FRAMES - 1)) * 100}%`
+const shown = () => Math.round((parseFloat(getComputedStyle(metal).backgroundPositionX) / 100) * (FRAMES - 1)) % FRAMES
+let turn: Animation | undefined
+function spin(frames: number, timing: KeyframeAnimationOptions) {
+  const from = shown()
+  turn?.cancel()
+  turn = metal.animate(
+    [{ backgroundPositionX: at(from), easing: `steps(${frames})` }, { backgroundPositionX: at(from + frames) }],
+    { fill: "forwards", ...timing },
+  )
+  return turn
+}
+async function polish() {
+  metal.hidden = false
+  const strip = new Image()
+  strip.src = getComputedStyle(metal).backgroundImage.slice(5, -2)
+  await strip.decode()
+  brand.querySelector("svg")!.style.visibility = "hidden"
+  spin(2 * FRAMES, { duration: 4000, easing: "cubic-bezier(.45, 0, .25, 1)" })
+  brand.onpointerenter = () => {
+    spin(20, { duration: 40 * PACE, easing: "cubic-bezier(.33, 0, .67, .33)" }).onfinish = () =>
+      spin(FRAMES, { duration: FRAMES * PACE, iterations: Infinity })
+  }
+  brand.onpointerleave = () => {
+    let left = FRAMES - shown()
+    if (left < 25) left += FRAMES
+    spin(left, { duration: 2 * left * PACE, easing: "cubic-bezier(.33, .67, .67, 1)" })
+  }
+}
+// After the page has loaded: Safari runs this script before the stylesheet that names the image is in.
+if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
+  addEventListener("load", () => polish().catch(() => (metal.hidden = true)))
+}
 </script>
 </body>
 </html>

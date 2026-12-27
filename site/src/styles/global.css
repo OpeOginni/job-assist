@@ -63,6 +63,14 @@
   }
 }
 
+/* The header's logo in metal: 60 frames of half a turn, side by side. Both its faces are the same, so it loops. */
+.metal {
+  background: url(/img/logo-spin-light.avif) 0 0 / 6000% 100% repeat-x;
+  @media (prefers-color-scheme: dark) {
+    background-image: url(/img/logo-spin-dark.avif);
+  }
+}
+
 /* A download link's arrow, or its system's logo once the script knows it (data-os). */
 .primary:not([data-os])::before {
   content: "↓";
