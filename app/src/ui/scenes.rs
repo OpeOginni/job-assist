@@ -689,6 +689,7 @@ pub const SCENES: &[Scene] = &[
     ("scored-good", |s| {
         base(s);
         with_jobs(s);
+        with_saved_chats(s);
         s.selected = Some("g1".into());
     }),
     ("scored-good-collapsed", |s| {
@@ -877,7 +878,10 @@ pub const SCENES: &[Scene] = &[
         });
         job.step = Some(crate::prepare::STEPS[1]);
     }),
-    ("documents", |s| with_documents(s, false)),
+    ("documents", |s| {
+        with_documents(s, false);
+        with_saved_chats(s);
+    }),
     ("confirm-fill", |s| {
         with_documents(s, false);
         s.per_job_mut("g1").pending_form =
@@ -1014,7 +1018,10 @@ pub const SCENES: &[Scene] = &[
         s.chat_messages.clear();
         with_models(s);
     }),
-    ("assistant-chat", with_chat),
+    ("assistant-chat", |s| {
+        with_chats(s);
+        s.chat_messages.pop();
+    }),
     ("assistant-chat-draft", |s| {
         with_chat(s);
         s.chat_busy = false;
@@ -1028,7 +1035,10 @@ pub const SCENES: &[Scene] = &[
         s.model_menu = true;
     }),
     // ---- Applying ----
-    ("apply-review", |s| with_application(s, "filled", false)),
+    ("apply-review", |s| {
+        with_application(s, "filled", false);
+        with_saved_chats(s);
+    }),
     ("apply-needs-person", |s| {
         with_application(s, "needs_person", true)
     }),
@@ -1280,6 +1290,11 @@ fn with_chats(s: &mut State) {
     with_chat(s);
     s.chat_busy = false;
     s.chat_title = Some("Data analyst roles".into());
+    with_saved_chats(s);
+}
+
+/// The chats listed under Assistant in the sidebar.
+fn with_saved_chats(s: &mut State) {
     const HOUR: u64 = 3_600_000;
     let now = crate::chat::now();
     let entry = |id: &str, title: &str, ago: u64| crate::chat::ChatEntry {
