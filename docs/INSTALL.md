@@ -3,10 +3,6 @@
 Choose your computer under [All downloads](https://assist.opeoginni.dev/#download).
 The installer comes directly from [GitHub Releases](https://github.com/OpeOginni/job-assist/releases/latest).
 
-This app is new and not yet "signed" (registered with Apple or Microsoft, which costs money).
-Because of that, your computer will warn you when you install it, and again for each new version.
-The steps below show exactly what to click.
-
 ## On a Mac
 
 Works on Macs with Apple chips (M1 or newer) running macOS 13 Ventura or later, and on Intel Macs
@@ -16,12 +12,17 @@ running macOS 12 Monterey or later.
    `macos-x64.dmg` for Intel. A window opens.
 2. Drag **J*b Assist** onto the **Applications** folder in that window.
 3. Open your **Applications** folder and double-click **J*b Assist**.
-4. A message says Apple could not check the app. Click **Done** (on macOS 13 and 14: **Cancel**),
+4. If macOS asks you to confirm opening an app downloaded from the internet, click **Open**.
+
+For versions before 0.5.0, you may see a warning that Apple could not check the app.
+If you downloaded it from the official release page:
+
+1. Click **Done** (on macOS 13 and 14: **Cancel**),
    not "Move to Trash".
-5. Open **System Settings**, click **Privacy & Security** in the sidebar, and scroll down (on
+2. Open **System Settings**, click **Privacy & Security** in the sidebar, and scroll down (on
    macOS 12: **System Preferences**, then **Security & Privacy**).
    Next to the message that "J*b Assist" (or "Jb Assist") was blocked, click **Open Anyway**.
-6. Enter your Mac password if asked, then click **Open Anyway** once more (on macOS 13 and 14 the
+3. Enter your Mac password if asked, then click **Open Anyway** once more (on macOS 13 and 14 the
    button is called **Open**).
 
 From then on it opens like any other app. You can eject the "Jb Assist" disk in Finder

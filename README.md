@@ -33,8 +33,7 @@ Give it your CV once. It then:
 ## Get started
 
 1. **Install the app.** [Download it](https://github.com/OpeOginni/job-assist/releases/latest)
-   and follow the [install guide](docs/INSTALL.md). Your computer will warn you that the app is not
-   signed yet. The guide shows what to click.
+   and follow the [install guide](docs/INSTALL.md). Windows may warn you about the unsigned installer.
 2. **Connect your AI account.** Your browser opens so you can sign in.
 3. **Add your CV.** Drop in a PDF or Word file, or paste the text.
 4. **Find jobs.** Click "Find jobs for me", paste a job link, or ask the Assistant in plain words, such

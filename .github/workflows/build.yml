@@ -72,6 +72,7 @@ jobs:
           if-no-files-found: ignore
 
   macos:
+    environment: ${{ github.ref_type == 'tag' && 'apple-release' || 'mac-preview' }}
     if: startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && (inputs.platform == 'macos' || inputs.platform == 'both' || inputs.platform == 'all'))
     runs-on: macos-15
     timeout-minutes: 60
@@ -92,6 +93,16 @@ jobs:
         run: cargo test --workspace --locked
       - name: Build the app and disk image
         run: packaging/macos/build-app.sh
+      - &sign-mac
+        name: Sign and notarize the Mac release
+        if: github.ref_type == 'tag'
+        env:
+          APPLE_P12: ${{ secrets.APPLE_P12 }}
+          APPLE_P12_PASSWORD: ${{ secrets.APPLE_P12_PASSWORD }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_KEY_ID: ${{ secrets.APPLE_KEY_ID }}
+          APPLE_ISSUER_ID: ${{ secrets.APPLE_ISSUER_ID }}
+        run: bash packaging/macos/sign-release.sh
       - name: Self-test the bundled app
         run: |
           JSA_DATA_DIR="$RUNNER_TEMP/jsa" "dist/Jb Assist.app/Contents/MacOS/job-search-assistant" --self-test
@@ -103,6 +114,7 @@ jobs:
           if-no-files-found: error
 
   macos-intel:
+    environment: ${{ github.ref_type == 'tag' && 'apple-release' || 'mac-preview' }}
     if: startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && (inputs.platform == 'macos-intel' || inputs.platform == 'macos-intel-monterey' || inputs.platform == 'both' || inputs.platform == 'all'))
     runs-on: macos-15-intel
     timeout-minutes: 90
@@ -124,9 +136,10 @@ jobs:
         run: cargo test --workspace --locked
       - name: Build the app and disk image
         run: packaging/macos/build-app.sh
+      - *sign-mac
       - name: Self-test the bundled app
         run: |
-          xcrun vtool -show-build "dist/Jb Assist.app/Contents/MacOS/job-search-assistant" | grep -q "minos $MACOS_MIN"
+          grep -q "minos $MACOS_MIN" <<< "$(xcrun vtool -show-build "dist/Jb Assist.app/Contents/MacOS/job-search-assistant")"
           JSA_DATA_DIR="$RUNNER_TEMP/jsa" "dist/Jb Assist.app/Contents/MacOS/job-search-assistant" --self-test
           grep -qx ok "$RUNNER_TEMP/jsa/logs/selftest.txt"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

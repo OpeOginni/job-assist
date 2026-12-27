@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds an ad-hoc signed app and disk image for the host Mac architecture.
+# Builds the app for the host Mac. Release jobs sign it in a separate step.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -45,15 +45,7 @@ codesign --force --sign - "$app/Contents/MacOS/job-search-assistant"
 codesign --force --sign - "$app"
 codesign --verify --deep --strict "$app"
 
-# The disk image: the app beside a link to Applications, so it can be dragged across.
-staging="$(mktemp -d)"
-trap 'rm -rf "$staging"' EXIT
-ditto "$app" "$staging/$name.app"
-ln -s /Applications "$staging/Applications"
-rm -f "$dmg"
-for attempt in 1 2 3 4 5; do  # hdiutil sometimes reports "resource busy" on CI machines
-  hdiutil create -quiet -fs APFS -format ULFO -volname "$name" -srcfolder "$staging" "$dmg" && break
-  [ "$attempt" -lt 5 ] || exit 1
-  sleep 5
-done
-echo "$dmg"
+if [ "${GITHUB_REF_TYPE:-}" = tag ]; then
+  exit 0
+fi
+bash "$root/packaging/macos/dmg.sh" "$app" "$dmg"
