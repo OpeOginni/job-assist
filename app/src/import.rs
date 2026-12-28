@@ -4,6 +4,8 @@
 use std::io::Read;
 use std::path::Path;
 
+use reader_core::{CancelToken, Document};
+use reader_export::{Format, Options, TextMode, export};
 use serde_json::json;
 
 use crate::opencode::{AGENT, Client, ModelRef};
@@ -34,10 +36,10 @@ pub fn extract(path: &Path) -> Result<String, String> {
         return Err("That file is larger than 20 MB, too large for a CV. Try a smaller copy, or paste your CV here.".into());
     }
     let text = match ext.as_str() {
-        // It panics on some fonts, which would leave the import running for ever.
-        "pdf" => std::panic::catch_unwind(|| pdf_extract::extract_text(path))
+        // A panic here would leave the import running for ever.
+        "pdf" => std::panic::catch_unwind(|| pdf_text(path))
             .ok()
-            .and_then(Result::ok)
+            .flatten()
             .ok_or(NO_TEXT)?,
         "docx" => docx_text(path)?,
         _ => decode_text(
@@ -48,6 +50,24 @@ pub fn extract(path: &Path) -> Result<String, String> {
         return Err(NO_TEXT.into());
     }
     Ok(text)
+}
+
+/// A PDF's lines in reading order. None when a page can't be read: a CV with a page missing would look
+/// whole.
+fn pdf_text(path: &Path) -> Option<String> {
+    let doc = Document::open(path).ok()?;
+    let pages: Vec<usize> = (0..doc.page_count()).collect();
+    let options = Options {
+        format: Format::Text,
+        text_mode: TextMode::Lines,
+        ..Options::default()
+    };
+    let mut text = Vec::new();
+    let report = export(&doc, &pages, &options, None, &CancelToken::new(), &mut text).ok()?;
+    report
+        .failed_pages
+        .is_empty()
+        .then(|| String::from_utf8(text).ok())?
 }
 
 /// A text file's characters: UTF-8, UTF-16 with a byte-order mark, else Windows-1252.
@@ -496,9 +516,9 @@ mod tests {
         );
     }
 
-    /// A font map `pdf_extract` panics on.
+    /// The reader before Darkline panicked on this font map, as it did on a LaTeX CV's icons.
     #[test]
-    fn a_pdf_its_reader_panics_on_is_an_error() {
+    fn reads_a_pdf_with_an_unknown_font_map() {
         let mut pdf = String::from("%PDF-1.4\n");
         let mut at = Vec::new();
         for (n, object) in [
@@ -522,11 +542,9 @@ mod tests {
         pdf += &format!("trailer<</Size 6/Root 1 0 R>>\nstartxref\n{xref}\n%%EOF");
         let path = std::env::temp_dir().join(format!("jsa-{}.pdf", uuid::Uuid::new_v4().simple()));
         std::fs::write(&path, pdf).unwrap();
-        let panics = std::panic::catch_unwind(|| pdf_extract::extract_text(&path)).is_err();
         let read = extract(&path);
         std::fs::remove_file(&path).unwrap();
-        assert!(panics);
-        assert_eq!(read, Err(NO_TEXT.into()));
+        assert_eq!(read.unwrap().trim(), "A");
     }
 
     #[test]

@@ -23,7 +23,8 @@ base64 = "0.22"
 png = "0.18"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "ico"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
-pdf-extract = "0.12"
+reader-core.workspace = true
+reader-export.workspace = true
 zip = { version = "9", default-features = false, features = ["deflate"] }
 url = "2"
 
