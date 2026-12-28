@@ -34,7 +34,11 @@ pub fn extract(path: &Path) -> Result<String, String> {
         return Err("That file is larger than 20 MB, too large for a CV. Try a smaller copy, or paste your CV here.".into());
     }
     let text = match ext.as_str() {
-        "pdf" => pdf_extract::extract_text(path).map_err(|_| NO_TEXT.to_owned())?,
+        // It panics on some fonts, which would leave the import running for ever.
+        "pdf" => std::panic::catch_unwind(|| pdf_extract::extract_text(path))
+            .ok()
+            .and_then(Result::ok)
+            .ok_or(NO_TEXT)?,
         "docx" => docx_text(path)?,
         _ => decode_text(
             &std::fs::read(path).map_err(|e| format!("Could not read {}: {e}", path.display()))?,
@@ -490,6 +494,39 @@ mod tests {
                 .any(|l| l == "Mathematics Teacher, Greenfield College, Lagos (2018 - 2024)"),
             "{docx}"
         );
+    }
+
+    /// A font map `pdf_extract` panics on.
+    #[test]
+    fn a_pdf_its_reader_panics_on_is_an_error() {
+        let mut pdf = String::from("%PDF-1.4\n");
+        let mut at = Vec::new();
+        for (n, object) in [
+            "<</Type/Catalog/Pages 2 0 R>>",
+            "<</Type/Pages/Kids[3 0 R]/Count 1>>",
+            "<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Contents 4 0 R/Resources<</Font<</F 5 0 R>>>>>>",
+            "<</Length 29>>stream\nBT /F 12 Tf 9 99 Td (A) Tj ET\nendstream",
+            "<</Type/Font/Subtype/Type1/BaseFont/Helvetica/ToUnicode/Unknown>>",
+        ]
+        .iter()
+        .enumerate()
+        {
+            at.push(pdf.len());
+            pdf += &format!("{} 0 obj{object}endobj\n", n + 1);
+        }
+        let xref = pdf.len();
+        pdf += "xref\n0 6\n0000000000 65535 f \n";
+        for at in at {
+            pdf += &format!("{at:010} 00000 n \n");
+        }
+        pdf += &format!("trailer<</Size 6/Root 1 0 R>>\nstartxref\n{xref}\n%%EOF");
+        let path = std::env::temp_dir().join(format!("jsa-{}.pdf", uuid::Uuid::new_v4().simple()));
+        std::fs::write(&path, pdf).unwrap();
+        let panics = std::panic::catch_unwind(|| pdf_extract::extract_text(&path)).is_err();
+        let read = extract(&path);
+        std::fs::remove_file(&path).unwrap();
+        assert!(panics);
+        assert_eq!(read, Err(NO_TEXT.into()));
     }
 
     #[test]
