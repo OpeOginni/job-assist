@@ -201,8 +201,14 @@ const setup = (hooks, tools) => gate.setup({
   storage: { get: async (key) => STORAGE.get(key), set: async (key, value) => void STORAGE.set(key, value) },
   mcp: { transform: async (f) => f({ get: (name) => (name === "browse" ? { command: [FAKE], environment: { FAKE_BROWSE_PAGES: join(dir, "pages.json"), FAKE_BROWSE_FILLS: FILLS } } : undefined) }) },
   session: { get: async ({ sessionID }) => SESSIONS[sessionID] },
-  tool: { hook: async (name, f) => (hooks[name] = f), transform: async (f) => f({ add: (tool) => (tools[tool.name] = tool) }) },
+  tool: {
+    hook: async (name, f) => (hooks[name] = f),
+    transform: async (f) =>
+      f({ list: () => Object.keys(tools).map((id) => ({ id })), add: (tool) => (tools[tool.name] = tool), remove: (id) => delete tools[id] }),
+  },
 })
+// OpenCode's own tools for git worktrees are there when the plugin loads.
+Object.assign(tools, { opencode_worktree_create: {}, opencode_worktree_remove: {} })
 await setup(hooks, tools)
 const SESSIONS = {
   find: { metadata: { kind: "find", hosts: ["jobboard.example", "indeed.com"] }, location: { directory: dir } },
@@ -361,6 +367,40 @@ test("LinkedIn stays closed, however it is reached", async () => {
   for (const url of [LINK, "https://www.indeed.com/viewjob?jk=1", "https://www.google.com/search?q=jobs"])
     await assert.rejects(fetch(url), /Use web search/)
   await fetch("https://company.com/careers")
+})
+
+test("a page is read by its address, as text", async (t) => {
+  const pages = {
+    "https://company.com/jobs/7": [
+      "text/html; charset=utf-8",
+      `<html><head><title>Data Analyst</title><style>p{color:red}</style><script>if (a < b) track("<p>no</p>")</script></head>
+       <body><!-- <p>hidden</p> --><nav><a href="/jobs">All\n jobs</a><svg><title>Menu</title></svg></nav><img alt="Acme &amp; Co" src="/logo.png">
+       <h1>Data&nbsp;Analyst</h1><p>Pay &lt; &#163;40k &amp; <b>bonus</b>, 3 < 5</p><ul><li>SQL</li><li></li><li>Caf&#xe9; &Eacute;cole &ndash; &foo;</li></ul></body></html>`,
+    ],
+    "https://company.com/jobs.txt": ["text/plain", "Data <Analyst>\n  Lagos"],
+    "https://company.com/cv.pdf": ["application/pdf", "%PDF"],
+    "https://company.com/big": ["text/plain", "x".repeat(5 * 1024 * 1024 + 1)],
+    "https://company.com/unclosed": ["text/html", "<!--".repeat(500000) + "<a ".repeat(500000)],
+  }
+  t.mock.method(globalThis, "fetch", async (url) => {
+    const [type, body] = pages[url] ?? ["text/html", "<p>Sign in</p>"]
+    const response = new Response(body, { status: url.endsWith("/gone") ? 404 : 200, headers: { "content-type": type } })
+    return Object.defineProperty(response, "url", { value: url.endsWith("/moved") ? "https://www.linkedin.com/jobs/view/1/" : url })
+  })
+  const read = async (url) => (await tools.webfetch.execute({ url })).content
+  assert.equal(
+    await read("https://company.com/jobs/7"),
+    "Data Analyst\nAll jobs (https://company.com/jobs)\n![Acme & Co](https://company.com/logo.png)\nData Analyst\nPay < £40k & bonus, 3 < 5\n- SQL\n- Café École – &foo;",
+  )
+  assert.equal(await read("https://company.com/jobs.txt"), "Data <Analyst>\n  Lagos")
+  assert.equal(await read("https://company.com/unclosed"), "")
+  await assert.rejects(read("https://company.com/cv.pdf"), /not a page of text/)
+  await assert.rejects(read("https://company.com/big"), /too big/)
+  await assert.rejects(read("https://company.com/gone"), /404/)
+  await assert.rejects(read("https://company.com/moved"), /Use web search/)
+  await assert.rejects(read("file:///etc/hosts"), /http or https/)
+  await assert.rejects(read("https://me:secret@company.com/"), /http or https/)
+  assert.equal(tools.webfetch.options.permission, "webfetch")
 })
 
 test("a page's whole text is read only in the agent's own tabs", async () => {
@@ -723,6 +763,7 @@ test("files are read only in the data folder", async () => {
   symlinkSync(tmpdir(), link, "junction")
   assert.match(await edit("read", { path: link }, "reader"), /Read only files/)
   assert.match(await edit("opencode_worktree_remove", {}, "applyA"), /Worktree tools/)
+  assert.deepEqual(Object.keys(tools).filter((id) => id.includes("worktree")), [], "and no agent is offered them")
 })
 
 test("a write names its file by path or filePath, never two files", async () => {

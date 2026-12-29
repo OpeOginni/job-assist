@@ -146,10 +146,10 @@ The app is named **J*b Assist** (filesystem paths, folders and installer filenam
 
 ## 2. Starting, talking to and stopping OpenCode
 
-- **A pinned OpenCode (2.6.7) ships inside the app.** The app starts `opencode serve --stdio --port 0`
+- **A pinned OpenCode (2.7.0) ships inside the app.** The app starts `opencode serve --stdio --port 0`
   with a random password and reads the server address from its first output line. No install step, and
   the version the skills were tested on is the version that runs.
-- **Updating the pinned parts (last done 2026-12-23).** Rune takes the commit OpenCode's own desktop
+- **Updating the pinned parts (last done 2026-12-23, OpenCode 2026-12-29).** Rune takes the commit OpenCode's own desktop
   app ships with, so it has been used in earnest. OpenCode, Browse and Deadbolt are pinned by version
   and hash in `scripts/fetch-sidecars.sh`; compare Browse's tool list before and after, because the
   submit gate refuses tools it does not know. Rust crates wait until a release is a week old.
@@ -163,6 +163,10 @@ The app is named **J*b Assist** (filesystem paths, folders and installer filenam
   the event stream. A small hand-written client, as Hex does. No client crate exists.
 - **Skills, agents and the submit-gate plugin are compiled into the app** and written to the app's
   OpenCode config folder on every launch, so an app update always brings matching skills.
+- **No agent gets Code Mode (`execute`), and the gate plugin brings its own `webfetch` (2026-12-29).**
+  OpenCode 2.7 took its `webfetch` tool away in favour of `fetch()` in Code Mode. Code Mode's `file()` and
+  `fetch()` never reach a plugin's hooks, so the gate could not check what is read, written or opened. The
+  Assistant needs `webfetch` for a pasted job link when Chrome is not connected.
 
 ## 3. Where data lives (changed by the owner on 2026-12-07)
 

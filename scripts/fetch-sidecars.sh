@@ -5,7 +5,7 @@
 # no Windows build yet). Runs on macOS and in Git Bash on Windows.
 set -euo pipefail
 
-OPENCODE_VERSION=2.6.7
+OPENCODE_VERSION=2.7.0
 BROWSE_VERSION=0.5.1
 # Deadbolt has no stable release yet: a dev build, pinned by its SHA-256 from Anomaly's release manifest
 # (https://anoma.ly/release/deadbolt/cli/dev.json).
@@ -29,7 +29,7 @@ fi
 case "$target" in
   aarch64-apple-darwin)
     opencode_asset=opencode-darwin-arm64.zip
-    opencode_sha=d9e33dc8611784f98bfdf290a43fa3cd08c6c3da81e241bea583fe09c728ce51
+    opencode_sha=241b846a3008c6b5ca091f50d9cedcfcebd21b298d51e9b83c451bb2821a055c
     browse_pkg=browse-darwin-arm64
     browse_sha=510e1d7d482449b806d17fb4340ce02db1c8964fc1bdb9dca70f57598096345e
     deadbolt_sha=cf9b4c9ef393e7836ab5f3025d5c5b1ed9a1001670b7ff538f86ca652febb74e
@@ -37,7 +37,7 @@ case "$target" in
     exe= ;;
   x86_64-apple-darwin)
     opencode_asset=opencode-darwin-x64-baseline.zip
-    opencode_sha=f903b6fc3554c1531b8425da925681b14f29a489ca35858851731ed85d7754f1
+    opencode_sha=9bcce90660ab5f1e95e255d6f4fb7c4eaabfbd521fedd701e72d24b6bfa5c2bd
     browse_pkg=browse-darwin-x64
     browse_sha=3f71c7bbe2547a0305d479a003f82c6fd7f353ae58e87911457260a9d4d26176
     deadbolt_sha=0ed2255923ad01ab139556ed56796d2a04755f24b0cf702982ec950c138d660c
@@ -45,7 +45,7 @@ case "$target" in
     exe= ;;
   x86_64-pc-windows-msvc)
     opencode_asset=opencode-windows-x64-baseline.zip
-    opencode_sha=3c983d26dba540fd984ba5c49af219ac5dc59067ee45ed3b293e500b6dbd3ea6
+    opencode_sha=1f908035437f885563af1c1613b9f23d6bb88b10ce758acf3b1bc6666700b469
     browse_pkg=browse-windows-x64
     browse_sha=17ebbe9c7127dae208d20a015cd2e9cb651a42c827805a94d9831cffb66707e9
     deadbolt_sha=

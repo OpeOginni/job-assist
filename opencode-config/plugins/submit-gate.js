@@ -204,6 +204,124 @@ const neverOpened = (url) => {
 }
 const LEAVE_CLOSED = "Use web search to find the posting on the employer's site."
 
+// Reading a page by its address, without the browser. OpenCode 2.7 has this only inside Code Mode, whose file() and fetch()
+// never reach the checks in this file, so agents get no Code Mode and the tool OpenCode used to have is here.
+const MAX_PAGE_BYTES = 5 * 1024 * 1024
+const webfetch = {
+  name: "webfetch",
+  description: "Read a web page or text file by its http or https address. Answers with its text, with links and pictures as Markdown.",
+  input: {
+    type: "object",
+    properties: { url: { type: "string", description: "The full address." } },
+    required: ["url"],
+    additionalProperties: false,
+  },
+  options: { codemode: false, permission: "webfetch" },
+  execute: async ({ url }) => {
+    const { protocol, username, password } = new URL(url)
+    if (!["https:", "http:"].includes(protocol) || username || password) throw new Error("Give an http or https address without a user name or password.")
+    const response = await fetch(url, {
+      signal: AbortSignal.timeout(30000),
+      headers: {
+        "User-Agent": "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko); compatible; OpenCode-User/1.0; +https://opencode.ai",
+        Accept: "text/markdown, text/plain;q=0.9, text/html;q=0.8, */*;q=0.1",
+        "Accept-Language": "en-US,en;q=0.9",
+      },
+    })
+    if (neverOpened(response.url)) throw new Error(LEAVE_CLOSED)
+    if (!response.ok) throw new Error(`The site answered with an error (${response.status}).`)
+    const type = response.headers.get("content-type") ?? ""
+    if (!/^(text\/|application\/(\w+\+)?(json|xml)\b)/i.test(type)) throw new Error(`This is not a page of text (${type || "no type"}).`)
+    const chunks = []
+    let size = 0
+    for await (const chunk of response.body ?? []) {
+      size += chunk.length
+      if (size > MAX_PAGE_BYTES) throw new Error("This page is too big to read.")
+      chunks.push(chunk)
+    }
+    const body = Buffer.concat(chunks).toString("utf8")
+    return { content: /html/i.test(type) ? htmlText(body, response.url) : body }
+  },
+}
+
+// What a page's text leaves out, each with where it ends.
+const SKIPPED = new Map(["script", "style", "noscript", "template", "iframe", "object", "svg"].map((name) => [name, new RegExp(`</${name}\\b`, "gi")]))
+const INLINE = new Set(["a", "abbr", "b", "bdi", "cite", "code", "em", "font", "i", "img", "label", "mark", "q", "s", "small", "span", "strong", "sub", "sup", "time", "u", "wbr"])
+// The characters pages write by name: the ones HTML needs, common punctuation, and Latin-1's from 160 on, in order.
+const ENTITIES = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", ndash: "–", mdash: "—", lsquo: "‘", rsquo: "’", ldquo: "“", rdquo: "”", bull: "•", hellip: "…", euro: "€", trade: "™" }
+"nbsp iexcl cent pound curren yen brvbar sect uml copy ordf laquo not shy reg macr deg plusmn sup2 sup3 acute micro para middot cedil sup1 ordm raquo frac14 frac12 frac34 iquest Agrave Aacute Acirc Atilde Auml Aring AElig Ccedil Egrave Eacute Ecirc Euml Igrave Iacute Icirc Iuml ETH Ntilde Ograve Oacute Ocirc Otilde Ouml times Oslash Ugrave Uacute Ucirc Uuml Yacute THORN szlig agrave aacute acirc atilde auml aring aelig ccedil egrave eacute ecirc euml igrave iacute icirc iuml eth ntilde ograve oacute ocirc otilde ouml divide oslash ugrave uacute ucirc uuml yacute thorn yuml"
+  .split(" ")
+  .forEach((name, i) => (ENTITIES[name] = String.fromCharCode(160 + i)))
+const decode = (text) =>
+  text.includes("&")
+    ? text.replace(/&(?:#x([0-9a-f]{1,6})|#(\d{1,7})|([a-z][a-z0-9]{1,7}));/gi, (whole, hex, dec, name) => {
+        if (name) return ENTITIES[name] ?? whole
+        const code = hex ? parseInt(hex, 16) : Number(dec)
+        return code <= 0x10ffff ? String.fromCodePoint(code) : whole
+      })
+    : text
+const TAG = /^<([/!?]?)([a-z][a-z0-9]*)([^>]*)>/i
+const attribute = (name) => new RegExp(`(?:^|\\s)${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s"']+))`, "i")
+const [HREF, SRC, ALT] = ["href", "src", "alt"].map(attribute)
+const read = (attrs, pattern) => {
+  const value = pattern.exec(attrs)
+  return value ? decode(value[1] ?? value[2] ?? value[3]).trim() : ""
+}
+const address = (attrs, pattern, base) => {
+  const raw = read(attrs, pattern)
+  if (!raw || /^(#|data:|javascript:)/i.test(raw)) return null
+  try {
+    return new URL(raw, base).href
+  } catch {
+    return null
+  }
+}
+// A page's text, a line for each block. It goes through the page once, so no page can keep the engine busy.
+const htmlText = (html, base) => {
+  let out = ""
+  let link = null
+  const say = (text) => (out += decode(text.replace(/\s+/g, " ")))
+  let at = 0
+  while (at < html.length) {
+    const open = html.indexOf("<", at)
+    if (open !== at) say(html.slice(at, open < 0 ? html.length : open))
+    if (open < 0) break
+    if (html.startsWith("<!--", open)) {
+      const end = html.indexOf("-->", open + 2)
+      at = end < 0 ? html.length : end + 3
+      continue
+    }
+    const next = html.indexOf("<", open + 1)
+    const tag = TAG.exec(html.slice(open, next < 0 ? html.length : next))
+    if (!tag) {
+      say("<")
+      at = open + 1
+      continue
+    }
+    const [whole, closing, given, attrs] = tag
+    const name = given.toLowerCase()
+    at = open + whole.length
+    const end = !closing && !attrs.endsWith("/") && SKIPPED.get(name)
+    if (end) {
+      end.lastIndex = at
+      at = end.exec(html)?.index ?? html.length
+    } else if (name === "a") {
+      if (closing && link) out += ` (${link})`
+      link = closing ? null : address(attrs, HREF, base)
+    } else if (name === "img") {
+      const [alt, src] = [read(attrs, ALT), address(attrs, SRC, base)]
+      if (alt || src) out += ` ![${alt}](${src ?? ""}) `
+    } else if (name === "td" || name === "th") out += " "
+    else if (name === "li") out += closing ? "\n" : "\n- "
+    else if (!INLINE.has(name)) out += "\n"
+  }
+  return out
+    .split("\n")
+    .map((line) => line.replace(/\s+/g, " ").trim())
+    .filter((line) => line && line !== "-")
+    .join("\n")
+}
+
 // The person's own accounts, where they are signed in. A looking session reads none of them, also in a tab it opened that a
 // link took there. Banks are too many to list.
 const PERSONAL = [
@@ -745,6 +863,11 @@ export default {
       log({ tool: "site_password", registered: listed === null ? null : listed.some((t) => t.id === "site_password") })
     }
 
+    await ctx.tool.transform((editor) => {
+      editor.add(webfetch)
+      // Offered to every agent that may write a file, refused below, and paid for in each request.
+      for (const { id } of editor.list()) if (id.startsWith("opencode_worktree_")) editor.remove(id)
+    })
     await ctx.tool.transform((editor) =>
       editor.add({
         name: "page_text",

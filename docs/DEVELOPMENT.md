@@ -85,7 +85,7 @@ target/debug/job-search-assistant --scene documents --theme dark --snap out.png 
    `APPLE_P12_PASSWORD`, `APPLE_API_KEY` (the App Store Connect team key in PEM format),
    `APPLE_KEY_ID` and `APPLE_ISSUER_ID`. Tag builds sign both Mac apps and disk images,
    submit the images to Apple and staple the tickets before publication.
-4. Push a matching tag, such as `v0.5.0`.
+4. Push a matching tag, such as `v0.6.0`.
 
 The Build workflow then makes the installers for Windows, Apple chip Macs and Intel Macs, and publishes
 them as a GitHub release with a `SHA256SUMS.txt` file of their checksums. To make one yourself, run

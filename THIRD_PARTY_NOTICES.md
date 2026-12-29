@@ -3,7 +3,7 @@
 J*b Assist itself is under the MIT licence in [LICENSE](LICENSE). It ships with the software, data,
 icons and fonts listed below. Their licence texts follow.
 
-## OpenCode 2.6.7 (`opencode`, the assistant's engine)
+## OpenCode 2.7.0 (`opencode`, the assistant's engine)
 
 https://github.com/anomalyco/opencode, shipped unmodified beside the app.
 
@@ -5899,7 +5899,7 @@ SOFTWARE.
 
 ### MIT License
 
-Used by: [job-search-assistant 0.5.0](https://crates.io/crates/job-search-assistant/0.5.0), [jsa-checks 0.5.0](https://crates.io/crates/jsa-checks/0.5.0), [jsa-doc 0.5.0](https://crates.io/crates/jsa-doc/0.5.0), [jsa-feeds 0.5.0](https://crates.io/crates/jsa-feeds/0.5.0), [jsa-render 0.5.0](https://crates.io/crates/jsa-render/0.5.0)
+Used by: [job-search-assistant 0.6.0](https://crates.io/crates/job-search-assistant/0.6.0), [jsa-checks 0.6.0](https://crates.io/crates/jsa-checks/0.6.0), [jsa-doc 0.6.0](https://crates.io/crates/jsa-doc/0.6.0), [jsa-feeds 0.6.0](https://crates.io/crates/jsa-feeds/0.6.0), [jsa-render 0.6.0](https://crates.io/crates/jsa-render/0.6.0)
 
 ````text
 MIT License

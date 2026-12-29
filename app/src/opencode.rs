@@ -455,7 +455,8 @@ impl Client {
     fn warm_up(&self) -> Result<(), String> {
         const GATE: &str = "jsa.submit-gate";
         let mut last = String::new();
-        for _ in 0..120 {
+        let started = std::time::Instant::now();
+        while started.elapsed() < ANSWER_WITHIN {
             match (self.get("/api/agent"), self.get("/api/plugin")) {
                 (Ok(agents), Ok(plugins)) => {
                     let gate = plugins
@@ -486,7 +487,7 @@ impl Client {
                 }
                 (Err(e), _) | (_, Err(e)) => last = e,
             }
-            std::thread::sleep(Duration::from_millis(250));
+            std::thread::sleep(Duration::from_millis(25));
         }
         Err(format!(
             "The assistant's engine started but is not ready: {last}"
