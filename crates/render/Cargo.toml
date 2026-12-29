@@ -8,8 +8,8 @@ license.workspace = true
 [dependencies]
 serde_json.workspace = true
 jsa-doc = { path = "../doc" }
-fontdb = "0.23"
-hayro = "0.7"
+fontdb = "0.24"
+hayro = "0.10"
 typst = "0.15.1"
 typst-layout = "0.15.1"
 typst-pdf = "0.15.1"

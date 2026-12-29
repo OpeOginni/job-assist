@@ -19,7 +19,7 @@ jsa-checks = { path = "../crates/checks" }
 jsa-render = { path = "../crates/render" }
 include_dir = "0.7"
 uuid = { version = "1", features = ["v4"] }
-base64 = "0.22"
+base64 = "0.23"
 png = "0.18"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "ico"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
