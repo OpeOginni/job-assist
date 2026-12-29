@@ -88,14 +88,6 @@ license = "MIT"
 path = "LICENSE_MIT"
 checksum = "be1313a4b07ab509c80083966cdd209a7d81d75cd57fcea24441fc9041ccf184"
 
-[postscript.clarify]
-license = "MIT"
-[[postscript.clarify.files]]
-path = "LICENSE.md"
-checksum = "2cca7ec6ec370e45f254850b38ca3d9e333d59d3549424dcc22deae71ce32b64"
-start = "Copyright 2015–2022 The postscript Developers\n\nPermission"
-end = "OTHER DEALINGS IN THE SOFTWARE."
-
 [windows-core.clarify]
 license = "MIT"
 [[windows-core.clarify.files]]

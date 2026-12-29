@@ -4,6 +4,8 @@
 use std::io::Read;
 use std::path::Path;
 
+use reader_core::{CancelToken, Document};
+use reader_export::{Format, Options, TextMode, export};
 use serde_json::json;
 
 use crate::opencode::{AGENT, Client, ModelRef};
@@ -34,7 +36,11 @@ pub fn extract(path: &Path) -> Result<String, String> {
         return Err("That file is larger than 20 MB, too large for a CV. Try a smaller copy, or paste your CV here.".into());
     }
     let text = match ext.as_str() {
-        "pdf" => pdf_extract::extract_text(path).map_err(|_| NO_TEXT.to_owned())?,
+        // A panic here would leave the import running for ever.
+        "pdf" => std::panic::catch_unwind(|| pdf_text(path))
+            .ok()
+            .flatten()
+            .ok_or(NO_TEXT)?,
         "docx" => docx_text(path)?,
         _ => decode_text(
             &std::fs::read(path).map_err(|e| format!("Could not read {}: {e}", path.display()))?,
@@ -44,6 +50,24 @@ pub fn extract(path: &Path) -> Result<String, String> {
         return Err(NO_TEXT.into());
     }
     Ok(text)
+}
+
+/// A PDF's lines in reading order. None when a page can't be read: a CV with a page missing would look
+/// whole.
+fn pdf_text(path: &Path) -> Option<String> {
+    let doc = Document::open(path).ok()?;
+    let pages: Vec<usize> = (0..doc.page_count()).collect();
+    let options = Options {
+        format: Format::Text,
+        text_mode: TextMode::Lines,
+        ..Options::default()
+    };
+    let mut text = Vec::new();
+    let report = export(&doc, &pages, &options, None, &CancelToken::new(), &mut text).ok()?;
+    report
+        .failed_pages
+        .is_empty()
+        .then(|| String::from_utf8(text).ok())?
 }
 
 /// A text file's characters: UTF-8, UTF-16 with a byte-order mark, else Windows-1252.
@@ -490,6 +514,37 @@ mod tests {
                 .any(|l| l == "Mathematics Teacher, Greenfield College, Lagos (2018 - 2024)"),
             "{docx}"
         );
+    }
+
+    /// The reader before Darkline panicked on this font map, as it did on a LaTeX CV's icons.
+    #[test]
+    fn reads_a_pdf_with_an_unknown_font_map() {
+        let mut pdf = String::from("%PDF-1.4\n");
+        let mut at = Vec::new();
+        for (n, object) in [
+            "<</Type/Catalog/Pages 2 0 R>>",
+            "<</Type/Pages/Kids[3 0 R]/Count 1>>",
+            "<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Contents 4 0 R/Resources<</Font<</F 5 0 R>>>>>>",
+            "<</Length 29>>stream\nBT /F 12 Tf 9 99 Td (A) Tj ET\nendstream",
+            "<</Type/Font/Subtype/Type1/BaseFont/Helvetica/ToUnicode/Unknown>>",
+        ]
+        .iter()
+        .enumerate()
+        {
+            at.push(pdf.len());
+            pdf += &format!("{} 0 obj{object}endobj\n", n + 1);
+        }
+        let xref = pdf.len();
+        pdf += "xref\n0 6\n0000000000 65535 f \n";
+        for at in at {
+            pdf += &format!("{at:010} 00000 n \n");
+        }
+        pdf += &format!("trailer<</Size 6/Root 1 0 R>>\nstartxref\n{xref}\n%%EOF");
+        let path = std::env::temp_dir().join(format!("jsa-{}.pdf", uuid::Uuid::new_v4().simple()));
+        std::fs::write(&path, pdf).unwrap();
+        let read = extract(&path);
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(read.unwrap().trim(), "A");
     }
 
     #[test]

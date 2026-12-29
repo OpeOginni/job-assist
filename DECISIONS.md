@@ -206,6 +206,11 @@ The app is named **J*b Assist** (filesystem paths, folders and installer filenam
 
 - **Other PDFs** (a certificate someone adds) preview as pages through hayro, the PDF renderer Typst already
   brings, the first 10 pages at most. One that can't be drawn shows its text.
+- **Darkline reads the text of PDFs people add** (their CV, a certificate), in place of `pdf-extract` since
+  2026-12-28. The import may not change a word or its order, so what the reader gets wrong stays wrong in
+  the CV. On 35 public CVs `pdf-extract` crashed on one, wrote Arabic backwards and broke 116 words; Darkline
+  read them all and broke 27. It adds about 9 MB. It is used by the line, as its paragraphs mix a sidebar
+  into the jobs. It is not on crates.io, so `Cargo.toml` pins a commit.
 - **Typst compiled into the app** turns the CV and letter data into a PDF, and the same compile gives
   page images. Rune shows the images, and "Open PDF" opens the file in the system viewer.
   Pure Rust, no browser engine, same output on Windows and macOS.
