@@ -5899,7 +5899,7 @@ SOFTWARE.
 
 ### MIT License
 
-Used by: [job-search-assistant 0.5.0](https://crates.io/crates/job-search-assistant/0.5.0), [jsa-checks 0.5.0](https://crates.io/crates/jsa-checks/0.5.0), [jsa-doc 0.5.0](https://crates.io/crates/jsa-doc/0.5.0), [jsa-feeds 0.5.0](https://crates.io/crates/jsa-feeds/0.5.0), [jsa-render 0.5.0](https://crates.io/crates/jsa-render/0.5.0)
+Used by: [job-search-assistant 0.6.0](https://crates.io/crates/job-search-assistant/0.6.0), [jsa-checks 0.6.0](https://crates.io/crates/jsa-checks/0.6.0), [jsa-doc 0.6.0](https://crates.io/crates/jsa-doc/0.6.0), [jsa-feeds 0.6.0](https://crates.io/crates/jsa-feeds/0.6.0), [jsa-render 0.6.0](https://crates.io/crates/jsa-render/0.6.0)
 
 ````text
 MIT License
