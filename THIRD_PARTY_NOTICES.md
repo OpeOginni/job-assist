@@ -3,7 +3,7 @@
 J*b Assist itself is under the MIT licence in [LICENSE](LICENSE). It ships with the software, data,
 icons and fonts listed below. Their licence texts follow.
 
-## OpenCode 2.6.7 (`opencode`, the assistant's engine)
+## OpenCode 2.7.0 (`opencode`, the assistant's engine)
 
 https://github.com/anomalyco/opencode, shipped unmodified beside the app.
 
