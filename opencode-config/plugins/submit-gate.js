@@ -244,66 +244,76 @@ const webfetch = {
   },
 }
 
-const SKIPPED = new Set(["script", "style", "noscript", "template", "iframe", "object", "svg"])
+// What a page's text leaves out, each with where it ends.
+const SKIPPED = new Map(["script", "style", "noscript", "template", "iframe", "object", "svg"].map((name) => [name, new RegExp(`</${name}\\b`, "gi")]))
 const INLINE = new Set(["a", "abbr", "b", "bdi", "cite", "code", "em", "font", "i", "img", "label", "mark", "q", "s", "small", "span", "strong", "sub", "sup", "time", "u", "wbr"])
 // The characters pages write by name: the ones HTML needs, common punctuation, and Latin-1's from 160 on, in order.
 const ENTITIES = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", ndash: "–", mdash: "—", lsquo: "‘", rsquo: "’", ldquo: "“", rdquo: "”", bull: "•", hellip: "…", euro: "€", trade: "™" }
 "nbsp iexcl cent pound curren yen brvbar sect uml copy ordf laquo not shy reg macr deg plusmn sup2 sup3 acute micro para middot cedil sup1 ordm raquo frac14 frac12 frac34 iquest Agrave Aacute Acirc Atilde Auml Aring AElig Ccedil Egrave Eacute Ecirc Euml Igrave Iacute Icirc Iuml ETH Ntilde Ograve Oacute Ocirc Otilde Ouml times Oslash Ugrave Uacute Ucirc Uuml Yacute THORN szlig agrave aacute acirc atilde auml aring aelig ccedil egrave eacute ecirc euml igrave iacute icirc iuml eth ntilde ograve oacute ocirc otilde ouml divide oslash ugrave uacute ucirc uuml yacute thorn yuml"
   .split(" ")
   .forEach((name, i) => (ENTITIES[name] = String.fromCharCode(160 + i)))
+const decode = (text) =>
+  text.includes("&")
+    ? text.replace(/&(?:#x([0-9a-f]{1,6})|#(\d{1,7})|([a-z][a-z0-9]{1,7}));/gi, (whole, hex, dec, name) => {
+        if (name) return ENTITIES[name] ?? whole
+        const code = hex ? parseInt(hex, 16) : Number(dec)
+        return code <= 0x10ffff ? String.fromCodePoint(code) : whole
+      })
+    : text
+const TAG = /^<([/!?]?)([a-z][a-z0-9]*)([^>]*)>/i
+const attribute = (name) => new RegExp(`(?:^|\\s)${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s"']+))`, "i")
+const [HREF, SRC, ALT] = ["href", "src", "alt"].map(attribute)
+const read = (attrs, pattern) => {
+  const value = pattern.exec(attrs)
+  return value ? decode(value[1] ?? value[2] ?? value[3]).trim() : ""
+}
+const address = (attrs, pattern, base) => {
+  const raw = read(attrs, pattern)
+  if (!raw || /^(#|data:|javascript:)/i.test(raw)) return null
+  try {
+    return new URL(raw, base).href
+  } catch {
+    return null
+  }
+}
 // A page's text, a line for each block. It goes through the page once, so no page can keep the engine busy.
 const htmlText = (html, base) => {
-  const decode = (text) =>
-    text.replace(/&(?:#x([0-9a-f]{1,6})|#(\d{1,7})|([a-z][a-z0-9]{1,7}));/gi, (whole, hex, dec, name) => {
-      if (name) return ENTITIES[name] ?? whole
-      const code = hex ? parseInt(hex, 16) : Number(dec)
-      return code <= 0x10ffff ? String.fromCodePoint(code) : whole
-    })
-  const attribute = (attrs, name) => {
-    const value = new RegExp(`(?:^|\\s)${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s"']+))`, "i").exec(attrs)
-    return value ? decode(value[1] ?? value[2] ?? value[3]).trim() : ""
-  }
-  const address = (attrs, name) => {
-    const raw = attribute(attrs, name)
-    return raw && !/^(#|data:|javascript:)/i.test(raw) && URL.canParse(raw, base) ? new URL(raw, base).href : null
-  }
   let out = ""
   let link = null
-  let skipping = null
   const say = (text) => (out += decode(text.replace(/\s+/g, " ")))
-  for (const [i, part] of html.split("<").entries()) {
-    if (skipping === null && part.startsWith("!--")) skipping = "-->"
-    if (skipping === "-->") {
-      const end = part.indexOf("-->")
-      if (end < 0) continue
-      skipping = null
-      say(part.slice(end + 3))
+  let at = 0
+  while (at < html.length) {
+    const open = html.indexOf("<", at)
+    if (open !== at) say(html.slice(at, open < 0 ? html.length : open))
+    if (open < 0) break
+    if (html.startsWith("<!--", open)) {
+      const end = html.indexOf("-->", open + 2)
+      at = end < 0 ? html.length : end + 3
       continue
     }
-    const tag = i > 0 && /^([/!?]?)([a-z][a-z0-9]*)([^>]*)>/i.exec(part)
+    const next = html.indexOf("<", open + 1)
+    const tag = TAG.exec(html.slice(open, next < 0 ? html.length : next))
     if (!tag) {
-      if (skipping === null) say(i > 0 ? "<" + part : part)
+      say("<")
+      at = open + 1
       continue
     }
     const [whole, closing, given, attrs] = tag
     const name = given.toLowerCase()
-    if (skipping !== null) {
-      if (!closing || name !== skipping) continue
-      skipping = null
-    } else if (!closing && SKIPPED.has(name) && !attrs.endsWith("/")) {
-      skipping = name
-      continue
-    }
-    if (name === "a") {
+    at = open + whole.length
+    const end = !closing && !attrs.endsWith("/") && SKIPPED.get(name)
+    if (end) {
+      end.lastIndex = at
+      at = end.exec(html)?.index ?? html.length
+    } else if (name === "a") {
       if (closing && link) out += ` (${link})`
-      link = closing ? null : address(attrs, "href")
+      link = closing ? null : address(attrs, HREF, base)
     } else if (name === "img") {
-      const [alt, src] = [attribute(attrs, "alt"), address(attrs, "src")]
+      const [alt, src] = [read(attrs, ALT), address(attrs, SRC, base)]
       if (alt || src) out += ` ![${alt}](${src ?? ""}) `
     } else if (name === "td" || name === "th") out += " "
     else if (name === "li") out += closing ? "\n" : "\n- "
     else if (!INLINE.has(name)) out += "\n"
-    say(part.slice(whole.length))
   }
   return out
     .split("\n")
